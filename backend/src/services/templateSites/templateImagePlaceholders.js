@@ -20,10 +20,13 @@ function placeholderFor(files, index = 0) {
  * @param {object}   plan         the website plan (plan.images lists the pictures made and the page each belongs to), may be null
  * @param {string}   route        the route of the page being written
  * @param {string[]} changedPaths the files the model changed; only those are touched
+ * @param {string[]} keepPaths    picture paths attached to this job (/images/gen-....jpg) that must never be replaced
  * Returns { files, count, keys }.
  */
-function neutralizePictures({ files, plan, route, changedPaths }) {
+function neutralizePictures({ files, plan, route, changedPaths, keepPaths = [] }) {
   const own = new Set((plan?.images || []).filter((entry) => entry.status === 'ready' && entry.path && (entry.page === route || entry.page === null)).map((entry) => entry.key));
+  // Pictures made or attached for this very job (the page's own pictures, which are not in the website plan) are always kept.
+  for (const path of keepPaths) { const key = /\/images\/gen-([a-z0-9-]+)\.jpg$/.exec(String(path || ''))?.[1]; if (key) own.add(key); }
   const exists = (key) => files.some((file) => file.path === `public/images/gen-${key}.jpg`);
   const changed = new Set(changedPaths || []);
   const keys = new Set();

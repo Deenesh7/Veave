@@ -390,7 +390,7 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
     // What really changed (a file the model returned unchanged is not a change).
     changedPaths = store.diffFiles(baseline, working).changed.map((item) => item.path);
     // A picture of another page, or one that does not exist, becomes the neutral photo placeholder: it never fails the page.
-    const neutral = require('./templateImagePlaceholders').neutralizePictures({ files: working, plan: siteContext?.plan, route: page.route, changedPaths });
+    const neutral = require('./templateImagePlaceholders').neutralizePictures({ files: working, plan: siteContext?.plan, route: page.route, changedPaths, keepPaths: (attachments || []).map((photo) => photo.path) });
     if (neutral.count) {
       working = neutral.files;
       changedPaths = store.diffFiles(baseline, working).changed.map((item) => item.path);
