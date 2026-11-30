@@ -13,7 +13,7 @@ async function transcribe({ buffer, format = 'wav', language }) {
       ...(language ? { language } : {})
     }, {
       headers: { Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`, 'HTTP-Referer': process.env.CLIENT_URL || 'http://localhost:5173', 'X-Title': 'VEAVE Voice Input', 'Content-Type': 'application/json' },
-      timeout: 60000,
+      timeout: 180000,
       maxBodyLength: Infinity
     });
     return String(data?.text || '').trim();

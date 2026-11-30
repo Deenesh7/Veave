@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Mic, Square, Loader2 } from 'lucide-react';
 import { templateSiteService } from '../../services/templateSiteService';
 
-const MAX_SECONDS = 90;
+const MAX_SECONDS = 240;
 const TARGET_RATE = 16000;
 
 // Browsers record webm/ogg/mp4; the speech model takes WAV, so the clip is decoded and re-encoded as 16 kHz mono PCM.

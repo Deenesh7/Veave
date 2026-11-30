@@ -82,7 +82,8 @@ class WhisperService {
 
       // 2. Transcribe locally using Open-Source Whisper
       const transcriber = await this.getTranscriber();
-      const result = await transcriber(floatSamples);
+      // Whisper reads 30 seconds at a time: without chunking, anything after the first 30 seconds of a long recording is dropped.
+      const result = await transcriber(floatSamples, { chunk_length_s: 30, stride_length_s: 5 });
 
       const transcribedText = result?.text ? result.text.trim() : '';
       logger.info(`Open-Source Whisper result (0 API key): "${transcribedText}"`);
