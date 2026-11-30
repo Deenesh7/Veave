@@ -191,15 +191,39 @@ function retargetLinks(files, from, to, { skipPaths = [] } = {}) {
   return { files: next, changed };
 }
 
+/**
+ * The <Route> line of a page in App.jsx. A page stored with a sample address (/listings/p-01) is registered as a pattern
+ * (/listings/:id), so when no line has the exact path, the line of the same component whose pattern matches the address is used.
+ */
+function findRouteLine(source, route, componentPath) {
+  const name = /\/([A-Za-z0-9_]+)\.jsx?$/.exec(componentPath || '')?.[1];
+  const exact = new RegExp(`^[ \\t]*<Route\\b[^\\n]*path=["']${escapeRegExp(route)}["'][^\\n]*\\n?`, 'm').exec(source);
+  const pick = (line) => {
+    const pathMatch = /\bpath=(["'])([^"']*)\1/.exec(line[0]);
+    return { start: line.index, end: line.index + line[0].length, text: line[0], path: pathMatch[2], pathStart: line.index + pathMatch.index + pathMatch[0].indexOf(pathMatch[1]) + 1 };
+  };
+  if (exact) return pick(exact);
+  if (!name) return null;
+  const segments = route.split('/');
+  for (const line of source.matchAll(/^[ \t]*<Route\b[^\n]*\n?/gm)) {
+    if (!new RegExp(`<${escapeRegExp(name)}\\b`).test(line[0])) continue;
+    const pathMatch = /\bpath=(["'])([^"']*:[^"']*)\1/.exec(line[0]);
+    if (!pathMatch) continue;
+    const parts = pathMatch[2].split('/');
+    if (parts.length === segments.length && parts.every((part, i) => part.startsWith(':') || part === segments[i])) return pick(line);
+  }
+  return null;
+}
+
 /** Removes the page's component, import, <Route> and navigation entries; links that still pointed at it go to the home page. */
 function removePage(files, { route, componentPath }) {
   if (route === '/') throw new ConflictError('The home page cannot be deleted.');
   const app = requireFile(files, APP);
   let source = textOf(app);
   const name = /\/([A-Za-z0-9_]+)\.jsx?$/.exec(componentPath)?.[1];
-  const routeRe = new RegExp(`^[ \\t]*<Route\\b[^\\n]*path=["']${escapeRegExp(route)}["'][^\\n]*\\n?`, 'm');
-  if (!routeRe.test(source)) throw new ConflictError(`The route ${route} is not registered in src/App.jsx, so it cannot be removed safely.`);
-  source = source.replace(routeRe, '');
+  const line = findRouteLine(source, route, componentPath);
+  if (!line) throw new ConflictError(`The route ${route} is not registered in src/App.jsx, so it cannot be removed safely.`);
+  source = source.slice(0, line.start) + source.slice(line.end);
   if (name) source = source.replace(new RegExp(`^import\\s+${escapeRegExp(name)}\\s+from\\s+['"][^'"]*/${escapeRegExp(name)}(?:\\.jsx?)?['"];?[ \\t]*\\n?`, 'm'), '');
   let next = replaceFile(files, APP, source);
 
@@ -237,7 +261,7 @@ function removePage(files, { route, componentPath }) {
 }
 
 /** Changes the page's navigation label and, when `newRoute` is given, its URL everywhere it is used. */
-function renamePage(files, { route, name, newRoute = null }) {
+function renamePage(files, { route, name, newRoute = null, componentPath = null }) {
   let next = files;
   const siteFile = files.find((file) => file.path === SITE_DATA);
   if (siteFile && name) {
@@ -249,9 +273,17 @@ function renamePage(files, { route, name, newRoute = null }) {
     if (route === '/') throw new ConflictError('The home page keeps the "/" address.');
     const app = requireFile(next, APP);
     const source = textOf(app);
-    const routeRe = new RegExp(`(<Route\\b[^\\n]*path=)(["'])${escapeRegExp(route)}\\2`);
-    if (!routeRe.test(source)) throw new ConflictError(`The route ${route} is not registered in src/App.jsx.`);
-    next = replaceFile(next, APP, source.replace(routeRe, (_, head, quote) => `${head}${quote}${newRoute}${quote}`));
+    const line = findRouteLine(source, route, componentPath);
+    if (!line) throw new ConflictError(`The route ${route} is not registered in src/App.jsx.`);
+    let appPath = newRoute;
+    if (line.path !== route) {
+      // A pattern route (/listings/:id): keep its parameters and take the other segments from the new address.
+      const patternParts = line.path.split('/');
+      const wanted = newRoute.split('/');
+      if (wanted.length !== patternParts.length) throw new ConflictError(`This page is a template page (${line.path}); its new address needs the same number of parts, for example ${patternParts.map((part) => (part.startsWith(':') ? part : 'new-name')).join('/')}.`);
+      appPath = patternParts.map((part, i) => (part.startsWith(':') ? part : wanted[i])).join('/');
+    }
+    next = replaceFile(next, APP, source.slice(0, line.pathStart) + appPath + source.slice(line.pathStart + line.path.length));
     next = retargetLinks(next, route, newRoute, { skipPaths: [APP] }).files;
   }
   return { files: next };

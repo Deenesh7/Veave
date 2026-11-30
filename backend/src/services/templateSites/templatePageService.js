@@ -122,7 +122,7 @@ async function renamePage({ user, siteId, pageId, name, description, route, exce
   }
   const previous = { name: page.name, route: page.route, description: page.description };
   if (!exceptJobId && nextRoute !== page.route) await require('./templateVersionService').snapshotBefore(site, user, `Before changing the address of ${page.name}`, { operation: 'change-route' });
-  const change = await changeFiles(site, (files) => edit.renamePage(files, { route: page.route, name: nextName, newRoute: nextRoute !== page.route ? nextRoute : null }));
+  const change = await changeFiles(site, (files) => edit.renamePage(files, { route: page.route, name: nextName, newRoute: nextRoute !== page.route ? nextRoute : null, componentPath: page.componentPath }));
   try {
     page.name = nextName;
     page.route = nextRoute;
