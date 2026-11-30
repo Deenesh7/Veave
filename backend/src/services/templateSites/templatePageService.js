@@ -156,6 +156,12 @@ async function deletePage({ user, siteId, pageId, exceptJobId = null }) {
     const home = await TemplatePage.findOne({ siteId: site._id, route: '/' }) || await TemplatePage.findOne({ siteId: site._id }).sort({ order: 1 });
     const updatedSite = await bumpSite(site._id, String(site.lastPageId) === String(page._id) ? { lastPageId: home?._id || null } : {});
     await siteRevision(site, user, 'page-delete', change, `Deleted the ${page.name} page`, updatedSite.revision);
+    // The page's own work goes with it: its edit history, its finished jobs and its place in the pictures' page lists.
+    await Promise.all([
+      TemplateRevision.deleteMany({ siteId: site._id, pageId: page._id }),
+      TemplateGenerationJob.deleteMany({ siteId: site._id, pageId: page._id, status: { $nin: TemplateGenerationJob.ACTIVE_STATUSES } }),
+      require('../../models/TemplateAsset').updateMany({ siteId: site._id, pageIds: page._id }, { $pull: { pageIds: page._id } })
+    ]).catch((error) => logger.warn(`Cleanup after deleting page ${page._id} was incomplete: ${error.message}`));
     return { deleted: true, retargeted: change.extra.retargeted || [] };
   } catch (error) {
     await TemplatePage.updateOne({ _id: page._id }, { $setOnInsert: page.toObject() }, { upsert: true }).catch(() => {});

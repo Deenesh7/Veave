@@ -256,7 +256,25 @@ function removePage(files, { route, componentPath }) {
     next = replaceFile(next, SITE_DATA, data);
   }
   // Other places that link to the page (buttons, cards, footer data) fall back to the home page rather than to a dead URL.
-  const retargeted = retargetLinks(next.filter((file) => file.path !== componentPath), route, '/');
+  let retargeted = retargetLinks(next.filter((file) => file.path !== componentPath), route, '/');
+  // A page registered as a pattern (/neighbourhoods/:slug) is also linked to from code, as `/neighbourhoods/${item.slug}`: those links lose their page too.
+  if (line.path !== route) {
+    const prefix = line.path.slice(0, line.path.indexOf(':'));
+    if (prefix.length > 1) {
+      const dynamic = new RegExp(`(\\b(?:to|href)\\s*=\\s*\\{?\\s*|\\b(?:to|href|path|link|route)\\s*:\\s*)(?:\`${escapeRegExp(prefix)}[^\`]*\`|'${escapeRegExp(prefix)}[^']*'|"${escapeRegExp(prefix)}[^"]*")`, 'g');
+      const touched = [];
+      const files2 = retargeted.files.map((file) => {
+        if (file.path === APP || !TEXT_FILE.test(file.path)) return file;
+        const source = textOf(file);
+        if (!source.includes(prefix)) return file;
+        const updated = source.replace(dynamic, (_, head) => `${head}"/"`);
+        if (updated === source) return file;
+        touched.push(file.path);
+        return { ...file, content: updated };
+      });
+      retargeted = { files: files2, changed: [...retargeted.changed, ...touched] };
+    }
+  }
   return { files: retargeted.files, removedPath: componentPath, retargeted: retargeted.changed.filter((path) => path !== APP && path !== SITE_DATA), deleted: [{ path: componentPath }] };
 }
 
