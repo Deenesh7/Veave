@@ -707,7 +707,16 @@ class TemplateJobManager {
       }
       // Only pictures were asked for and every one is placed: that is the whole change. It is built and saved without a page rewrite.
       const owner = require('./templateValidationService').ownerWords(job.instruction);
-      const onlyPictures = nlu && nlu.source !== 'rules-fallback' ? Boolean(nlu.intent.pictures_only) : require('./templateRecordPictures').picturesOnly(owner);
+      const onlyPictures = nlu && nlu.source !== 'rules-fallback' ? Boolean(nlu.intent.pictures_only || (nlu.intent.intent === 'image_replacement' && !nlu.intent.content_change)) : require('./templateRecordPictures').picturesOnly(owner);
+      // "Change this image": a picture made to replace one the page shows is swapped in by code, so the change cannot fail on anything
+      // else the page has (an old problem of the page, a writer that rewrites more than it should).
+      if (onlyPictures && made.some((photo) => photo.replaces && photo.replacesKind !== 'video')) {
+        const swap = require('./templateRecordPictures').placeReplacedPictures(placement ? placement.files : files, page, made);
+        if (swap.placed.length) {
+          placement = { files: swap.files, placed: [...(placement?.placed || []), ...swap.placed] };
+          made = made.filter((photo) => !swap.placed.includes(photo.path));
+        }
+      }
       if (placement && !made.length && onlyPictures) {
         if (await this.commitPictures({ job, site, page, files, next: placement.files, signal })) return;
       }

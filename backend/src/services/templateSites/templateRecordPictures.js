@@ -76,6 +76,30 @@ function placeRecordPictures(files, page, pictures) {
 }
 
 /**
+ * Pictures made to REPLACE a picture the page shows ("change this image"): the old picture's path is swapped for the new one, by code,
+ * in the page's own file or in a data file only this page imports. A picture whose path lives in a file other pages share is left to the
+ * page writer. Returns { files, placed: [new paths], missing: [pictures] }.
+ */
+function placeReplacedPictures(files, page, pictures) {
+  let next = files;
+  const placed = [];
+  const missing = [];
+  const pageSource = String(next.find((file) => file.path === page.componentPath)?.content || '');
+  const ownData = [...pageSource.matchAll(IMPORT)].map((match) => withoutExt(path.normalize(path.join(path.dirname(page.componentPath), match[3]))))
+    .map((base) => next.find((file) => withoutExt(file.path) === base && /^src\/data\//.test(file.path)))
+    .filter((file) => file && !sharedWith(next, file.path, page.componentPath).length).map((file) => file.path);
+  const candidates = [page.componentPath, ...ownData];
+  for (const picture of pictures.filter((item) => item.replaces && item.replacesKind !== 'video')) {
+    const quoted = new RegExp(`(["'\`])${picture.replaces.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\1`, 'g');
+    const where = candidates.find((candidate) => quoted.test(String(next.find((file) => file.path === candidate)?.content || '')));
+    if (!where) { missing.push(picture); continue; }
+    next = next.map((file) => (file.path === where ? { ...file, content: file.content.replace(quoted, (whole, quote) => `${quote}${picture.path}${quote}`) } : file));
+    placed.push(picture.path);
+  }
+  return { files: next, placed, missing };
+}
+
+/**
  * Does the instruction ask for pictures and nothing else ("generate imge for this page of saveetha medical college")? Then placing the
  * pictures is the whole change and no page rewrite is needed.
  */
@@ -87,4 +111,4 @@ function picturesOnly(ownerWords) {
   return words.some((word) => picture.test(word)) && words.every((word) => picture.test(word) || FILLER.has(word));
 }
 
-module.exports = { placeRecordPictures, picturesOnly, setPictures, sharedWith, importOf };
+module.exports = { placeReplacedPictures, placeRecordPictures, picturesOnly, setPictures, sharedWith, importOf };

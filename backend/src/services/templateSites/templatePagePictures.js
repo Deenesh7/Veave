@@ -149,6 +149,7 @@ function placeholderFile(entry) {
 const asAttachments = (entries) => entries.filter((entry) => entry.status === 'ready' && entry.path).map((entry) => ({
   path: entry.path, name: entry.alt || entry.subject, kind: 'image', mime: entry.placeholder ? 'image/svg+xml' : 'image/jpeg', width: entry.width || 0, height: entry.height || 0, alt: entry.alt, caption: entry.subject, tags: [],
   placement: entry.section ? `section:${entry.section}` : (entry.background ? 'background' : ''), record: entry.record || '', recordsPath: entry.recordsPath || '',
+  replaces: entry.replaces?.src || '', replacesKind: entry.replaces?.kind || '',
   note: `${entry.placeholder
     ? `PLACEHOLDER: the real picture (${entry.subject}) could not be made, so this neutral placeholder stands in for it. Use it exactly where that picture was asked for${entry.record ? `, as the picture field (image) of the record "${entry.record}" of ${entry.recordsPath || 'its data file'}` : (entry.section ? `, in the "${entry.section}" section` : '')}, with alt="${String(entry.alt || '').replace(/"/g, "'")}". Keep the layout exactly as it would be with the real picture.`
     : entry.record

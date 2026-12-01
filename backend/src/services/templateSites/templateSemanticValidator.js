@@ -169,7 +169,16 @@ async function judge({ plan, page, files, scope, deps = {}, signal }) {
 
 /** All semantic problems of a candidate page: deterministic first, the judge only when those pass (it is the expensive one). */
 async function semanticProblems({ plan, page, files, scope, brief, deps, signal, baseline = null, conversion = false }) {
-  const found = deterministicProblems({ plan, page, files, scope, brief: brief || plan.brief, baseline, conversion });
+  let found = deterministicProblems({ plan, page, files, scope, brief: brief || plan.brief, baseline, conversion });
+  // Self-healing: a problem the page ALREADY had before this change (its planned sections were never written, an old placeholder) is not
+  // this change's fault and cannot be the reason to refuse it: a picture swap or a colour change is judged by what IT changes. Only a
+  // conversion of the page to the plan has to fix them.
+  if (found.length && baseline && !conversion) {
+    const before = new Set(deterministicProblems({ plan, page, files: baseline, scope, brief: brief || plan.brief, baseline, conversion }).map((item) => item.message));
+    const kept = found.filter((item) => !before.has(item.message));
+    if (kept.length < found.length) logger.info(`The ${page.name} page: ${found.length - kept.length} problem(s) were already on the page before this change; they do not block it.`);
+    found = kept;
+  }
   if (found.length) return { problems: found, usage: null };
   return judge({ plan, page, files, scope, deps, signal });
 }
