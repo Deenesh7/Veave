@@ -1109,6 +1109,22 @@ class TemplateJobManager {
     logger.info(`Template job ${job.jobId}: the section "${name}" is section ${found.number} "${found.name}" of the ${page.name} page${found.record ? ` (a card of ${found.dataPath})` : ''}${job.focusSource ? ` (placed by its code location ${job.focusSource.file}:${job.focusSource.line})` : ''}.`);
   }
 
+  /** The pictures a page shows (rendered, then traced to their code; computed per-card pictures; the code reading as the fallback). */
+  async pagePictures({ files, page, pageSource, signal }) {
+    const scrape = require('./templatePageScrape');
+    const computed = computedPictureSets(pageSource, files).flatMap((set) => set.pictures);
+    const rendered = await scrape.renderedPictures({ files, page, signal, deps: this.deps });
+    if (!rendered.length) return pageMedia(pageSource, files);
+    const computedSrc = new Set(computed.map((item) => item.src));
+    const located = scrape.locate(rendered.filter((item) => !computedSrc.has(item.src)), files, page, require('./templateRecordPictures').sharedWith);
+    // Rendered pictures that could not be traced to a place in the code are still listed (the page writer places those).
+    const traced = new Set(located.map((item) => item.src));
+    const untraced = rendered.filter((item) => !computedSrc.has(item.src) && !traced.has(item.src)).map((item) => ({ kind: item.kind === 'background' ? 'image' : 'image', src: item.src, alt: item.card ? `the card "${item.card}"` : item.alt, section: item.section }));
+    const all = [...located, ...computed, ...untraced];
+    logger.info(`Pictures on the ${page.name} page: ${rendered.length} rendered, ${located.length} traced to the code, ${computed.length} computed per card, ${untraced.length} not traced.`);
+    return all.slice(0, 40);
+  }
+
   /** Pictures the owner's instruction asks for, made by the image model and saved to the site. Returns them as attachments ([] when none). */
   async makePagePictures({ job, site, files, page, photos, signal, nlu = null }) {
     const pictures = require('./templatePagePictures');
@@ -1133,8 +1149,10 @@ class TemplateJobManager {
     let sections = [];
     const pageSource = (files.find((file) => file.path === page.componentPath) || {}).content || '';
     try { sections = require('./templatePageService').extractSections(pageSource).map((item) => item.name); } catch { /* sections are optional */ }
-    // "Generate all images" means every picture the page shows now (and a background video), so the planner is told what they are.
-    const existing = pageMedia(pageSource, files);
+    // "Generate all images" means every picture the page shows now (and a background video), so the planner is told what they are. They
+    // are read from the RENDERED page (what the visitor sees, card by card, with the section and the card each is in) and traced back to
+    // where their path is written, so every new picture replaces one in its own place; the code is read when the page cannot be rendered.
+    const existing = await this.pagePictures({ files, page, pageSource, signal });
     const brand = generator.brandOf(files);
     // A section drawn once per record (department cards): the picture planner is told the records, so "all the cards" is one picture each.
     const named = require('./templateValidationService').namedSections(job.instruction)[0];

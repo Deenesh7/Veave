@@ -104,7 +104,23 @@ function placeReplacedPictures(files, page, pictures) {
     next = next.map((item) => (item.path === page.componentPath ? { ...item, content: item.content.split(expression).join(lookup) } : item));
     placed.push(...group.map((picture) => picture.path));
   }
-  for (const picture of pictures.filter((item) => item.replaces && !['video', 'computed'].includes(item.replacesKind))) {
+  // Pictures traced from the rendered page to the exact place their path is written: replaced right there (last place first in a file,
+  // so the positions of the others stay right). A place whose text changed since is skipped and left to the page writer.
+  const byFile = new Map();
+  for (const picture of pictures.filter((item) => item.replacesKind === 'occurrence' && item.replacesFile && Number.isInteger(item.replacesStart))) byFile.set(picture.replacesFile, [...(byFile.get(picture.replacesFile) || []), picture]);
+  for (const [filePath, group] of byFile) {
+    const file = next.find((item) => item.path === filePath);
+    if (!file || typeof file.content !== 'string') { missing.push(...group); continue; }
+    let content = file.content;
+    for (const picture of [...group].sort((a, b) => b.replacesStart - a.replacesStart)) {
+      const slice = content.slice(picture.replacesStart, picture.replacesEnd);
+      if (slice.slice(1, -1) !== picture.replaces) { missing.push(picture); continue; }
+      content = `${content.slice(0, picture.replacesStart)}${slice[0]}${picture.path}${slice[0]}${content.slice(picture.replacesEnd)}`;
+      placed.push(picture.path);
+    }
+    next = next.map((item) => (item.path === filePath ? { ...item, content } : item));
+  }
+  for (const picture of pictures.filter((item) => item.replaces && !['video', 'computed', 'occurrence'].includes(item.replacesKind))) {
     const quoted = new RegExp(`(["'\`])${picture.replaces.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\1`, 'g');
     const where = candidates.find((candidate) => quoted.test(String(next.find((file) => file.path === candidate)?.content || '')));
     if (!where) { missing.push(picture); continue; }
