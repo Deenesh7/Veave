@@ -212,6 +212,11 @@ exports.deleteImage = wrap(async (req, res) => {
   send(res, await assets.removeAsset(req.user, req.params.siteId, req.params.imageId, { force: String(req.query?.force || '') === 'true' }));
 });
 
+exports.generateImageFromPrompt = wrap(async (req, res) => {
+  const photo = await require('../services/templateSites/templateImagePromptService').generateFromPrompt({ user: req.user, siteId: req.params.siteId, prompt: req.body?.prompt, aspect: req.body?.aspect });
+  send(res, { photo }, 201);
+});
+
 exports.swapImage = wrap(async (req, res) => {
   const result = await assets.swapImageReference({ user: req.user, siteId: req.params.siteId, fromPath: req.body?.fromPath, imageId: req.body?.imageId });
   send(res, result);

@@ -10,6 +10,7 @@ export const templateSiteService = {
   templateThemeCss: (id, theme, version) => api.post(`/templates/${id}/theme-css`, { theme }, { params: { version } }),
   getTemplate: (id, version) => api.get(`/templates/${id}`, { params: { version } }),
   transcribeVoice: (wavBlob) => { const form = new FormData(); form.append('audio', wavBlob, 'voice.wav'); return api.post('/template-sites/transcribe', form, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 180000 }); },
+  generateImage: (siteId, data) => api.post(`/template-sites/${siteId}/images/generate`, data, { timeout: 240000 }),
   listSites: () => api.get('/template-sites'),
   createSite: (data) => api.post('/template-sites', data),
   getSite: (siteId) => api.get(`/template-sites/${siteId}`),

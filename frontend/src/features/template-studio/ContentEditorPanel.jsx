@@ -332,10 +332,12 @@ export default function ContentEditorPanel({ className = '' }) {
               <ol className="space-y-1.5" aria-label="Sections on this page">
                 {visibleSections.map((sec, idx) => {
                   const selected = checkedNumbers.includes(idx + 1);
+                  const loading = Boolean(job && mine && running && (focusName ? sec.name === focusName : true));
                   return (
                     <li key={sec.id} id={`content-section-${sec.id}`}>
-                      <div className={`flex w-full items-center gap-1 rounded-md border bg-white text-left text-xs transition focus-within:ring-2 focus-within:ring-[#5E7B5F] ${selected ? 'border-[#5E7B5F] bg-[#F1F6F1]' : navActiveId === sec.id ? 'border-[#5E7B5F] bg-[#F1F6F1] ring-1 ring-[#5E7B5F]/40' : `${line} hover:border-[#5E7B5F]/60 hover:bg-[#FDFCF9]`} ${running ? 'opacity-60' : ''}`}>
-                        <label title={`Select section ${idx + 1} (${sec.name}) and show it in the preview`} className={`flex min-w-0 flex-1 items-center gap-2 p-2 ${running ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+                      <div aria-busy={loading || undefined} className={`relative flex w-full items-center gap-1 overflow-hidden rounded-md border bg-white text-left text-xs transition focus-within:ring-2 focus-within:ring-[#5E7B5F] ${loading ? 'border-[#5E7B5F] bg-white' : selected ? 'border-[#5E7B5F] bg-[#F1F6F1]' : navActiveId === sec.id ? 'border-[#5E7B5F] bg-[#F1F6F1] ring-1 ring-[#5E7B5F]/40' : `${line} hover:border-[#5E7B5F]/60 hover:bg-[#FDFCF9]`} ${running && !loading ? 'opacity-60' : ''}`}>
+                        {loading ? <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 bg-[#9DBB9F] transition-all duration-700 ease-out" style={{ width: `${Math.max(6, barValue)}%` }} /> : null}
+                        <label title={`Select section ${idx + 1} (${sec.name}) and show it in the preview`} className={`relative flex min-w-0 flex-1 items-center gap-2 p-2 ${running ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
                           <input type="checkbox" checked={selected} disabled={running} onChange={() => toggleSection(sec, idx)} aria-label={`Section ${idx + 1}: ${sec.name}`} className="h-3.5 w-3.5 shrink-0 accent-[#5E7B5F]" />
                           <span className={`flex h-4 w-5 shrink-0 items-center justify-center rounded font-mono text-[10px] font-semibold ${selected ? 'bg-[#5E7B5F] text-white' : 'bg-[#EFEBE1] text-[#5E7B5F]'}`}>
                             {String(idx + 1).padStart(2, '0')}
@@ -343,10 +345,11 @@ export default function ContentEditorPanel({ className = '' }) {
                           <span className={`truncate font-medium ${ink}`}>{sec.name}</span>
                         </label>
                         {sec.kind === 'section' || sec.kind === 'component' ? (
-                          <button type="button" disabled={running || Boolean(busy[`section:${sec.id}`])} onClick={() => deleteSection(sec)} title={`Remove section ${idx + 1} (${sec.name}) from the page`} aria-label={`Delete section ${idx + 1}: ${sec.name}`} className="mr-1.5 shrink-0 rounded p-1 text-[#8A8374] hover:bg-[#F6E6E2] hover:text-[#A4493A] disabled:opacity-50">
-                            {busy[`section:${sec.id}`] ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                          <button type="button" disabled={running || Boolean(busy[`section:${sec.id}`])} onClick={() => deleteSection(sec)} title={`Remove section ${idx + 1} (${sec.name}) from the page`} aria-label={`Delete section ${idx + 1}: ${sec.name}`} className="relative mr-1.5 shrink-0 rounded p-1 text-[#8A8374] hover:bg-[#F6E6E2] hover:text-[#A4493A] disabled:opacity-50">
+                            {busy[`section:${sec.id}`] || loading ? <Loader2 className="h-3.5 w-3.5 animate-spin text-[#3F5E41]" /> : <Trash2 className="h-3.5 w-3.5" />}
                           </button>
                         ) : null}
+                        
                       </div>
                     </li>
                   );
@@ -401,6 +404,7 @@ export default function ContentEditorPanel({ className = '' }) {
               <PrimaryButton type="submit" className="w-full !py-2.5" disabled={!canSend}>
                 {busy.regenerate || running ? <Spinner /> : <Sparkles className="h-4 w-4" />}{running && mine ? (focusName ? 'Updating section…' : 'Regenerating…') : 'Regenerate Page'}
               </PrimaryButton>
+              {job && mine && running && job.status !== 'committing' ? <GhostButton onClick={cancelJob} className="w-full !py-2"><X className="h-3 w-3" />Cancel</GhostButton> : null}
               <p className={`text-[11px] leading-relaxed ${muted}`}>
                 {chosenImages.length ? <><ImagePlus className="mr-1 inline h-3 w-3" />{chosenImages.length} photo{chosenImages.length === 1 ? '' : 's'} will be placed on this page exactly as uploaded. </> : null}
                 Normally only this page changes. If your prompt is about the whole site (menu, footer, logo, site name, or something like &ldquo;remove the rental tabs&rdquo;), the shared parts change too. The current version is kept if the new one does not pass the checks.
@@ -408,7 +412,7 @@ export default function ContentEditorPanel({ className = '' }) {
             </div>
           </form>
 
-          {job && mine ? (
+          {job && mine && !running ? (
             <div className="px-5 py-4" role="status" aria-live="polite">
               <div className={`rounded-md border p-3 ${job.status === 'failed' ? 'border-[#E2DCCF] bg-[#FBF9F4]' : job.status === 'completed' ? 'border-[#B8CBB9] bg-[#E8F0E8]' : `${line} bg-white`}`}>
                 <div className="flex items-center justify-between gap-2">

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { UploadCloud, Check, ImageOff, Film, Link2, Youtube, X } from 'lucide-react';
+import { UploadCloud, Check, ImageOff, Film, Link2, Youtube, X, Sparkles, ArrowUp } from 'lucide-react';
 import { useTemplateStudioStore, MEDIA_TYPES } from '../../store/templateStudioStore';
 import { templateSiteService, apiMessage } from '../../services/templateSiteService';
 import { Modal, ConfirmModal, PrimaryButton, GhostButton, Spinner, Skeleton, ink, muted, line } from './ui';
@@ -47,7 +47,14 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
   const choose = (id) => { if (background) setChosenIds((list) => (list.includes(id) ? list.filter((item) => item !== id) : [...list, id])); else setChosenId(id); };
   const chosen = library.find((image) => image.id === chosenId) || null;
   const chosenIsVideo = chosen?.kind === 'video';
-  const busy = uploading || applying;
+  const [prompt, setPrompt] = useState('');
+  const [generating, setGenerating] = useState(false);
+  const busy = uploading || applying || generating;
+  // The picture is made in the shape it will be shown in: the section background is wide, a picture on the page keeps its own shape.
+  const aspect = (() => {
+    const ratio = background || !target.width || !target.height ? 16 / 9 : target.width / target.height;
+    return [['16:9', 16 / 9], ['4:3', 4 / 3], ['1:1', 1]].reduce((best, item) => (Math.abs(item[1] - ratio) < Math.abs(best[1] - ratio) ? item : best))[0];
+  })();
 
   useEffect(() => { if (!imagesLoaded) loadImages(); }, [imagesLoaded, loadImages]);
 
@@ -55,6 +62,34 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
     const files = Array.from(fileList || []).slice(0, background ? 8 : 1);
     if (!files.length || busy) return;
     for (const file of files) await uploadOne(file);
+  };
+
+  const generate = async () => {
+    const text = prompt.trim();
+    if (text.length < 3 || busy) return;
+    setError(null); setGenerating(true);
+    try {
+      const res = await templateSiteService.generateImage(siteId, { prompt: text, aspect });
+      const photo = res.data.photo;
+      await loadImages();
+      choose(photo.id);
+      setPrompt('');
+      // The new picture is in the library; it also replaces this one on the page (or becomes the section background) right away.
+      if (background) { onPick?.([{ ...photo, overlay }]); onClose(); return; }
+      try {
+        await templateSiteService.swapImage(siteId, fromPath, photo.id);
+        useTemplateStudioStore.setState((state) => ({ previewKey: state.previewKey + 1 }));
+        flash('success', 'The new picture was made, added to your library and now shows on the page.');
+        onDone?.();
+        onClose();
+      } catch (failure) {
+        setError(apiMessage(failure, 'The picture was made and added to your library, but it could not be placed on the page. Select it and press Use this image.'));
+      }
+    } catch (failure) {
+      setError(apiMessage(failure, 'The picture could not be made. Please try again.'));
+    } finally {
+      setGenerating(false);
+    }
   };
 
   const uploadOne = async (file) => {
@@ -145,15 +180,32 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
     </fieldset>
   );
 
+  const promptBar = (
+    <form onSubmit={(event) => { event.preventDefault(); generate(); }} className="mt-4">
+      <div className={`flex items-center gap-1.5 rounded-full border bg-white py-1 pl-3 pr-1 shadow-sm transition focus-within:border-[#5E7B5F] focus-within:ring-2 focus-within:ring-[#5E7B5F]/25 ${generating ? 'border-[#5E7B5F] ring-2 ring-[#5E7B5F]/25' : 'border-[#DDD6C8]'}`}>
+        <Sparkles className={`h-4 w-4 shrink-0 text-[#5E7B5F] ${generating ? 'animate-pulse' : ''}`} aria-hidden="true" />
+        <input id="image-prompt" type="text" value={prompt} maxLength={500} disabled={busy} onChange={(event) => setPrompt(event.target.value)}
+          placeholder={generating ? 'Making your picture…' : 'Describe a new image…'} aria-label="Describe the picture you want"
+          className={`min-w-0 flex-1 bg-transparent py-1.5 text-sm ${ink} placeholder:text-[#A59E90] focus:outline-none disabled:cursor-wait`} />
+        <button type="submit" disabled={prompt.trim().length < 3 || busy} aria-label="Generate the picture" title="Generate the picture"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#5E7B5F] text-white transition hover:bg-[#3F5E41] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5E7B5F] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-[#CFC8B6]">
+          {generating ? <Spinner className="h-4 w-4" /> : <ArrowUp className="h-4 w-4" />}
+        </button>
+      </div>
+    </form>
+  );
+
   return (
     <Modal open onClose={busy ? () => {} : onClose} title={background ? 'Set the background of this section' : 'Change this image'} wide zClass={zClass}>
-      <div className={`grid gap-4 ${background ? '' : 'sm:grid-cols-[180px_1fr]'}`}>
+      <div className={`grid gap-4 ${background ? '' : 'sm:grid-cols-[230px_1fr]'}`}>
         {background ? null : <div>
           <p className={`mb-1 text-[11px] font-medium uppercase tracking-wide ${muted}`}>Now</p>
-          <div className={`flex aspect-square items-center justify-center overflow-hidden rounded-md border ${line} bg-[#EFEBE1]`}>
-            {target.src ? <img src={target.src} alt={target.alt || 'Current picture'} className="h-full w-full object-cover" /> : <ImageOff className={`h-6 w-6 ${muted}`} />}
+          <div className={`relative flex aspect-square items-center justify-center overflow-hidden rounded-md border ${line} bg-[#EFEBE1]`}>
+            {target.src ? <img src={target.src} alt={target.alt || 'Current picture'} className={`h-full w-full object-cover transition duration-500 ${generating ? 'scale-110 blur-md' : ''}`} /> : <ImageOff className={`h-6 w-6 ${muted}`} />}
+            {generating ? <span className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-white/30 text-[#3F5E41]" role="status"><Spinner className="h-6 w-6" /><span className="text-xs font-medium">Making your picture…</span></span> : null}
           </div>
           {target.width ? <p className={`mt-1 text-[11px] ${muted}`}>Shown at {target.width} × {target.height}px</p> : null}
+          {promptBar}
         </div>}
         <div className="min-w-0 space-y-3">
           {canYouTube ? (
@@ -207,6 +259,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
             <p className={`mt-0.5 text-[11px] ${muted}`}>{videoOk ? 'PNG, JPEG, WebP, GIF, AVIF (8 MB) · MP4, MOV or WebM video (25 MB)' : 'PNG, JPEG, WebP, GIF, AVIF · up to 8 MB. For a video, use Background in the section edit (pen icon).'}</p>
             <input ref={input} type="file" multiple={background} accept={videoOk ? MEDIA_TYPES.join(',') : 'image/png,image/jpeg,image/webp,image/gif,image/avif'} className="hidden" onChange={(event) => { upload(event.target.files); event.target.value = ''; }} />
           </div>
+          {background ? promptBar : null}
           <div>
             <p className={`mb-1 text-[11px] font-medium uppercase tracking-wide ${muted}`}>{background ? 'Or choose from your library (pick one or several)' : 'Or choose from your library'}</p>
             {!imagesLoaded ? <Skeleton className="h-16 w-full" /> : library.length ? (
