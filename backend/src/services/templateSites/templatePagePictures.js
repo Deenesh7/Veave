@@ -11,7 +11,9 @@ const NOUN = '(?:ima?ge?s?|imgs?|iamge?s?|imgaes?|imagery|photos?|phots?|phtos?|
 const PICTURE_WORDS = new RegExp(`\\b${NOUN}\\b`, 'i');
 // "remove the image", "no pictures", "without photos": the owner wants fewer pictures, not new ones.
 const FEWER = new RegExp(`\\b(?:remove|delete|get rid of|take out|hide|without|no)\\s+(?:the\\s+|all\\s+|any\\s+|these\\s+|this\\s+)?(?:\\w+\\s+)?${NOUN}\\b`, 'i');
-const maxPictures = () => { const value = Number.parseInt(process.env.PAGE_IMAGE_MAX, 10); return Number.isInteger(value) && value >= 0 ? value : 8; };
+// "A picture for every course" on a page of 30 courses means 30 pictures: they are made as a queue (templateSiteImages), so the limit is
+// only a guard against a runaway request, not a cap on what the owner asked for.
+const maxPictures = () => { const value = Number.parseInt(process.env.PAGE_IMAGE_MAX, 10); return Number.isInteger(value) && value >= 0 ? value : 40; };
 // A page rewritten for a new subject gets new pictures for its main spots (its old ones show the old subject). 0 turns that off.
 const rewritePictures = () => { const value = Number.parseInt(process.env.PAGE_REWRITE_IMAGES, 10); return Number.isInteger(value) && value >= 0 ? Math.min(value, maxPictures()) : Math.min(4, maxPictures()); };
 const ASPECTS = new Set(['16:9', '4:3', '1:1']);
@@ -45,8 +47,9 @@ function parseJson(text) {
 
 function defaultAsk() {
   const openrouter = require('../ai/openrouterService');
-  return async (messages, { signal } = {}) => {
-    const result = await openrouter.generateCompletion(messages, { temperature: 0, max_tokens: 1200, response_format: false, reasoning: { effort: 'low', exclude: true }, timeout: 60000, signal });
+  return async (messages, { signal, pictures = 8 } = {}) => {
+    // Room for one entry per picture asked for (a plan of 30 cards was cut off at 1200 tokens).
+    const result = await openrouter.generateCompletion(messages, { temperature: 0, max_tokens: Math.min(8000, 600 + 160 * pictures), response_format: false, reasoning: { effort: 'low', exclude: true }, timeout: 90000, signal });
     return { content: String(result?.content || ''), usage: result?.usage || null };
   };
 }
@@ -71,7 +74,7 @@ async function planPictures({ ownerWords, page, sections = [], website = '', rec
   for (let attempt = 0; attempt < 2 && !list.length; attempt += 1) {
     try {
       const retry = attempt ? [...messages, { role: 'user', content: `The owner DID ask for new pictures. Plan at least one (one per listed picture when the owner means all of them, otherwise one for the main section${sections[0] ? ` "${sections[0]}"` : ''}). Answer the JSON only.` }] : messages;
-      const answer = await ask(retry, { signal });
+      const answer = await ask(retry, { signal, pictures: Math.max(existing.length, records.length, 4) });
       usage = answer.usage || usage;
       const parsed = parseJson(answer.content);
       list = (Array.isArray(parsed?.pictures) ? parsed.pictures : []).filter((item) => String(item?.subject || '').trim().length >= 8);

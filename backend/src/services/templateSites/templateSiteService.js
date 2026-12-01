@@ -18,7 +18,7 @@ const Project = require('../../models/Project');
 const templateService = require('../templates/templateService');
 const { createTemplateCandidate } = require('../project/reactScaffolder');
 const { hydrateFiles } = require('../storage/s3BlobStorage');
-const { AppError, NotFoundError, ValidationError, ConflictError } = require('../../utils/errors');
+const { AppError, NotFoundError, ValidationError, ConflictError, ForbiddenError } = require('../../utils/errors');
 const logger = require('../../utils/logger');
 
 const idOf = (user) => String(user?._id || user?.id || user || '');
@@ -58,9 +58,20 @@ function describePage(entry) {
 async function getSite(user, siteId) {
   const userId = requireUser(user);
   objectId(siteId, 'Site');
-  const site = await TemplateSite.findOne({ _id: siteId, userId, status: 'active' });
+  const site = await TemplateSite.findOne({ _id: siteId, status: 'active' });
   if (!site) throw new NotFoundError('Site');
+  if (String(site.userId) !== userId) {
+    // Not the owner: allowed only when the site's project is shared with this user (directly or through a group) as editor or better.
+    const access = require('../collaboration/projectAccess');
+    const { level } = await access.levelForProject({ _id: site.projectId, userId: site.userId }, userId);
+    if (!level || access.LEVELS[level] < access.LEVELS.editor) throw new NotFoundError('Site');
+  }
   return site;
+}
+
+/** Only the person who created the site may delete it. */
+function assertOwner(user, site) {
+  if (String(site.userId) !== requireUser(user)) throw new ForbiddenError('Only the site owner can do this.');
 }
 
 async function getPage(user, siteId, pageId) {
@@ -78,7 +89,10 @@ async function listPages(user, siteId) {
 
 async function listSites(user) {
   const userId = requireUser(user);
-  const sites = await TemplateSite.find({ userId, status: 'active' }).sort({ updatedAt: -1 });
+  const access = require('../collaboration/projectAccess');
+  const shared = await access.listSharedWithUser(userId);
+  const sharedProjectIds = [...shared].filter(([, entry]) => entry.rank >= access.LEVELS.editor).map(([projectId]) => projectId);
+  const sites = await TemplateSite.find({ status: 'active', $or: [{ userId }, ...(sharedProjectIds.length ? [{ projectId: { $in: sharedProjectIds } }] : [])] }).sort({ updatedAt: -1 });
   const counts = await TemplatePage.aggregate([{ $match: { siteId: { $in: sites.map((site) => site._id) } } }, { $group: { _id: '$siteId', count: { $sum: 1 } } }]);
   const byId = new Map(counts.map((item) => [String(item._id), item.count]));
   return sites.map((site) => ({ site, pageCount: byId.get(String(site._id)) || 0 }));
@@ -207,6 +221,7 @@ async function updateTheme(user, siteId, themeInput) {
 
 async function deleteSite(user, siteId) {
   const site = await getSite(user, siteId);
+  assertOwner(user, site);
   const running = await TemplateGenerationJob.exists({ siteId: site._id, status: { $in: TemplateGenerationJob.ACTIVE_STATUSES } });
   if (running) throw new ConflictError('A generation is still running for this site. Cancel it or wait for it to finish before deleting the site.');
   await Promise.all([

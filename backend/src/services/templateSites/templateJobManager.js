@@ -212,7 +212,8 @@ async function rollbackIfUseless(job, user) {
     const fresh = await TemplateGenerationJob.findOne({ jobId: job.jobId }).select('plan snapshotVersionId siteId userId').lean();
     if (!fresh?.snapshotVersionId) return;
     if ((fresh.plan || []).some((entry) => entry.state === 'completed' || entry.state === 'needs-review')) return;
-    const site = await TemplateSite.findOne({ _id: fresh.siteId, userId: fresh.userId, status: 'active' });
+
+    const site = await TemplateSite.findOne({ _id: fresh.siteId, status: 'active' });
     if (!site) return;
     const snapshot = await require('../../models/TemplateVersion').findById(fresh.snapshotVersionId).lean();
     const state = await versions.currentState(site);
@@ -521,7 +522,7 @@ class TemplateJobManager {
   }
 
   async context(job) {
-    const site = await TemplateSite.findOne({ _id: job.siteId, userId: job.userId, status: 'active' });
+    const site = await TemplateSite.findOne({ _id: job.siteId, status: 'active' });
     if (!site) throw new NotFoundError('Site');
     const pages = await TemplatePage.find({ siteId: site._id }).sort({ order: 1 });
     const { files, projectRevision } = await store.readSite(site);
@@ -851,8 +852,22 @@ class TemplateJobManager {
       } catch (error) {
         if (signal?.aborted || error?.name === 'AbortError') throw error;
         const environmental = ['infrastructure', 'timeout'].includes(error?.report?.failureKind);
-        if (!environmental) { logger.warn(`Template job ${job.jobId}: the page with its card pictures did not pass the build check; writing it the usual way. ${error.message}`); return false; }
-        report = { status: 'passed', validationMode: 'static-only', infrastructure: String(error?.report?.reason || error.message).slice(0, 300) };
+        if (environmental) report = { status: 'passed', validationMode: 'static-only', infrastructure: String(error?.report?.reason || error.message).slice(0, 300) };
+        else {
+          // Self-healing: an error the site ALREADY had (a warning on this page, a crash elsewhere) is not this change's: swapping picture
+          // paths cannot cause or fix it. The site as it was is checked (once, cached); when every error was already there the pictures
+          // are saved and the owner is told. A NEW error sends the change to the page writer as before.
+          const latest = error?.report?.history?.at(-1)?.diagnostics || [];
+          let before = [];
+          try { before = await generator.baselineFailures(files, { buildGate: gate, routes: [page.route], signal }); } catch (failure) { if (signal?.aborted) throw failure; }
+          const known = new Set(before.map(generator.signatureOf));
+          if (!(before.length && latest.length && latest.every((item) => known.has(generator.signatureOf(item))))) {
+            logger.warn(`Template job ${job.jobId}: the page with its new pictures did not pass the build check; writing it the usual way. ${error.message}`);
+            return false;
+          }
+          await addNotice(job, `The page already had a problem before this change, which this change did not cause: ${String(latest[0]?.message || error.message).replace(/\s+/g, ' ').slice(0, 160)}. The new pictures were saved.`);
+          report = { status: 'passed', validationMode: 'static-only', preexisting: latest.slice(0, 4).map((item) => String(item.message || '').slice(0, 160)) };
+        }
       }
     }
     const changedPaths = diff.changed.map((file) => file.path);
@@ -946,7 +961,7 @@ class TemplateJobManager {
   async finishCommit(job) {
     if (job.status !== 'committing') await this.progress(job.jobId, 'committing', 'Saving the new version');
     const pending = job.pendingCommit;
-    const site = await TemplateSite.findOne({ _id: job.siteId, userId: job.userId });
+    const site = await TemplateSite.findOne({ _id: job.siteId });
     if (!site) throw new NotFoundError('Site');
     const targets = pending.pageId ? [await TemplatePage.findOne({ _id: pending.pageId, siteId: site._id })] : [];
     const page = targets[0] || null;
@@ -1133,7 +1148,14 @@ class TemplateJobManager {
     // "Generate all images for the saveetha medical college": the pictures are of what the owner names, not of the site's current label.
     const subjectName = rewriteFor || (read ? read.subject || '' : require('../ai/intentUnderstandingService').namedSubject(owner) || '');
     const identity = subjectName ? { category: subjectName, name: subjectName } : (site.plan?.identity || { category: brand || site.name, name: brand || site.name });
-    const outcome = await siteImages.generateSiteImages({ userId: job.userId, projectId: site.projectId, plan: { identity, images: pictures.entriesFor(planned.pictures, page, job.jobId).map((entry) => (rewriteFor ? { ...entry, replacesOld: true } : entry)) }, siteFiles: files, deps: this.deps, signal, persist: ({ file }) => this.persistPicture(job, file) });
+    const outcome = await siteImages.generateSiteImages({ userId: job.userId, projectId: site.projectId, plan: { identity, images: pictures.entriesFor(planned.pictures, page, job.jobId).map((entry) => (rewriteFor ? { ...entry, replacesOld: true } : entry)) }, siteFiles: files, deps: this.deps, signal, persist: ({ file }) => this.persistPicture(job, file),
+      // The owner sees the queue move: "Pictures ready: 3 of 28 (last: Biochemistry)".
+      progress: async (list, entry) => {
+        if (!entry) return;
+        const done = list.filter((item) => item.status !== 'pending').length;
+        const label = String(entry.record || entry.alt || entry.subject || '').slice(0, 60);
+        await this.progress(job.jobId, 'processing', `Pictures ready: ${done} of ${list.length}${label ? ` (last: ${label})` : ''}`);
+      } });
     logger.info(`Template job ${job.jobId}: ${outcome.ready} of ${planned.pictures.length} picture(s) made for the ${page.name} page${outcome.notes.length ? ` (${outcome.notes.join('; ')})` : ''}.`);
     // A picture that could not be made (nothing came back, no credits, generation off) is not dropped: a neutral placeholder takes its place,
     // in the shape that was asked for, so the page still has the picture where the owner wanted it and the owner can swap a real one in later.

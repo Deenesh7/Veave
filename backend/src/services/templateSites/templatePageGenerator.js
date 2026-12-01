@@ -806,4 +806,4 @@ function dedupePictures(candidate, baseline, paths) {
   });
 }
 
-module.exports = { repeatedPictures, dedupePictures, alreadyRewritten, regeneratePage, PageGenerationError, applyAnswer, defaultCallModel, sumUsage, intentContext, brandOf, problemSignature };
+module.exports = { baselineFailures, signatureOf, repeatedPictures, dedupePictures, alreadyRewritten, regeneratePage, PageGenerationError, applyAnswer, defaultCallModel, sumUsage, intentContext, brandOf, problemSignature };

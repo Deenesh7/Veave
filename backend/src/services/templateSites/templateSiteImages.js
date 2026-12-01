@@ -32,6 +32,13 @@ async function generateSiteImages({ userId, projectId, plan, deps = {}, signal, 
   const taken = { sha256: new Set(known.map((item) => item.sha256).filter(Boolean)), hashes: known.map((item) => item.hash).filter(Boolean) };
   const rejectedSources = new Set();
   let stop = null;
+  // Credits with a queue: pictures being made at the same time are reserved, and the checks run one at a time, so a queue never spends
+  // more than the account has (three workers could otherwise all pass the same "enough for one more" check).
+  let reserved = 0;
+  let lock = Promise.resolve();
+  const exclusive = (fn) => { const run = lock.then(fn); lock = run.catch(() => {}); return run; };
+  const reserve = () => exclusive(async () => { await billing.assertCanSpendCredits(userId, credits * (reserved + 1), { projectId }); reserved += 1; });
+  const release = () => { reserved = Math.max(0, reserved - 1); };
   const save = async (entry, picture, origin) => {
     const file = { path: `public${pathFor(entry.key)}`, content: picture.buffer.toString('base64'), language: 'binary', encoding: 'base64' };
     await persist({ file, entry, made: picture });
@@ -41,8 +48,10 @@ async function generateSiteImages({ userId, projectId, plan, deps = {}, signal, 
     if (print.hash) taken.hashes.push(print.hash);
     if (picture.credit?.sourceUrl) rejectedSources.add(picture.credit.sourceUrl);
   };
-  for (const entry of images) {
-    if (entry.status === 'ready') continue;
+  // A QUEUE: every picture asked for is made (no cap of a few), a few at a time (IMAGE_QUEUE_CONCURRENCY), each saved the moment it exists,
+  // with the progress reported after each one. A picture that fails takes nothing else down with it.
+  const work = async (entry) => {
+    if (entry.status === 'ready') return;
     signal?.throwIfAborted();
     if (searchPhoto) {
       // Self-healing: a found photo that repeats a picture of the site is refused and the search runs again, skipping it.
@@ -72,27 +81,31 @@ async function generateSiteImages({ userId, projectId, plan, deps = {}, signal, 
         }
         break;
       }
-      if (entry.status === 'ready') { await progress?.(images); continue; }
+      if (entry.status === 'ready') { await progress?.(images, entry); return; }
     }
-    if (!enabled) { entry.status = 'skipped'; entry.error = 'No suitable photo was found and picture generation is not available.'; continue; }
-    if (stop) { entry.status = 'skipped'; entry.error = stop; continue; }
+    if (!enabled) { entry.status = 'skipped'; entry.error = 'No suitable photo was found and picture generation is not available.'; return; }
+    if (stop) { entry.status = 'skipped'; entry.error = stop; return; }
     try {
       // Self-healing: a generated picture that looks like one the site already has is made again from another viewpoint.
       for (let attempt = 0; attempt < DUPLICATE_RETRIES; attempt += 1) {
         if (charge) {
-          try { await billing.assertCanSpendCredits(userId, credits, { projectId }); }
+          if (stop) { entry.status = 'skipped'; entry.error = stop; break; }
+          try { await reserve(); }
           catch (error) { stop = error.message; entry.status = 'skipped'; entry.error = stop; notes.push(`Pictures were skipped: ${stop}`); break; }
         }
         const subject = attempt ? `${entry.subject}. Show it from a clearly different viewpoint, setting and composition than the site's other pictures (${known.filter((item) => item.subject).slice(-4).map((item) => item.subject).join('; ').slice(0, 300)})` : entry.subject;
         // Logged (model, tokens, cost) where the request goes out, for this user and project, charged or not.
-        const made = await require('../../utils/aiContext').run({ userId, projectId, feature: 'Site pictures' }, () => imageGen.generateImage({ plan, subject, aspect: entry.aspect, signal, deps }));
+        let made;
+        try { made = await require('../../utils/aiContext').run({ userId, projectId, feature: 'Site pictures' }, () => imageGen.generateImage({ plan, subject, aspect: entry.aspect, signal, deps })); }
+        catch (error) { if (charge) release(); throw error; }
         if (charge) {
           try {
             await AIUsage.create({ userId, projectId, model: made.model, provider: 'openrouter', inputTokens: made.usage.promptTokens, outputTokens: made.usage.completionTokens, totalTokens: 0, cost: made.usage.cost, usageSource: 'reported' });
             await billing.chargeFixedCredits(userId, credits, { projectId });
           } catch (error) { logger.error(`Could not bill picture ${entry.key}: ${error.message}`); }
+          finally { release(); }
         }
-        const twin = await duplicateOf(made, entry, known);
+        const twin = await duplicateOf(made, entry, known, { generated: true });
         if (twin && attempt < DUPLICATE_RETRIES - 1) { logger.info(`The picture made for ${entry.key} repeats ${twin.of} (${twin.detail}); making it again.`); continue; }
         if (twin) {
           // Still the same picture after every try: no repeat is placed; the page gets the neutral placeholder and the owner is told.
@@ -109,11 +122,27 @@ async function generateSiteImages({ userId, projectId, plan, deps = {}, signal, 
       logger.warn(`Picture ${entry.key} was not made (${error.code || 'error'}): ${entry.error}`);
       if (FATAL.includes(error.code)) { stop = error.message; notes.push(`Pictures stopped: ${error.message}`); }
     }
-    await progress?.(images);
-  }
+    await progress?.(images, entry);
+  };
+  await runQueue(images, work, deps.imageConcurrency || QUEUE_CONCURRENCY(), signal);
   await progress?.(images);
   const count = (state) => images.filter((entry) => entry.status === state).length;
   return { images, ready: count('ready'), failed: count('failed'), skipped: count('skipped'), notes };
+}
+
+const QUEUE_CONCURRENCY = () => Math.max(1, Math.min(6, Number.parseInt(process.env.IMAGE_QUEUE_CONCURRENCY, 10) || 3));
+
+/** Runs the queue in order, `size` at a time; the first abort stops it (pictures already made stay saved). */
+async function runQueue(items, worker, size, signal) {
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => {
+    while (next < items.length) {
+      signal?.throwIfAborted();
+      const item = items[next];
+      next += 1;
+      await worker(item);
+    }
+  }));
 }
 
 const DUPLICATE_RETRIES = Math.max(1, Number.parseInt(process.env.IMAGE_DUPLICATE_RETRIES, 10) || 3);
@@ -139,10 +168,14 @@ async function knownPictures(files = [], entries = []) {
 }
 
 /** The site picture this new picture repeats ({ of, kind, detail }), or null. */
-async function duplicateOf(picture, entry, known) {
+async function duplicateOf(picture, entry, known, { generated = false } = {}) {
   const { findDuplicate } = require('../ai/images/imageDuplicateDetector');
   const own = `/images/gen-${entry.key}.jpg`;
   const result = findDuplicate({ ...(await fingerprint(picture.buffer)), subject: entry.subject, url: picture.credit?.sourceUrl || null }, known.filter((item) => item.id !== own));
+  // A generated picture is made fresh for its own subject: only the same picture (identical, or the same image resized) is a repeat. The
+  // looser "same subject that looks alike" test is for photos found on the web (one photo behind two addresses); for generated pictures it
+  // turned two different classroom scenes into "duplicates" (found live: Biochemistry refused as a copy of Anatomy).
+  if (result.duplicate && generated && result.kind === 'semantic') return null;
   return result.duplicate ? result : null;
 }
 
@@ -178,4 +211,4 @@ const picturesForPage = (plan, route) => (plan?.images || []).filter((entry) => 
 /** Pictures for sample cards (lists of programs, services...) used by the data files. */
 const cardPictures = (plan) => (plan?.images || []).filter((entry) => entry.status === 'ready' && entry.page === null);
 
-module.exports = { checkPictures, generateSiteImages, knownPictures, duplicateOf, picturesForPage, cardPictures, pathFor };
+module.exports = { __fingerprint: (buffer) => fingerprint(buffer), checkPictures, generateSiteImages, knownPictures, duplicateOf, picturesForPage, cardPictures, pathFor };
