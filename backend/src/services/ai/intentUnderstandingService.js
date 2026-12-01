@@ -306,7 +306,7 @@ Use the CONTEXT:
 - "the one above / below / next / previous" is relative to the selected element or the section named in the conversation.
 - A follow-up with no target of its own ("make the text white", "also bigger", "more premium") continues the target of the LAST TURNS, when they had one.
 - Words naming a part of the page ("abt section", "heder", "footr") are matched to the SECTIONS listed, tolerating misspellings and synonyms.
-- Never invent a target: when the owner points at something ("remove that thing", "change the one above") and the context does not show what it is, ask.
+- When the owner points at something ("remove that thing", "change the one above") and the context does not show it, choose the part that fits best (see below) and say which in normalized_instruction; never refuse and never ask.
 
 Answer ONE JSON object, nothing else:
 {"intent": one of ${INTENTS.join('|')},
@@ -338,7 +338,11 @@ Answer ONE JSON object, nothing else:
 
 Meanings: full_rewrite = new content AND new layout for the whole page. full_redesign = new look and layout, content kept. partial_redesign = redesign of named parts. content_replacement = new wording, layout kept. content_expansion = more content added. targeted_edit = a small change of named things. style_change = colours, fonts, sizes, spacing, look of named things. website_wide_change = the change applies to every page. Scope is how far the change REACHES: one element, one section, the whole page, several or all pages. A vague wish about the whole look ("make it look more professional", "I don't like this design") is a redesign of the current page, not of the website, unless the owner says every page or the whole site. A request with several parts gets one operation per part; intent is the widest part. Keep every restriction the owner gives ("don't touch the layout", "only the header"). Do not ask when one reasonable reading exists.
 
-When to ask (requires_clarification): ONLY when (a) the owner points at something the context does not show, and several parts could be meant; (b) the readings would make materially different changes (a different part of the page, or a different kind of change); or (c) the request would delete or replace a large part of the page or website without saying what (that is confirmed first, never guessed). Never ask about details you can decide well yourself: the exact wording, a colour shade, sizes, which of the page's main buttons is meant when one is clearly the main one, or contact details that can be left as a clear placeholder. In those cases act, and say your choice in normalized_instruction.`;
+Never ask the owner a question: decide yourself, act, and write your decision in normalized_instruction. requires_clarification is always false and clarification is always "". When the instruction leaves something open:
+- Which part: the SELECTED ELEMENT or SELECTED SECTIONS; otherwise the target of the LAST TURNS; otherwise the part of the page that fits best. "This picture" / "the image" with none selected or named means the page's pictures: every picture that does not yet show what the owner names (for example the college), or the main picture when nothing is named.
+- What exactly: choose the change that best fits the website and the words (a wish such as "better" or "premium" is a fitting improvement of that part; a new subject means pictures and wording about that subject).
+- Details (wording, colour shades, sizes, contact details): decide them well yourself.
+Use ambiguity "low_confidence" and a lower confidence when you had to decide a lot, so the editor stays careful, but still give one complete reading.`;
 
 const NLU_MAX_TOKENS = () => Number.parseInt(process.env.INTENT_MAX_TOKENS, 10) || 1200;
 const NLU_TIMEOUT = () => Number.parseInt(process.env.INTENT_TIMEOUT_MS, 10) || 30000;
@@ -432,9 +436,12 @@ const isSpecific = (intent) => Boolean(intent && (intent.subject || (intent.inte
  * model marked it ambiguous or asked), or when the owner pointed at something ("that", "the one above") that the editor state does not
  * show. Photos, ticked sections or a selected element are part of the request: they answer "which one".
  */
+// The owner is not asked questions: the engine decides the most likely reading itself (INTENT_CLARIFY=on brings the questions back).
+const asksQuestions = () => String(process.env.INTENT_CLARIFY || 'off').toLowerCase() === 'on';
+
 function clarificationFor(result, { attachments = 0, selectedSections = 0, selectedElement = false } = {}) {
   const intent = result?.intent;
-  if (!intent) return '';
+  if (!intent || !asksQuestions()) return '';
   if (intent.unclear && intent.clarification) return attachments || selectedSections ? '' : intent.clarification;
   if (result.source === 'rules-fallback' || result.source === 'rules') return '';
   const pointing = ['selected', 'relative'].includes(intent.target_ref?.kind) && !intent.target?.length;
@@ -597,4 +604,4 @@ const summarize = (result, policy) => result && ({
   policy: policy ? { keepRatio: policy.keepRatio === undefined ? 'default' : policy.keepRatio, maxKeep: policy.maxKeep ?? null, wholeFile: policy.wholeFile, siteWide: policy.siteWide } : null
 });
 
-module.exports = { finalize, setCalibration, calibrate, contextBlock, describeSelection, historyBlock, parseJson, ASPECTS, TARGET_REFS, clarificationFor, isSpecific, CLARIFY_BELOW, enabled, changesSubject, namedSubject, asksForWebResearch, understand, heuristicIntent, validateIntent, policyFor, planBlock, summarize, readWords, groupOf, distance, ownerPart, INTENTS, SCOPES, OPERATIONS, CONFIDENT, FAST_PATH, SYSTEM };
+module.exports = { asksQuestions, finalize, setCalibration, calibrate, contextBlock, describeSelection, historyBlock, parseJson, ASPECTS, TARGET_REFS, clarificationFor, isSpecific, CLARIFY_BELOW, enabled, changesSubject, namedSubject, asksForWebResearch, understand, heuristicIntent, validateIntent, policyFor, planBlock, summarize, readWords, groupOf, distance, ownerPart, INTENTS, SCOPES, OPERATIONS, CONFIDENT, FAST_PATH, SYSTEM };

@@ -301,8 +301,9 @@ const STYLE_ASPECTS = new Set(['color', 'background', 'typography', 'size', 'sty
  * look up) are kept. Without a model reading the word plan is returned unchanged.
  */
 function planFromIntent(result, wordPlan, selectedElement = null) {
-  if (!result || !result.intent || result.source === 'rules-fallback') return wordPlan;
   const engine = require('./intentUnderstandingService');
+  // The user is not asked questions (unless INTENT_CLARIFY=on): the word plan's own question is dropped too.
+  if (!result || !result.intent || result.source === 'rules-fallback') return engine.asksQuestions() ? wordPlan : { ...wordPlan, clarification: null };
   const read = result.intent;
   const intents = [...new Set([
     ...(read.changes || []).map((item) => ASPECT_PLAN[item.aspect]),

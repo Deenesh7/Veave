@@ -615,6 +615,10 @@ class TemplateJobManager {
     const policy = engine.policyFor(result.intent);
     await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { intent: engine.summarize(result, policy) } }).catch(() => {});
     logger.info(`Template job ${job.jobId}: read as ${result.intent.intent}/${result.intent.scope}${result.intent.target?.length ? ` [${result.intent.target.join(', ')}]` : ''} (${result.source}, confidence ${result.intent.confidence})${result.intent.normalized_instruction ? `: "${result.intent.normalized_instruction.slice(0, 160)}"` : ''}`);
+    // The engine decided what an open instruction means (which picture, which part): the owner is told how it was understood.
+    if (result.source === 'model' && result.intent.normalized_instruction && (result.intent.ambiguity !== 'none' || ['selected', 'relative'].includes(result.intent.target_ref?.kind) && !job.focusSource && !job.focusSection)) {
+      await addNotice(job, `Understood as: ${result.intent.normalized_instruction.slice(0, 300)}`);
+    }
     if (ask) {
       const question = engine.clarificationFor(result, { attachments: (job.attachments || []).length, selectedSections: job.focusSection || require('./templateValidationService').isTickedEdit(job.instruction) ? 1 : 0, selectedElement: Boolean(job.focusSource) });
       if (question) throw new generator.PageGenerationError(`${question} Nothing was changed.`, { code: 'NEEDS_CLARIFICATION' });
