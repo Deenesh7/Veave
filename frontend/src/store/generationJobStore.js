@@ -32,6 +32,8 @@ export const FAILURE_TITLES = {
   PROVIDER_TIMEOUT: 'AI service timed out',
   AI_RESPONSE_MALFORMED: 'The AI response was incomplete',
   AI_RESPONSE_INVALID: 'The AI response could not be applied',
+  // Nothing was changed: the AI asks which part or what exactly is meant before it edits anything.
+  NEEDS_CLARIFICATION: 'A quick question before changing anything',
   IMAGE_CHECK_FAILED: 'Images could not be verified',
   PAGE_CHECK_FAILED: 'Pages were not distinct',
   COVERAGE_CHECK_FAILED: 'Some requested topics were not covered',

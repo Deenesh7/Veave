@@ -37,6 +37,38 @@ const SITE_WIDE_WORDS = /\b(nav(?:bar|igation)?|menu|header|footer|logo|brand(?:
 const TICKED_SITE_WIDE_WORDS = /\b(nav(?:bar|igation)|footer|logo|re-?brand|site[ -]?name|site[ -]?wide|whole (?:web)?site|entire (?:web)?site|all (?:the )?pages|every page|other pages|across (?:the )?(?:web)?site|everywhere|favicon|page title|tagline)\b/i;
 const SECTION_LEAD = /^In ((?:and |, )?section \d+ \("[^"]*"\)(?:,? ?(?:and )?)?)+:\s*/i;
 const isTickedEdit = (instruction) => selectedSectionNumbers(instruction).length > 0 || /ticked only the section\(s\)/.test(String(instruction || ''));
+/**
+ * The same decision from the NLU reading instead of the words: may this change reach the shared parts of the site (header, menu, footer,
+ * shared components and data)? Yes when it reaches several pages or the whole website, or when what it is about (its target, the target
+ * of a change) IS a shared component or text that lives in one. The quoted texts of a section the owner is looking at are evidence too.
+ */
+function wantsSharedParts(intent, instruction, files = []) {
+  if (!intent) return false;
+  if (['entire_website', 'multiple_pages'].includes(intent.scope) || intent.intent === 'website_wide_change') return true;
+  if (isTickedEdit(instruction)) return false;
+  const squash = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const components = files.filter((file) => /^src\/components\/[A-Za-z0-9/]+\.jsx?$/.test(file.path) && typeof file.content === 'string');
+  const own = (file) => squash(file.path.split('/').pop().replace(/\.jsx?$/, ''));
+  // The reading names the components it is about (from the list it was given: "the header" is the Navbar component). The site's FRAME
+  // (what the app shell renders around every page: found from the imports of App.jsx and of layout components, not from words) may then
+  // change; a component that pages use inside themselves (a card, a section wrapper) is not opened this way: the page makes its own copy.
+  const shell = files.filter((file) => /^src\/(?:App|components\/[A-Za-z]*Layout[A-Za-z]*)\.jsx?$/.test(file.path) && typeof file.content === 'string');
+  const frame = new Set(shell.flatMap((file) => [...file.content.matchAll(/from\s+["'](?:\.{1,2}\/)+(?:components\/)?([A-Za-z0-9]+)["']/g)].map((match) => squash(match[1]))));
+  if ((intent.components || []).some((name) => frame.has(squash(name)) && components.some((file) => own(file) === squash(name)))) return true;
+  const names = [...(intent.target || []), ...(intent.changes || []).map((item) => item.target), intent.target_ref?.name].map(squash).filter((name) => name.length >= 3);
+  for (const name of names) {
+    if (components.some((file) => { const self = own(file); return frame.has(self) && self.length >= 3 && (self === name || self.includes(name) || name.includes(self)); })) return true;
+  }
+  // Removing or replacing something whose words live in the shared files ("remove the rental tabs").
+  if ((intent.operations || []).some((op) => ['remove_content', 'remove_section', 'replace_content'].includes(op.type))) {
+    const shared = files.filter((file) => /^(?:src\/(?:components|data)\/|index\.html$)/.test(file.path) && typeof file.content === 'string');
+    const phrases = [...(intent.target || []), ...(intent.changes || []).map((item) => item.target)].map((item) => String(item || '').trim()).filter((item) => item.length >= 4);
+    if (phrases.some((phrase) => shared.some((file) => file.content.toLowerCase().includes(phrase.toLowerCase())))) return true;
+  }
+  const phrases = [...new Set((String(instruction || '').replace(/\n\nPAGE CONTENT[\s\S]*$/, '').match(/"([^"\n]{10,120})"/g) || []).map((item) => item.slice(1, -1).trim()))];
+  return phrases.length >= 2 && components.some((file) => phrases.filter((phrase) => file.content.includes(phrase)).length >= 2);
+}
+
 function wantsSiteWide(instruction, files = []) {
   const text = ownerWords(instruction);
   // The ticked sections decide the scope (their components and records are added by pageScope); the page stays a page edit.
@@ -243,7 +275,8 @@ function pageWords(files, componentPath) {
 const PICTURE_WORDS = /\b(images?|photos?|pictures?|photographs?|gallery|banner|logo)s?\b/i;
 const TEXT_CHANGE_WORDS = /\b(rewrite|re-?write|remove|delete|replace the (?:text|heading|content|copy)|(?:change|edit|update|shorten|lengthen|translate) the (?:text|heading|title|content|copy|wording)|text|heading|title|content|copy|wording|about|instead|for (?:a|an|the|my) |turn|convert|transform|redesign|rebuild|new section)\b/i;
 function isPictureOnlyEdit(instruction, attachments = [], policy = null) {
-  if (policy?.pictureOnly === true) return true;
+  // The NLU reading decides when there is one (it also says when pictures AND other changes were asked for); the words otherwise.
+  if (typeof policy?.pictureOnly === 'boolean') return policy.pictureOnly;
   const text = ownerWords(instruction);
   if (TEXT_CHANGE_WORDS.test(text.replace(/\b(image|photo|picture)s? (?:and|or) (?:text|content)\b/gi, ''))) return false;
   return PICTURE_WORDS.test(text) || (attachments.length > 0 && text.split(/\s+/).length <= 30);
@@ -264,7 +297,7 @@ function keepRatioFor({ instruction, attachments = [], siteWide = false, rewrite
   // The detected intent decides how much of the page must survive (a rewrite none, a bug fix almost all); no intent: the words decide.
   if (policy && policy.keepRatio !== undefined) return policy.keepRatio;
   if (REWRITE_WORDS.test(ownerWords(instruction))) return null;
-  if (wantsRemoval(instruction)) return 0.25; // only a guard against emptying the page; the minimum-words check still applies
+  if (wantsRemoval(instruction, policy)) return 0.25; // only a guard against emptying the page; the minimum-words check still applies
   if (isPictureOnlyEdit(instruction, attachments, policy)) return 0.9;
   return /The owner ticked only the section/.test(String(instruction || '')) || selectedSectionNumbers(instruction).length ? 0.8 : 0.7;
 }
@@ -318,7 +351,8 @@ function untouchedSectionProblem({ baselineSource, candidateSource, numbers, pag
  * Does the owner want the website itself to answer visitors with AI ("open a popup where AI generates content", "ask AI box")?
  * Then the page must call the platform's assistant (window.VEAVE_AI); a fixed written popup is not what was asked for.
  */
-function wantsAiAnswers(instruction) {
+function wantsAiAnswers(instruction, policy = null) {
+  if (typeof policy?.aiFeature === 'boolean') return policy.aiFeature;
   const text = ownerWords(instruction);
   if (/\b(images?|photos?|pictures?|logo|illustrations?|background)\b/i.test(text)) return false;
   // AI + something that is produced for a visitor + a place where the visitor meets it (a pop-up, a box, a button, a question).
@@ -397,7 +431,7 @@ function videoUseProblem(source, photo) {
 function checkCandidate({ baseline, candidate, scope, page, pages, template, changedPaths, attachments = [], instruction = '', siteWide = false, rewrite = false, policy = null, originalFiles = null }) {
   const problems = [];
   // ai: an AI answer box must really call the assistant
-  if (wantsAiAnswers(instruction) && !callsAssistant(candidate)) {
+  if (wantsAiAnswers(instruction, policy) && !callsAssistant(candidate)) {
     problems.push(issue('ai', 'The page was asked to show AI-generated content, but nothing calls the website assistant, so the box would only show fixed text.', { path: page.componentPath, route: page.route, cause: 'The AI content was written into the page instead of being asked for.', action: 'Make the box call window.VEAVE_AI.ask(question, { topic }) (it returns a Promise of a plain-text answer): open the pop-up at once with a loading line, put the answer in it when the Promise resolves, and show a clear error line (not an invented answer) if it fails. Do not write the answer text into the page.' }));
   }
   // functional: nothing that only looks finished (unused data, empty handlers, fake success, an assistant that is never asked)
@@ -729,4 +763,4 @@ function finalSiteChecks(files, pages) {
   return found;
 }
 
-module.exports = { appConnectionProblems, internalLinks, genericWords, isTickedEdit, wantsRemoval, finalSiteChecks, pageScope, wantsSiteWide, ownerWords, filterOperations, checkCandidate, wantsAiAnswers, selectedSectionNumbers, untouchedSectionProblem, isPictureOnlyEdit, keepRatioFor, imageProblems, runBuildGate, pageWords, routeMatches, videoUseProblem, namedSections, behaviourFailureOnly, strictModeProblem, relaxSelectors, ownedWordSet, keptShareOwned, visibleWording, wordingOf, issue, sha, MIN_PAGE_WORDS, affectedRoutes, gateScope };
+module.exports = { wantsSharedParts, appConnectionProblems, internalLinks, genericWords, isTickedEdit, wantsRemoval, finalSiteChecks, pageScope, wantsSiteWide, ownerWords, filterOperations, checkCandidate, wantsAiAnswers, selectedSectionNumbers, untouchedSectionProblem, isPictureOnlyEdit, keepRatioFor, imageProblems, runBuildGate, pageWords, routeMatches, videoUseProblem, namedSections, behaviourFailureOnly, strictModeProblem, relaxSelectors, ownedWordSet, keptShareOwned, visibleWording, wordingOf, issue, sha, MIN_PAGE_WORDS, affectedRoutes, gateScope };

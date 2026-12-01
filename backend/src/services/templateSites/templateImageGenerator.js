@@ -61,13 +61,19 @@ Style: natural light, authentic documentary photography, clean composition with 
 Strict rules: the picture must fill the whole frame: no borders, frames, bars, letterboxing, blurred or mirrored padding, no collage; no text, no letters or numbers, no printed material such as brochures, posters, signs or notice boards, no readable screens, no logos, no signs with writing, no watermarks, no certificates, seals or badges, no screenshots or user-interface mock-ups, no recognisable real people or celebrities; if people appear they are small, natural and not identifiable. It must look like a real photograph, not an illustration.`;
 }
 
-async function requestModel({ prompt, signal, aspect }) {
-  const body = { model: model(), modalities: ['image', 'text'], messages: [{ role: 'user', content: prompt }] };
+// Self-healing: when the main image model refuses a picture (a stricter content filter) or fails, the same picture is asked of this one.
+const fallbackModel = () => { const value = String(process.env.IMAGE_GENERATE_FALLBACK_MODEL ?? 'google/gemini-2.5-flash-image').trim(); return value && value !== model() ? value : ''; };
+// Out of credits or a bad key is the account, not the model: another model cannot help.
+const ACCOUNT_ERRORS = ['PROVIDER_CREDITS', 'PROVIDER_AUTH'];
+
+async function requestWith(name, { prompt, signal, aspect }) {
+  const body = { model: name, modalities: ['image', 'text'], messages: [{ role: 'user', content: prompt }] };
   let last;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       // A dedicated image-generation model is served by /images, not /chat/completions (see openrouterImages).
-      return await openrouterImages.requestPicture({ model: model(), chatBody: body, prompt, aspect, signal, timeout: timeoutMs() });
+      const answer = await openrouterImages.requestPicture({ model: name, chatBody: body, prompt, aspect, signal, timeout: timeoutMs() });
+      return { ...answer, servedBy: name };
     } catch (error) {
       last = enhancer.providerError(error);
       if (signal?.aborted || !['RATE_LIMIT', 'NETWORK', 'PROVIDER_ERROR'].includes(last.code) || attempt === 1) break;
@@ -77,11 +83,23 @@ async function requestModel({ prompt, signal, aspect }) {
   throw last;
 }
 
+async function requestModel(input) {
+  try {
+    return await requestWith(model(), input);
+  } catch (error) {
+    const backup = fallbackModel();
+    if (input.signal?.aborted || !backup || ACCOUNT_ERRORS.includes(error?.code)) throw error;
+    logger.warn(`${model()} could not make the picture (${error.code || 'error'}: ${String(error.message).slice(0, 120)}); trying ${backup}.`);
+    return requestWith(backup, input);
+  }
+}
+
 /** Generates one picture. Returns { buffer, mime, extension, width, height, usage } or throws an EnhanceError with a readable message. */
 async function generateImage({ plan, subject, aspect = '16:9', signal, deps = {} }) {
   if (!isEnabled(deps)) throw new enhancer.EnhanceError('DISABLED', 'AI picture generation is not available.', { retryable: false });
   const [width, height] = SIZES[aspect] || SIZES['16:9'];
   const answer = await (deps.requestImage || requestModel)({ prompt: promptFor({ plan, subject, aspect }), signal, subject, aspect });
+  const used = answer?.servedBy || model();
   const raw = await enhancer.pictureFrom(answer);
   const sniffed = remoteImageLocalizer.sniffImage(raw);
   if (!sniffed || !['image/png', 'image/jpeg', 'image/webp'].includes(sniffed.mime)) throw new enhancer.EnhanceError('INVALID_OUTPUT', 'The AI returned a file that is not a usable picture.');
@@ -94,8 +112,8 @@ async function generateImage({ plan, subject, aspect = '16:9', signal, deps = {}
   // Fit it exactly to the frame the page uses (a centred crop), and keep it light for a website.
   const buffer = await sharp(content).resize({ width, height, fit: 'cover', position: 'centre', withoutEnlargement: false }).jpeg({ quality: 84, mozjpeg: true }).toBuffer();
   const usage = answer?.usage || {};
-  logger.info(`Generated a ${aspect} picture with ${model()} (${Math.round(buffer.length / 1024)} KB)`);
-  return { buffer, mime: 'image/jpeg', extension: 'jpg', width, height, model: model(), usage: { totalTokens: usage.total_tokens || 0, cost: Number(usage.cost) || 0, promptTokens: usage.prompt_tokens || 0, completionTokens: usage.completion_tokens || 0 } };
+  logger.info(`Generated a ${aspect} picture with ${used} (${Math.round(buffer.length / 1024)} KB)`);
+  return { buffer, mime: 'image/jpeg', extension: 'jpg', width, height, model: used, usage: { totalTokens: usage.total_tokens || 0, cost: Number(usage.cost) || 0, promptTokens: usage.prompt_tokens || 0, completionTokens: usage.completion_tokens || 0 } };
 }
 
 module.exports = { trimBlurredBars, isEnabled, generateImage, promptFor, creditsPerImage, maxImages, SIZES };

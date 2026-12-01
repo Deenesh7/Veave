@@ -288,9 +288,67 @@ const SCOPE_LABEL = {
   site: 'EVERY page of the website (not only the page being viewed)'
 };
 
+/* ---- the NLU reading (intentUnderstandingService) as this editor's edit plan ---- */
+
+// What a change touches -> this editor's plan intents (they steer the prompt, the strict-scope check and the browser verification).
+const ASPECT_PLAN = { color: 'color_typography', background: 'color_typography', typography: 'color_typography', size: 'color_typography', spacing: 'spacing', layout: 'restructure', structure: 'restructure', text: 'text', image: 'image_replace', animation: 'animation', behavior: 'behavior', responsive: 'responsive', style: 'component_styling' };
+const OPERATION_PLAN = { replace_image: 'image_replace', make_responsive: 'responsive', change_functionality: 'behavior', change_style: 'component_styling', redesign_layout: 'restructure', add_section: 'restructure', remove_section: 'restructure', remove_content: 'restructure', replace_content: 'text', add_content: 'text', fix_bug: 'behavior' };
+const STYLE_ASPECTS = new Set(['color', 'background', 'typography', 'size', 'style']);
+
+/**
+ * The edit plan from the NLU reading, with the word-based plan (classifyEditRequest) as the fallback: the reading decides what kind of
+ * change it is, how far it reaches and whether to ask first; the deterministic parts of the word plan (a URL to link, a named picture to
+ * look up) are kept. Without a model reading the word plan is returned unchanged.
+ */
+function planFromIntent(result, wordPlan, selectedElement = null) {
+  if (!result || !result.intent || result.source === 'rules-fallback') return wordPlan;
+  const engine = require('./intentUnderstandingService');
+  const read = result.intent;
+  const intents = [...new Set([
+    ...(read.changes || []).map((item) => ASPECT_PLAN[item.aspect]),
+    ...(read.operations || []).map((op) => OPERATION_PLAN[op.type])
+  ].filter(Boolean))];
+  if (wordPlan.link && !intents.includes('behavior')) intents.unshift('behavior');
+  const styleOnly = (read.changes || []).length > 0 && read.changes.every((item) => STYLE_ASPECTS.has(item.aspect));
+  let scope;
+  if (read.scope === 'entire_website' || read.scope === 'multiple_pages' || read.intent === 'website_wide_change') scope = styleOnly ? 'project' : 'site';
+  else if (read.scope === 'element') scope = selectedElement ? 'element' : 'page';
+  else if (read.scope === 'section' || read.scope === 'multiple_sections') scope = selectedElement ? 'section' : 'page';
+  else scope = 'page';
+  const question = engine.clarificationFor(result, { selectedElement: Boolean(selectedElement) });
+  return {
+    ...wordPlan,
+    intents: intents.length ? intents : wordPlan.intents,
+    intent: intents[0] || wordPlan.intent,
+    scope,
+    clarification: question || null,
+    siteWide: scope === 'site',
+    quantity: read.quantity ?? wordPlan.quantity,
+    source: 'nlu',
+    nlu: { meaning: read.normalized_instruction || '', target: read.target || [], changes: read.changes || [], notes: read.constraints?.notes || [], preserveLayout: read.preserve_existing_layout, preserveContent: read.preserve_existing_content }
+  };
+}
+
+/** The conversation of a project editor session as NLU history: newest first, each user turn with the files its answer changed. */
+function conversationHistory(conversation, limit = 12) {
+  const messages = Array.isArray(conversation?.messages) ? conversation.messages : [];
+  const turns = [];
+  for (let i = messages.length - 1; i >= 0 && turns.length < limit; i -= 1) {
+    const message = messages[i];
+    if (message?.role !== 'user' || !message.content) continue;
+    const answer = messages.slice(i + 1).find((item) => item?.role === 'assistant');
+    turns.push({ instruction: String(message.content).slice(0, 400), changedPaths: answer?.meta?.changedPaths || [], intent: message.meta?.intent?.intent || null, target: message.meta?.intent?.target || [] });
+  }
+  return turns;
+}
+
 function buildEditPlanContext(plan, selectedElement = null) {
   if (!plan) return '';
-  const lines = [`\nEDIT PLAN (classified from the request):\n- Intent: ${plan.intents.join(', ')}\n- Scope: ${SCOPE_LABEL[plan.scope] || plan.scope}${selectedElement ? `\n- Target: the ${plan.role.toLowerCase()} the user clicked` : ''}`];
+  const lines = [`\nEDIT PLAN (${plan.source === 'nlu' ? 'what the request means' : 'classified from the request'}):\n- Intent: ${plan.intents.join(', ')}\n- Scope: ${SCOPE_LABEL[plan.scope] || plan.scope}${selectedElement ? `\n- Target: the ${plan.role.toLowerCase()} the user clicked` : ''}`];
+  if (plan.nlu?.meaning) lines.push(`- Meaning (the request may be misspelt or mixed-language; this is what it asks): ${plan.nlu.meaning}`);
+  if (plan.nlu?.target?.length && !selectedElement) lines.push(`- About: ${plan.nlu.target.join(', ')}`);
+  if (plan.nlu?.changes?.length) lines.push(`- Concrete changes:\n${plan.nlu.changes.map((item) => `  * ${[item.target, item.property].filter(Boolean).join(': ') || item.aspect}${item.value ? ` -> ${item.value}` : ''}`).join('\n')}`);
+  if (plan.nlu?.notes?.length) lines.push(`- The user said NOT to change: ${plan.nlu.notes.join('; ')}.`);
   lines.push('- Make the smallest change that fully satisfies the request, using exact SEARCH/REPLACE patches on the current source. Keep the project\'s existing design tokens, class conventions and visual language; do not add unrelated shadows, gradients, animations or colors.');
   if (plan.scope === 'element') lines.push('- Do not edit any other element. Prefer a change on the element itself; touch a shared component or a global stylesheet only if the change is impossible otherwise, and then keep it as local as possible.');
   if (plan.scope === 'section') lines.push('- You may change the section wrapper and the children that belong to it. Do not touch other sections.');
@@ -2137,7 +2195,7 @@ ${/FOCUSED REQUEST:/.test(sourceContext || '') ? 'FOCUSED SOURCE EDIT: the real-
   };
 }
 
-module.exports = {
+module.exports = { planFromIntent, conversationHistory,
   buildTextOutcomeExpectation,
   enforceEditScope,
   selectTargetFilesRaw,

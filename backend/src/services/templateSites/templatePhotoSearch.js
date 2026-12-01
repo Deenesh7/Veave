@@ -28,7 +28,7 @@ const queryOf = (subject) => String(subject || '').replace(/[^\p{L}\p{N}\s'-]+/g
  * @param {object} p.taken   { sha256: Set, hashes: [] } pictures already used on the site (no duplicates)
  * @returns {Promise<{ buffer, width, height, credit } | null>}
  */
-async function findPhoto({ plan, entry, taken, signal, deps = {} }) {
+async function findPhoto({ plan, entry, taken, signal, deps = {}, excludeUrls = new Set() }) {
   if (!enabled()) return null;
   const { imageConfig } = require('../ai/images/imageConfig');
   const discovery = require('../ai/images/imageDiscoveryService');
@@ -58,7 +58,11 @@ async function findPhoto({ plan, entry, taken, signal, deps = {} }) {
     result = await discovery.fulfilSlot(requirement, {
       cfg, env: process.env, signal: deadline, taken: taken || { sha256: new Set(), hashes: [] }, scope: `template:${entry.key}`,
       download: deps.download || require('../ai/remoteImageLocalizer').downloadPublicImage,
-      search: deps.search || ((q, options) => searchTopic(q, { ...options, env: options.env || process.env })),
+      // Photos already used on the site, or refused as a repeat of one, are never offered again.
+      search: async (q, options) => {
+        const result = await (deps.search || ((query, opts) => searchTopic(query, { ...opts, env: opts.env || process.env })))(q, options);
+        return { ...result, candidates: (result.candidates || []).filter((item) => !excludeUrls.has(item.url)) };
+      },
       vision, ask: deps.ask !== undefined ? deps.ask : makeAsk({ maxTokens: 300, signal }),
       site: { name: identity.namePlaceholder ? '' : (identity.name || ''), industry: identity.category || '', subject: identity.organizationType || '' }
     });

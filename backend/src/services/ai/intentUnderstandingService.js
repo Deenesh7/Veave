@@ -1,13 +1,17 @@
 /**
- * Understands what an owner's instruction MEANS (not which keywords it contains) and turns it into a validated, structured intent:
- * what kind of change, how far it reaches, which operations it contains, and what must be preserved. The generator, the validators and
- * the reviewer all work from that one object, so a misspelt or loosely worded instruction ("rewirte this page") is handled like a clear one.
+ * The natural-language understanding (NLU) layer of both editors (the template studio and the incremental project editor). It reads what
+ * an instruction MEANS, with the configured language model, never from a list of keywords: misspellings, broken grammar, shorthand,
+ * Tamil-English mixing, "this" / "the one above" and follow-ups such as "also make it bigger" are read against the editor state (the
+ * page, its sections, the selected element) and the conversation so far. The answer is one validated, structured intent: the kind of
+ * change, its scope and target, the concrete changes, what must be preserved, and whether the owner must be asked first.
  *
- * Order of work (cheapest first):
- *   1. a deterministic, typo-tolerant reading of the words (no model call);
- *   2. if that reading is not certain, ONE small structured model call with the page context and recent instructions;
- *   3. the answer is schema-validated; anything invalid, slow or failed falls back to the deterministic reading, so a job is never blocked.
- * Switched on with INTENT_ENGINE=on (off: nothing here is used and the previous behaviour is unchanged).
+ * Order of work:
+ *   1. ONE structured model call (JSON mode) with the editor context and a summary of the earlier turns;
+ *   2. a malformed answer is asked for once more; a failed provider is replaced by the fallback model (INTENT_FALLBACK_MODEL);
+ *   3. only when no model can answer, the old typo-tolerant word reading (heuristicIntent) is used, marked "rules-fallback", so a job is
+ *      never blocked; that reading is a last resort, not the interpreter.
+ * The model's own confidence number is not trusted as such: it is mapped to the accuracy measured for that confidence on the evaluation
+ * set (nlu/intentCalibration.json, written by scripts/nlu-eval.js). Switched on with INTENT_ENGINE=on (set in both env files).
  */
 const crypto = require('node:crypto');
 const logger = require('../../utils/logger');
@@ -16,9 +20,14 @@ const INTENTS = ['full_rewrite', 'full_redesign', 'partial_redesign', 'targeted_
 const SCOPES = ['element', 'section', 'multiple_sections', 'entire_page', 'multiple_pages', 'entire_website'];
 const OPERATIONS = ['replace_content', 'redesign_layout', 'edit_target', 'add_content', 'add_section', 'remove_section', 'remove_content', 'fix_bug', 'make_responsive', 'change_style', 'replace_image', 'change_functionality', 'improve_seo', 'apply_site_wide', 'revert_previous'];
 
-const CLARIFY_BELOW = 0.3; // below this the model itself could not read the request: it is asked about, not guessed
-const CONFIDENT = 0.5; // below this the engine does not change any rule: the previous behaviour applies
-const FAST_PATH = 0.85; // at or above this the words alone are clear enough: no model call
+const CLARIFY_BELOW = 0.3; // below this (calibrated) the reading is not acted on as a guess: the owner is asked
+const CONFIDENT = 0.5; // below this (calibrated) the engine does not change any rule: the previous behaviour applies
+const FAST_PATH = 0.85; // kept for callers; the word reading no longer skips the model
+
+// What a change touches, for the editors' own routing (the incremental editor's plan intents, the browser check of an element).
+const ASPECTS = ['color', 'background', 'typography', 'size', 'spacing', 'layout', 'text', 'image', 'animation', 'behavior', 'responsive', 'structure', 'seo', 'style', 'other'];
+const TARGET_REFS = ['named', 'selected', 'previous', 'relative', 'page', 'website', 'none'];
+const AMBIGUITY = ['none', 'low_confidence', 'ambiguous'];
 
 const enabled = (deps = {}) => (deps.intentEngine !== undefined ? Boolean(deps.intentEngine) : String(process.env.INTENT_ENGINE || 'off').toLowerCase() === 'on');
 
@@ -131,7 +140,44 @@ function validateIntent(raw) {
     subject: str(raw.subject, 120) || null,
     web_research: typeof raw.web_research === 'boolean' ? raw.web_research : false,
     reasoning_summary: str(raw.reasoning_summary, 300),
-    clarification: str(raw.clarification, 240) || null
+    clarification: str(raw.clarification, 240) || null,
+    ...structuredParts(raw, { intent, scope, operations })
+  };
+}
+
+/** The parts of the intent added for the NLU layer; every one has a safe default, so an older or partial answer stays valid. */
+function structuredParts(raw, { intent, operations }) {
+  const ref = raw.target_ref && typeof raw.target_ref === 'object' ? raw.target_ref : {};
+  const constraints = raw.constraints && typeof raw.constraints === 'object' ? raw.constraints : {};
+  const bool = (value, fallback) => (typeof value === 'boolean' ? value : fallback);
+  const changes = (Array.isArray(raw.changes) ? raw.changes : []).slice(0, 12).map((item) => ({
+    aspect: ASPECTS.includes(str(item?.aspect, 20)) ? str(item.aspect, 20) : 'other',
+    property: str(item?.property, 60),
+    value: str(item?.value, 160),
+    target: str(item?.target, 120)
+  })).filter((item) => item.property || item.value || item.aspect !== 'other');
+  const pictureOps = operations.some((op) => op.type === 'replace_image');
+  const otherOps = operations.some((op) => op.type !== 'replace_image');
+  return {
+    components: (Array.isArray(raw.components) ? raw.components : []).slice(0, 8).map((item) => str(item, 80)).filter(Boolean),
+    target_ref: { kind: TARGET_REFS.includes(str(ref.kind, 20)) ? str(ref.kind, 20) : 'none', name: str(ref.name, 120), relation: str(ref.relation, 60) },
+    changes,
+    constraints: {
+      preserve_layout: bool(constraints.preserve_layout, undefined),
+      preserve_content: bool(constraints.preserve_content, undefined),
+      preserve_unrelated: bool(constraints.preserve_unrelated, true),
+      notes: (Array.isArray(constraints.notes) ? constraints.notes : []).slice(0, 6).map((note) => str(note, 120)).filter(Boolean)
+    },
+    normalized_instruction: str(raw.normalized_instruction, 400),
+    references_previous: raw.references_previous === true,
+    ambiguity: AMBIGUITY.includes(str(raw.ambiguity, 20)) ? str(raw.ambiguity, 20) : 'none',
+    alternatives: (Array.isArray(raw.alternatives) ? raw.alternatives : []).slice(0, 4).map((item) => str(item, 160)).filter(Boolean),
+    requires_clarification: raw.requires_clarification === true,
+    wants_pictures: typeof raw.wants_pictures === 'boolean' ? raw.wants_pictures : pictureOps,
+    pictures_only: typeof raw.pictures_only === 'boolean' ? raw.pictures_only : (pictureOps && !otherOps && intent === 'image_replacement'),
+    language: str(raw.language, 20) || 'en',
+    quantity: Number.isInteger(Number(raw.quantity)) && Number(raw.quantity) > 0 && Number(raw.quantity) <= 100 ? Number(raw.quantity) : null,
+    ...(typeof raw.ai_feature === 'boolean' ? { ai_feature: raw.ai_feature } : {})
   };
 }
 
@@ -251,47 +297,130 @@ function heuristicIntent(instruction, ctx = {}) {
 
 /* ------------------------------------------------ model reading ------------------------------------------------ */
 
-const SYSTEM = `You classify ONE instruction an owner typed for a page of their website, by what it MEANS. Ignore spelling and grammar mistakes ("rewirte", "chnage" are rewrite and change). Informal, short or vague wording is fine.
+const SYSTEM = `You are the language-understanding step of a website builder. You read ONE instruction the owner typed and say what it MEANS, so the editor can carry it out. You do not edit anything.
 
-Use the context: "this" or "it" means the SELECTED SECTIONS when there are any, otherwise the whole current page. Never assume "this" is the whole page when something is selected. Use RECENT INSTRUCTIONS for "again", "the same", "previous", "undo".
+How owners write: fast, with spelling mistakes ("chnage the heder colur to blak"), broken grammar, shorthand ("abt", "bg", "pls"), missing words, slang, repeated words, and Tamil or other languages mixed with English ("intha section ah change pannu" = change this section). Read the meaning, never the spelling. Never refuse because of the wording.
 
-Answer JSON only:
-{"intent":one of ${INTENTS.join('|')},
- "scope":one of ${SCOPES.join('|')},
- "target":[names of the parts named or selected],
- "operations":[{"type":one of ${OPERATIONS.join('|')},"target":"entire_page or a part name"}],
- "design_change":boolean,"content_change":boolean,
- "preserve_existing_content":boolean,"preserve_existing_layout":boolean,"preserve_functionality":boolean,
- "rewrite_required":boolean,"confidence":0..1,"reasoning_summary":"one short sentence",
- "web_research":true only when the owner asks you to search the web / find real information online (for example "search online for the programmes and fees"); false for a normal edit or a feature such as a search box,
- "subject":"" or what the page or website should now be ABOUT, only when the instruction names it (for example "Saveetha Medical College"); never a device, a style or the word page",
- "clarification":"" or ONE question, only when the instruction cannot be acted on at all}
+Use the CONTEXT:
+- "this", "that", "it", "here", "the selected one" mean the SELECTED ELEMENT or SELECTED SECTIONS when there are any.
+- "the one above / below / next / previous" is relative to the selected element or the section named in the conversation.
+- A follow-up with no target of its own ("make the text white", "also bigger", "more premium") continues the target of the LAST TURNS, when they had one.
+- Words naming a part of the page ("abt section", "heder", "footr") are matched to the SECTIONS listed, tolerating misspellings and synonyms.
+- Never invent a target: when the owner points at something ("remove that thing", "change the one above") and the context does not show what it is, ask.
 
-Meanings: full_rewrite = new content AND new layout for the whole page. full_redesign = new look and layout, content kept. partial_redesign = redesign of named parts. content_replacement = new wording, layout kept. targeted_edit = a small named change. A request with several parts gets one operation per part; intent is the widest part. rewrite_required is true only when the existing content may be thrown away. Never ask for clarification when a reasonable reading exists.`;
+Answer ONE JSON object, nothing else:
+{"intent": one of ${INTENTS.join('|')},
+ "scope": one of ${SCOPES.join('|')},
+ "target": [the names of the parts the change is about, as they appear in SECTIONS or the page; [] for the whole page/website],
+ "components": [the names from COMPONENTS that hold what the change is about (a header is usually the navigation bar component); [] when none is listed or none fits],
+ "target_ref": {"kind": one of ${TARGET_REFS.join('|')} (how the owner pointed at it), "name": the part, "relation": "above"|"below"|"" },
+ "operations": [{"type": one of ${OPERATIONS.join('|')}, "target": "entire_page" or a part name}],
+ "changes": [{"aspect": one of ${ASPECTS.join('|')}, "property": what changes (for example "background color", "font size", "heading text"), "value": the new value when it is stated or clearly implied (for example "#000000", "larger", "white"), "target": the part}],
+ "constraints": {"preserve_layout": boolean, "preserve_content": boolean, "preserve_unrelated": boolean, "notes": [what the owner said must NOT change, in plain words]},
+ "design_change": boolean, "content_change": boolean,
+ "preserve_existing_content": boolean, "preserve_existing_layout": boolean, "preserve_functionality": boolean,
+ "rewrite_required": boolean,
+ "normalized_instruction": the instruction rewritten as one clear, correctly spelt English sentence with the target resolved,
+ "references_previous": true when it continues or refers to an earlier turn,
+ "quantity": the number of items asked for ("add 10 images", "three more cards"), or null,
+ "ai_feature": true when the owner wants the WEBSITE to use AI for its visitors (an AI chat box, AI-written answers to visitors' questions); false otherwise,
+ "wants_pictures": true when the owner asks for new or different pictures: to add, replace, swap, change or generate them (in any spelling or language); false when pictures are only removed, kept, resized or restyled,
+ "pictures_only": true when new pictures are the WHOLE request (nothing else on the page should change),
+ "web_research": true only when the owner asks to find real information online,
+ "subject": "" or what the page or website should now be ABOUT, only when the instruction names it (for example "Saveetha Medical College"); never a style, a device or a part of the page,
+ "language": the language(s) used, for example "en" or "ta-en",
+ "confidence": 0..1 how sure you are of this reading,
+ "ambiguity": "none" | "low_confidence" (you could read it but are unsure) | "ambiguous" (it can mean clearly different changes, or the target cannot be found),
+ "alternatives": [the different readings, only when ambiguous],
+ "requires_clarification": true only when acting now would risk changing the wrong thing or making a materially different change than meant,
+ "clarification": "" or ONE short question to the owner (only when requires_clarification),
+ "reasoning_summary": "one short sentence"}
+
+Meanings: full_rewrite = new content AND new layout for the whole page. full_redesign = new look and layout, content kept. partial_redesign = redesign of named parts. content_replacement = new wording, layout kept. content_expansion = more content added. targeted_edit = a small change of named things. style_change = colours, fonts, sizes, spacing, look of named things. website_wide_change = the change applies to every page. Scope is how far the change REACHES: one element, one section, the whole page, several or all pages. A vague wish about the whole look ("make it look more professional", "I don't like this design") is a redesign of the current page, not of the website, unless the owner says every page or the whole site. A request with several parts gets one operation per part; intent is the widest part. Keep every restriction the owner gives ("don't touch the layout", "only the header"). Do not ask when one reasonable reading exists.
+
+When to ask (requires_clarification): ONLY when (a) the owner points at something the context does not show, and several parts could be meant; (b) the readings would make materially different changes (a different part of the page, or a different kind of change); or (c) the request would delete or replace a large part of the page or website without saying what (that is confirmed first, never guessed). Never ask about details you can decide well yourself: the exact wording, a colour shade, sizes, which of the page's main buttons is meant when one is clearly the main one, or contact details that can be left as a clear placeholder. In those cases act, and say your choice in normalized_instruction.`;
+
+const NLU_MAX_TOKENS = () => Number.parseInt(process.env.INTENT_MAX_TOKENS, 10) || 1200;
+const NLU_TIMEOUT = () => Number.parseInt(process.env.INTENT_TIMEOUT_MS, 10) || 30000;
+// The model the NLU step uses: INTENT_MODEL, or the model of the job it runs in. The fallback is a different provider's model.
+const primaryModel = () => String(process.env.INTENT_MODEL || '').trim() || null;
+const fallbackModel = () => String(process.env.INTENT_FALLBACK_MODEL ?? 'google/gemini-2.5-flash').trim() || null;
+
+/** One structured model call through the configured provider, in the given model scope (null = the current one). */
+function askWith(model) {
+  const openrouter = require('./openrouterService');
+  const modelScope = require('../../utils/modelScope');
+  return async (messages, { signal } = {}) => modelScope.run(model, async () => {
+    const result = await openrouter.generateCompletion(messages, { temperature: 0, max_tokens: NLU_MAX_TOKENS(), response_format: { type: 'json_object' }, reasoning: { effort: 'low', exclude: true }, timeout: NLU_TIMEOUT(), signal });
+    return { content: String(result?.content || ''), usage: result?.usage || null, model: model || modelScope.current() || 'default' };
+  });
+}
 
 function defaultAsk() {
-  const openrouter = require('./openrouterService');
-  const model = process.env.TEMPLATE_PLANNER_MODEL || process.env.TEMPLATE_OPENROUTER_MODEL || process.env.INCREMENTAL_OPENROUTER_MODEL || process.env.CLONE_OPENROUTER_MODEL || undefined;
-  return async (messages, { signal } = {}) => {
-    const result = await openrouter.generateCompletion(messages, { model, temperature: 0, max_tokens: 700, response_format: false, reasoning: { effort: 'minimal', exclude: true }, timeout: Number.parseInt(process.env.INTENT_TIMEOUT_MS, 10) || 25000, signal });
-    return { content: String(result?.content || ''), usage: result?.usage || null };
+  const primary = askWith(primaryModel());
+  const backup = fallbackModel();
+  // Self-healing: a provider that fails (timeout, rate limit, outage, a refusal that is not JSON) is replaced by the fallback model once.
+  return async (messages, options = {}) => {
+    try {
+      const answer = await primary(messages, options);
+      if (parseJson(answer.content)) return answer;
+      const again = await primary([...messages, { role: 'user', content: 'Your answer was not one valid JSON object. Answer again with the JSON object only.' }], options);
+      if (parseJson(again.content) || !backup) return again;
+      throw new Error('The intent model gave no valid JSON twice.');
+    } catch (error) {
+      if (options.signal?.aborted || !backup || ['OPENROUTER_AUTH_ERROR', 'OPENROUTER_INSUFFICIENT_CREDITS'].includes(error?.code)) throw error;
+      logger.warn(`Intent model failed (${error?.code || 'error'}: ${String(error?.message || error).slice(0, 120)}); asking ${backup}.`);
+      return askWith(backup)(messages, options);
+    }
   };
 }
 
 function parseJson(text) {
-  const raw = String(text || '').trim();
-  try { return JSON.parse(raw.startsWith('{') ? raw : (raw.match(/\{[\s\S]*\}/) || [''])[0]); } catch { return null; }
+  const raw = String(text || '').trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
+  try { const value = JSON.parse(raw.startsWith('{') ? raw : (raw.match(/\{[\s\S]*\}/) || [''])[0]); return value && typeof value === 'object' ? value : null; } catch { return null; }
+}
+
+/** The selected element, as the editors describe it (a clicked preview element, the component identity, or a text the owner picked). */
+function describeSelection(sel) {
+  if (!sel || typeof sel !== 'object') return '';
+  const parts = [];
+  const tag = str(sel.role || sel.tagName || sel.tag, 40);
+  if (tag) parts.push(`<${tag}>`);
+  if (sel.component) parts.push(`component ${str(sel.component, 60)}`);
+  if (sel.section) parts.push(`in the section "${str(sel.section, 80)}"`);
+  if (sel.text) parts.push(`showing "${str(sel.text, 100)}"`);
+  if (sel.file) parts.push(`(${str(sel.file, 100)}${sel.line ? `:${sel.line}` : ''})`);
+  if (Array.isArray(sel.trail) && sel.trail.length) parts.push(`inside ${sel.trail.slice(-4).map((item) => str(item?.name, 40)).filter(Boolean).join(' > ')}`);
+  return parts.join(' ');
+}
+
+/**
+ * The conversation so far, short: the last turns in full (newest first, with what each one was about), and one line for the older ones,
+ * so a long session never sends an unlimited history.
+ */
+function historyBlock(history = []) {
+  if (!history.length) return '';
+  const recent = history.slice(0, 4).map((item) => {
+    const about = item.intent ? ` -> ${typeof item.intent === 'string' ? item.intent : item.intent.intent}${item.target?.length ? ` of ${[].concat(item.target).slice(0, 3).join(', ')}` : ''}` : '';
+    return `- "${str(item.instruction, 160)}"${about}${item.changedPaths?.length ? ` (changed ${item.changedPaths.slice(0, 3).join(', ')})` : ''}`;
+  });
+  const older = history.slice(4, 20);
+  const summary = older.length ? `\nEARLIER (${older.length} older turns, summarised): ${[...new Set(older.map((item) => [].concat(item.target || []).join(', ') || (typeof item.intent === 'string' ? item.intent : item.intent?.intent) || '').filter(Boolean))].slice(0, 8).join('; ') || 'other changes'}` : '';
+  return `LAST TURNS OF THE CONVERSATION (newest first):\n${recent.join('\n')}${summary}`;
 }
 
 function contextBlock(instruction, ctx) {
   const lines = [];
-  if (ctx.page) lines.push(`CURRENT PAGE: ${ctx.page.name} (route ${ctx.page.route})`);
+  if (ctx.page) lines.push(`CURRENT PAGE: ${ctx.page.name || ''} (route ${ctx.page.route || '/'})`);
   if (ctx.category) lines.push(`WEBSITE: ${ctx.category}`);
-  if (ctx.sections?.length) lines.push(`SECTIONS OF THIS PAGE, in order: ${ctx.sections.slice(0, 20).map((name, i) => `${String(i + 1).padStart(2, '0')} ${name}`).join('; ')}`);
+  if (ctx.sections?.length) lines.push(`SECTIONS OF THIS PAGE, in order: ${ctx.sections.slice(0, 24).map((name, i) => `${String(i + 1).padStart(2, '0')} ${name}`).join('; ')}`);
+  if (ctx.components?.length) lines.push(`COMPONENTS (shared building blocks of the site; the header, menu and footer are usually here): ${ctx.components.slice(0, 30).join(', ')}`);
   lines.push(`SELECTED SECTIONS: ${ctx.selectedSections?.length ? ctx.selectedSections.join('; ') : '(none)'}`);
-  if (ctx.selectedElement) lines.push(`SELECTED ELEMENT: ${str(ctx.selectedElement.role || ctx.selectedElement.tagName, 40)} "${str(ctx.selectedElement.text, 80)}"`);
+  lines.push(`SELECTED ELEMENT: ${describeSelection(ctx.selectedElement) || '(none)'}`);
   if (ctx.otherPages?.length) lines.push(`OTHER PAGES: ${ctx.otherPages.slice(0, 12).join(', ')}`);
-  if (ctx.history?.length) lines.push(`RECENT INSTRUCTIONS ON THIS PAGE (newest first):\n${ctx.history.slice(0, 3).map((item) => `- "${str(item.instruction, 160)}"${item.changedPaths?.length ? ` (changed ${item.changedPaths.slice(0, 3).join(', ')})` : ''}`).join('\n')}`);
+  if (ctx.attachments) lines.push(`ATTACHED FILES: ${ctx.attachments} (photos or videos the owner gave with this instruction)`);
+  const history = historyBlock(ctx.history || []);
+  if (history) lines.push(history);
   return `${lines.join('\n')}\n\nINSTRUCTION:\n${ownerPart(instruction).slice(0, 1500)}`;
 }
 
@@ -299,53 +428,91 @@ function contextBlock(instruction, ctx) {
 const isSpecific = (intent) => Boolean(intent && (intent.subject || (intent.intent && intent.intent !== 'targeted_edit') || (intent.operations || []).some((op) => op.type && op.type !== 'edit_target')));
 
 /**
- * The question to ask the owner when the request could not be read at all: the model said so (it gave a question and is below 0.3 sure) and
- * the plain words found nothing either. Photos or ticked sections mean the request is not only its words, so nothing is asked then.
+ * The question to ask before anything is changed, or ''. Asked when the reading itself says acting now could change the wrong thing (the
+ * model marked it ambiguous or asked), or when the owner pointed at something ("that", "the one above") that the editor state does not
+ * show. Photos, ticked sections or a selected element are part of the request: they answer "which one".
  */
-function clarificationFor(result, { attachments = 0, selectedSections = 0 } = {}) {
+function clarificationFor(result, { attachments = 0, selectedSections = 0, selectedElement = false } = {}) {
   const intent = result?.intent;
-  if (!intent || attachments || selectedSections) return '';
-  if (intent.unclear && intent.clarification) return intent.clarification;
+  if (!intent) return '';
+  if (intent.unclear && intent.clarification) return attachments || selectedSections ? '' : intent.clarification;
+  if (result.source === 'rules-fallback' || result.source === 'rules') return '';
+  const pointing = ['selected', 'relative'].includes(intent.target_ref?.kind) && !intent.target?.length;
+  if (pointing && !selectedElement && !selectedSections && !intent.references_previous) return intent.clarification || 'Which part of the page do you mean? Select it in the preview or name it.';
+  const asked = intent.requires_clarification || intent.ambiguity === 'ambiguous';
+  if (asked && (attachments || selectedSections || selectedElement) && intent.target?.length) return '';
+  if (asked && intent.confidence < CONFIDENT + 0.2) return intent.clarification || (intent.alternatives?.length ? `Did you mean: ${intent.alternatives.slice(0, 3).join(' / ')}?` : 'Could you say a little more about what you want changed?');
   return '';
+}
+
+/* ------------------------------------------------ calibration ------------------------------------------------ */
+
+/**
+ * The model's confidence number is not a probability (the same answer has scored 0.34 and 0.72). The evaluation script measures how often
+ * a reading at each confidence was right and stores it; the engine acts on that measured accuracy. Without a measurement it is used as is.
+ */
+let calibrationTable;
+function calibration() {
+  if (calibrationTable !== undefined) return calibrationTable;
+  try { calibrationTable = require('./nlu/intentCalibration.json'); } catch { calibrationTable = null; }
+  return calibrationTable;
+}
+/** Replaces the calibration table (the evaluation script measures one and tries it before it is saved). */
+function setCalibration(table) { calibrationTable = table; }
+
+/** A validated model reading made ready to act on: its confidence calibrated, and marked as a question when it is one. */
+function finalize(reading) {
+  const intent = { ...reading, confidence: calibrate(reading.raw_confidence ?? reading.confidence) };
+  delete intent.unclear;
+  // Asked for clarity by the model and nothing in the context answers it, or a question with a reading the model itself could not stand
+  // behind (very low confidence): kept as a question.
+  if (intent.clarification && (intent.requires_clarification || intent.ambiguity === 'ambiguous' || intent.confidence < CLARIFY_BELOW)) intent.unclear = intent.confidence < CLARIFY_BELOW || !intent.target.length;
+  return intent;
+}
+
+function calibrate(raw) {
+  const table = calibration();
+  const value = clamp01(raw);
+  const bin = table?.bins?.find((item) => value >= item.min && value < item.max + (item.max >= 1 ? 1e-9 : 0));
+  return bin && bin.n >= 5 ? Number(bin.accuracy.toFixed(3)) : value;
 }
 
 /* ------------------------------------------------ the entry point ------------------------------------------------ */
 
 const cache = new Map();
-const CACHE_MAX = 200;
-const cacheKey = (instruction, ctx) => crypto.createHash('sha1').update(JSON.stringify([ownerPart(instruction), ctx.page?.route, ctx.sections, ctx.selectedSections, ctx.history?.[0]?.instruction])).digest('hex');
+const CACHE_MAX = 300;
+const CACHE_MS = 30 * 60 * 1000;
+// The whole context is part of the key: the same words on another page, with another selection or after other turns are another request.
+const cacheKey = (instruction, ctx) => crypto.createHash('sha1').update(JSON.stringify([ownerPart(instruction), ctx.page?.route, ctx.sections, ctx.components, ctx.selectedSections, describeSelection(ctx.selectedElement), (ctx.history || []).slice(0, 4).map((item) => item.instruction), ctx.attachments || 0])).digest('hex');
 
 /**
- * @returns {Promise<{ intent: object, source: 'rules'|'model'|'cache'|'rules-fallback', usage: object|null, error?: string }>}
+ * @returns {Promise<{ intent: object, source: 'model'|'cache'|'rules-fallback', usage: object|null, error?: string, raw_confidence?: number }>}
  */
 async function understand({ instruction, context = {}, deps = {}, signal } = {}) {
-  const rules = heuristicIntent(instruction, context);
-  if (rules && rules.confidence >= FAST_PATH && !deps.alwaysAsk) return { intent: rules, source: 'rules', usage: null };
   const key = cacheKey(instruction, context);
-  if (cache.has(key) && !deps.noCache) return { intent: cache.get(key), source: 'cache', usage: null };
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < CACHE_MS && !deps.noCache) return { intent: hit.intent, source: 'cache', usage: null };
+  const fallback = (error) => {
+    const rules = heuristicIntent(instruction, context);
+    if (error) logger.warn(`Intent understanding fell back to the wording: ${error}`);
+    return { intent: rules, source: 'rules-fallback', usage: null, ...(error ? { error } : {}) };
+  };
   const ask = deps.askIntentUnderstanding || (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key' ? defaultAsk() : null);
-  if (!ask) return { intent: rules, source: 'rules-fallback', usage: null, error: 'No model is configured.' };
+  if (!ask) return { ...fallback(null), error: 'No model is configured.' };
+  const startedAt = Date.now();
   try {
     const answer = await ask([{ role: 'system', content: SYSTEM }, { role: 'user', content: contextBlock(instruction, context) }], { signal });
     const modelIntent = validateIntent(parseJson(answer.content));
     if (!modelIntent) throw new Error('The answer was not a valid intent.');
-    // A model that is unsure while the words were clear keeps the words' reading. But a generic guess ("edit this page", no subject) is not
-    // "clear words": when the model named a subject or a specific kind of change, its reading is kept, and its wobbling confidence number
-    // (the same answer scored 0.34 to 0.72 on the same request) is lifted to the level at which the engine acts on it.
-    const modelBeatsGuess = modelIntent.confidence >= CLARIFY_BELOW && isSpecific(modelIntent) && !isSpecific(rules);
-    let chosen = modelIntent.confidence < CONFIDENT && rules && rules.confidence > modelIntent.confidence && !modelBeatsGuess ? rules : modelIntent;
-    // The model could not read the request at all and the words found nothing specific either: the question is kept, to be asked.
-    if (modelIntent.clarification && modelIntent.confidence < CLARIFY_BELOW && !isSpecific(modelIntent) && !isSpecific(rules)) chosen = { ...chosen, clarification: modelIntent.clarification, unclear: true };
-    if (chosen === modelIntent && modelBeatsGuess && modelIntent.confidence < CONFIDENT) {
-      chosen = { ...modelIntent, confidence: CONFIDENT + 0.1, reasoning_summary: `${modelIntent.reasoning_summary || 'Read by the model.'} (The model named what is wanted; the plain words alone said nothing specific.)` };
-    }
+    const raw = modelIntent.confidence;
+    const intent = finalize({ ...modelIntent, raw_confidence: raw, original_instruction: ownerPart(instruction).slice(0, 1500) });
+    logger.info(`Intent: ${intent.intent}/${intent.scope}${intent.target.length ? ` [${intent.target.join(', ')}]` : ''} conf ${raw}->${intent.confidence}${intent.unclear ? ' (asks)' : ''} in ${Date.now() - startedAt}ms: "${str(intent.normalized_instruction || ownerPart(instruction), 140)}"`);
     if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value);
-    cache.set(key, chosen);
-    return { intent: chosen, source: (chosen === modelIntent || chosen.reasoning_summary !== (rules && rules.reasoning_summary)) && !(chosen.unclear && !isSpecific(modelIntent)) ? 'model' : 'rules-fallback', usage: answer.usage || null };
+    cache.set(key, { at: Date.now(), intent });
+    return { intent, source: 'model', usage: answer.usage || null, raw_confidence: raw };
   } catch (error) {
     if (signal?.aborted) throw error;
-    logger.warn(`Intent understanding fell back to the wording: ${error.message}`);
-    return { intent: rules, source: 'rules-fallback', usage: null, error: error.message };
+    return fallback(error.message);
   }
 }
 
@@ -382,7 +549,9 @@ function policyFor(intent, { refinement = false } = {}) {
     wholeFile: rewrite || intent.intent === 'full_redesign',
     targeted: keepRatio !== null && keepRatio !== undefined && keepRatio >= 0.7,
     removal: hasOp(intent, ['remove_section', 'remove_content']),
-    pictureOnly: intent.intent === 'image_replacement' && !intent.content_change,
+    pictureOnly: typeof intent.pictures_only === 'boolean' && intent.raw_confidence !== undefined ? intent.pictures_only : intent.intent === 'image_replacement' && !intent.content_change,
+    // The website itself should use AI for its visitors (an AI chat, AI-written answers): only from a model reading.
+    aiFeature: typeof intent.ai_feature === 'boolean' ? intent.ai_feature : undefined,
     siteWide: intent.scope === 'entire_website' || intent.scope === 'multiple_pages' || intent.intent === 'website_wide_change',
     revert: hasOp(intent, ['revert_previous']) && intent.operations.length === 1
   };
@@ -402,6 +571,11 @@ function planBlock(intent, policy) {
     `- Operations:\n${ops}`,
     `- Content: ${intent.preserve_existing_content ? 'keep the existing content unless an operation changes it' : 'the existing content may be replaced'}. Layout: ${intent.preserve_existing_layout ? 'keep it' : 'may change'}. Working behaviour (links, buttons, forms, routes): keep it.`
   ];
+  // What the owner meant, in clear words (the instruction may be misspelt or mixed-language), and the exact changes and limits read from it.
+  if (intent.normalized_instruction) lines.splice(1, 0, `- Meaning: ${intent.normalized_instruction}`);
+  if (intent.changes?.length) lines.push(`- Concrete changes:\n${intent.changes.map((item) => `  * ${[item.target, item.property].filter(Boolean).join(': ') || item.aspect}${item.value ? ` -> ${item.value}` : ''}`).join('\n')}`);
+  if (intent.constraints?.notes?.length) lines.push(`- The owner said NOT to change: ${intent.constraints.notes.join('; ')}.`);
+  if (intent.constraints?.preserve_unrelated !== false && policy.targeted !== false) lines.push('- Everything the instruction does not name stays exactly as it is.');
   if (policy.refinement) lines.push('- This page was already rewritten earlier in this session. Do NOT rewrite what already fits this website again for the sake of it: keep every heading, paragraph and label that already fits, but DO rewrite any file under FILES YOU MAY CHANGE that still speaks about the old subject (cards, badges, sample records), and change what the instruction still asks for (for example a new subject or name, something to remove). Return complete files with operation "modify" for the files you change.');
   else if (policy.maxKeep) lines.push('- OVERRIDES RULES 1 AND 7: this is a rewrite. Do NOT keep the old wording and do NOT limit yourself to small patches. Return the COMPLETE page file with operation "modify", and do the same for EVERY other file under FILES YOU MAY CHANGE that holds visible text (the own sections and components of the page, and the shared components and sample data it displays, such as cards, badges and records: their headings, labels, placeholders, filter options, buttons and sample records; keep export names, props, field names, the number of records and image paths so the other pages still build), so no wording of the old subject is left anywhere on the page. Write new, specific, real content for this website and a clearly improved composition (hierarchy, spacing, typography, imagery) inside the existing design system; no empty boxes, no repeated sections, no generic filler. Keep the default export, imports that exist, routes, links and working behaviour.');
   else if (policy.wholeFile) lines.push('- OVERRIDES RULE 7: this is a redesign. Do not limit yourself to small patches: return the COMPLETE page file with operation "modify" and clearly improve the composition (hierarchy, spacing, typography, imagery, section layout) inside the existing design system. Keep the existing headings, paragraphs, labels and links word for word unless an operation above changes them. Keep the default export, imports that exist, routes and working behaviour; no empty boxes or repeated sections.');
@@ -416,7 +590,11 @@ const changesSubject = (intent) => Boolean(intent && intent.subject && intent.co
 const summarize = (result, policy) => result && ({
   intent: result.intent.intent, subject: result.intent.subject, scope: result.intent.scope, target: result.intent.target, operations: result.intent.operations, confidence: result.intent.confidence,
   rewriteRequired: result.intent.rewrite_required, preserveContent: result.intent.preserve_existing_content, reasoning: result.intent.reasoning_summary, source: result.source,
+  // Traceability: what was typed, what it was read as, and the measured (calibrated) confidence next to the model's own number.
+  original: result.intent.original_instruction || null, normalized: result.intent.normalized_instruction || null, rawConfidence: result.intent.raw_confidence ?? null,
+  wantsPictures: Boolean(result.intent.wants_pictures), picturesOnly: Boolean(result.intent.pictures_only), webResearch: Boolean(result.intent.web_research),
+  targetRef: result.intent.target_ref || null, components: result.intent.components || [], changes: result.intent.changes || [], constraints: result.intent.constraints || null, ambiguity: result.intent.ambiguity || 'none', language: result.intent.language || null,
   policy: policy ? { keepRatio: policy.keepRatio === undefined ? 'default' : policy.keepRatio, maxKeep: policy.maxKeep ?? null, wholeFile: policy.wholeFile, siteWide: policy.siteWide } : null
 });
 
-module.exports = { clarificationFor, isSpecific, CLARIFY_BELOW, enabled, changesSubject, namedSubject, asksForWebResearch, understand, heuristicIntent, validateIntent, policyFor, planBlock, summarize, readWords, groupOf, distance, ownerPart, INTENTS, SCOPES, OPERATIONS, CONFIDENT, FAST_PATH, SYSTEM };
+module.exports = { finalize, setCalibration, calibrate, contextBlock, describeSelection, historyBlock, parseJson, ASPECTS, TARGET_REFS, clarificationFor, isSpecific, CLARIFY_BELOW, enabled, changesSubject, namedSubject, asksForWebResearch, understand, heuristicIntent, validateIntent, policyFor, planBlock, summarize, readWords, groupOf, distance, ownerPart, INTENTS, SCOPES, OPERATIONS, CONFIDENT, FAST_PATH, SYSTEM };

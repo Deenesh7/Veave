@@ -143,8 +143,9 @@ async function defaultLocalizeImages(baseline, candidate, changedPaths, signal) 
   return { files: result.files, failed: result.failed || [], added: result.added || [] };
 }
 
-async function defaultDiscoverImages(instruction, { signal }) {
-  if (!/\b(image|photo|picture|portrait|logo|headshot|gallery|banner)s?\b/i.test(instruction)) return null;
+async function defaultDiscoverImages(instruction, { signal, wanted } = {}) {
+  // The NLU reading says whether the instruction is about pictures; the word rule only without a reading.
+  if (wanted === false || (wanted === undefined && !/\b(image|photo|picture|portrait|logo|headshot|gallery|banner)s?\b/i.test(instruction))) return null;
   const entityImages = require('../ai/entityImages');
   const openrouterService = require('../ai/openrouterService');
   const canAsk = process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key';
@@ -205,7 +206,7 @@ const describe = (problems) => problems.map((item) => `[${item.stage}] ${item.me
  * @param {object} [p.deps]    { callModel, localizeImages, discoverImages, buildGate }
  * @param {function} [p.onState] (state, detail) => void   states: generating, validating, repairing
  */
-async function regeneratePage({ template, page, pages, files, instruction, attachments = [], deps = {}, signal, onState = () => {}, onTiming = () => {}, repairRounds = REPAIR_ROUNDS(), siteContext = null, history = [], onIntent = () => {}, onResearch = () => {} }) {
+async function regeneratePage({ template, page, pages, files, instruction, attachments = [], deps = {}, signal, onState = () => {}, onTiming = () => {}, repairRounds = REPAIR_ROUNDS(), siteContext = null, history = [], onIntent = () => {}, onResearch = () => {}, nlu = null }) {
   const callModel = deps.callModel || defaultCallModel(siteContext?.mode === 'website' ? 'website' : 'edit');
   const callText = deps.callText || (deps.callModel ? null : defaultCallText(siteContext?.mode === 'website' ? 'website' : 'edit'));
   const localizeImages = deps.localizeImages || defaultLocalizeImages;
@@ -225,8 +226,9 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
   let policy = null;
   if (intentEngine.enabled(deps)) {
     try {
-      intentResult = await timed('understand intent', () => intentEngine.understand({ instruction: text, context: intentContext({ page, pages, files, instruction: text, siteContext, history }), deps, signal }));
-      usage = sumUsage(usage, intentResult.usage);
+      // The job has read the instruction already (once, with the selection and the conversation): that reading is used, not read again.
+      intentResult = nlu || await timed('understand intent', () => intentEngine.understand({ instruction: text, context: intentContext({ page, pages, files, instruction: text, siteContext, history }), deps, signal }));
+      if (!nlu) usage = sumUsage(usage, intentResult.usage);
       policy = intentEngine.policyFor(intentResult.intent, { refinement: (history || []).some((item) => item.intent === 'full_rewrite') });
       logger.info(`Intent for the ${page.name} page: ${intentResult.intent.intent} / ${intentResult.intent.scope} (confidence ${intentResult.intent.confidence}, ${intentResult.source}); ${policy ? `keep ${policy.keepRatio === undefined ? 'default' : policy.keepRatio}` : 'no policy (existing rules apply)'}`);
       try { onIntent(intentEngine.summarize(intentResult, policy)); } catch { /* recording is optional */ }
@@ -239,13 +241,15 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
   // (that would demand new wording in the sections that must stay as they are) and never a change of the whole website.
   const ticked = isTicked(text);
   if (policy && ticked) policy = { ...policy, rewrite: false, refinement: false, maxKeep: undefined, siteWide: false };
-  const question = intentResult ? require('../ai/intentUnderstandingService').clarificationFor(intentResult, { attachments: attachments.length, selectedSections: ticked ? 1 : 0 }) : '';
+  const question = intentResult && !nlu ? require('../ai/intentUnderstandingService').clarificationFor(intentResult, { attachments: attachments.length, selectedSections: ticked ? 1 : 0 }) : '';
   if (question) throw new PageGenerationError(`${question} Say it in one sentence (for example what the page or website should be about); nothing was changed.`, { code: 'NEEDS_CLARIFICATION' });
   if (policy?.revert) throw new PageGenerationError('This asks to undo an earlier change. Restore the earlier version from the version history instead; nothing was changed.', { code: 'UNDO_USES_VERSIONS' });
   /* ---- facts from the web, when the owner asks for them ("search online for the programmes and their fees") ---- */
   const webResearch = require('./templateWebResearch');
   let research = null;
-  const wantsFacts = webResearch.enabled(deps) && (Boolean(intentResult?.intent.web_research) || require('../ai/intentUnderstandingService').asksForWebResearch(text));
+  // The reading decides; the word rule only when no model could read the instruction.
+  const readByModel = intentResult && intentResult.source !== 'rules-fallback';
+  const wantsFacts = webResearch.enabled(deps) && (readByModel ? Boolean(intentResult.intent.web_research) : (Boolean(intentResult?.intent.web_research) || require('../ai/intentUnderstandingService').asksForWebResearch(text)));
   if (wantsFacts) {
     onState('generating', 'Searching the web for the facts');
     research = await timed('web research', () => webResearch.research({ instruction: text, siteName: siteContext?.name || '', brand: brandOf(files), pageName: page.name, signal, deps }));
@@ -267,7 +271,9 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
       try { onResearch(webResearch.summarize(research)); } catch { /* recording is optional */ }
     }
   }
-  const siteWide = validation.wantsSiteWide(text, files) || Boolean(policy?.siteWide);
+  // Whether the shared parts (header, menu, footer, shared components) may change: from the reading's scope and target when the model read
+  // the instruction; the word rule only without a reading.
+  const siteWide = readByModel ? (Boolean(policy?.siteWide) && !ticked) || validation.wantsSharedParts(intentResult.intent, text, files) : validation.wantsSiteWide(text, files) || Boolean(policy?.siteWide);
   const originals = (() => { try { return new Map(require('../templates/templateService').instantiateFiles(template).map((file) => [file.path, file.content])); } catch { return null; } })();
   // "Rewrite this page for Saveetha" on a page an earlier change already wrote for it (it was edited before and no longer reads like the
   // template): this is a refinement (keep what fits, change what still speaks about the old subject), not another full replacement of its wording.
@@ -286,7 +292,7 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
 
   let entity = null;
   // Pictures were given for this change (uploaded by the owner, or made for it): no other pictures are searched for on the web.
-  try { entity = attachments.length ? null : await discoverImages?.(validation.ownerWords(text), { signal }); } catch (error) { if (signal?.aborted) throw error; logger.warn(`Image search for the page instruction was skipped: ${error.message}`); }
+  try { entity = attachments.length ? null : await discoverImages?.(validation.ownerWords(text), { signal, wanted: readByModel ? Boolean(intentResult.intent.wants_pictures || (intentResult.intent.changes || []).some((item) => item.aspect === 'image')) : undefined }); } catch (error) { if (signal?.aborted) throw error; logger.warn(`Image search for the page instruction was skipped: ${error.message}`); }
 
   // The request as an ordered work list made from this page (its sections, the files that show them, the exact texts, the pictures): the
   // writer does and checks every item, and the reviewer judges the change by the same items.
@@ -429,6 +435,21 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
         candidate = next;
         changedPaths = nextChanged;
         problems = [];
+      }
+    }
+    // The same photograph twice on one page reads as a mistake. Self-healing: the AI is sent back to give each spot its own picture; on the
+    // last round a repeat that is still there is turned into the neutral placeholder instead of failing the page.
+    if (!problems.length) {
+      const pagePaths = [...new Set([page.componentPath, ...(scope.ownOnly || [])])];
+      const repeated = repeatedPictures(candidate, baseline, pagePaths);
+      if (repeated.length && round < repairRounds) {
+        const spare = (attachments || []).filter((photo) => photo.kind !== 'video' && !pagePaths.some((path) => textOfFile(candidate.find((file) => file.path === path) || {}).includes(photo.path))).map((photo) => photo.path);
+        problems.push(validation.issue('images', `The same picture is used more than once on the page: ${repeated.map((item) => `${item.src} (${item.count} times)`).join(', ')}.`, { path: page.componentPath, route: page.route, cause: 'Every spot on a page needs its own picture.', action: `Keep each picture in ONE place only.${spare.length ? ` Use these unused pictures for the other spots: ${spare.join(', ')}.` : ' Where no other picture is available, use the neutral placeholder instead of repeating one.'}` }));
+      } else if (repeated.length) {
+        const fixed = dedupePictures(candidate, baseline, pagePaths);
+        candidate = fixed;
+        changedPaths = store.diffFiles(baseline, candidate).changed.map((item) => item.path);
+        logger.info(`The ${page.name} page: ${repeated.length} repeated picture(s) were replaced by the photo placeholder.`);
       }
     }
     // The owner asked for what was found online: the list on the page must be that list, not a summary of it.
@@ -701,14 +722,19 @@ function brandOf(files) {
 }
 
 /** What the intent reading is given: the page, its sections, the selection, the website and the last instructions on this page (never the whole source). */
-function intentContext({ page, pages, files, instruction, siteContext, history }) {
+function intentContext({ page, pages, files, instruction, siteContext, history, focusSource = null, focusSection = '', attachments = 0 }) {
   let blocks = [];
   try { blocks = require('./templatePageService').sectionBlocks((files.find((file) => file.path === page.componentPath) || {}).content || ''); } catch { /* sections are optional context */ }
   const sections = blocks.flatMap((block) => block.numbers.map(() => block.name));
   const numbers = validation.selectedSectionNumbers(instruction);
   const ticked = (instruction.match(/ticked only the section\(s\) "([^"]+)"/) || [])[1];
   const selectedSections = numbers.length ? numbers.map((n) => sections[n - 1]).filter(Boolean) : ticked ? ticked.split(/",\s*"/).map((name) => name.trim()).filter(Boolean) : [];
-  return { page: { name: page.name, route: page.route }, sections, selectedSections, category: siteContext?.plan?.identity?.category || null, otherPages: pages.filter((item) => String(item._id) !== String(page._id)).map((item) => item.name), history };
+  // The element the owner clicked (its code location from the preview) or the section they opened: "this", "that", "the one above".
+  const selectedElement = focusSource ? { file: focusSource.file, line: focusSource.line, component: focusSource.component, trail: focusSource.trail, section: focusSection || '' } : null;
+  const opened = focusSection && !selectedSections.includes(focusSection) ? [focusSection] : [];
+  // The site's shared components by name, so the reading can say which one holds "the header" or "the menu" (the Navbar component).
+  const components = files.filter((file) => /^src\/components\/[A-Za-z0-9]+\.jsx?$/.test(file.path)).map((file) => file.path.split('/').pop().replace(/\.jsx?$/, '')).slice(0, 30);
+  return { page: { name: page.name, route: page.route }, sections, components, selectedSections: [...selectedSections, ...opened], selectedElement, attachments, category: siteContext?.plan?.identity?.category || null, otherPages: pages.filter((item) => String(item._id) !== String(page._id)).map((item) => item.name), history };
 }
 
 /** What the website is, for the reviewer: from the plan when there is one (never an earlier page's instruction saved as the brief). */
@@ -749,4 +775,35 @@ function untickedSectionNames(source, instruction, tickedNames) {
 
 const textOfFile = (file) => (file && file.encoding !== 'base64' && typeof file.content === 'string' ? file.content : '');
 
-module.exports = { alreadyRewritten, regeneratePage, PageGenerationError, applyAnswer, defaultCallModel, sumUsage, intentContext, brandOf, problemSignature };
+// A photograph path in a page's source (placeholders, SVG art and inline pictures are not photographs and may repeat).
+const PHOTO_PATH = /(["'`(])(\/[^"'`()\s]+\.(?:jpe?g|png|webp|avif))(?=["'`)])/gi;
+const photoCounts = (files, paths) => {
+  const counts = new Map();
+  for (const path of paths) for (const match of textOfFile(files.find((file) => file.path === path)).matchAll(PHOTO_PATH)) counts.set(match[2], (counts.get(match[2]) || 0) + 1);
+  return counts;
+};
+/** Photographs this change made appear more than once on the page (a repeat that was already there before is not this change's doing). */
+function repeatedPictures(candidate, baseline, paths) {
+  const before = photoCounts(baseline, paths);
+  return [...photoCounts(candidate, paths)].filter(([src, count]) => count > 1 && count > (before.get(src) || 0)).map(([src, count]) => ({ src, count }));
+}
+/** Keeps the first use of each repeated photograph and puts the neutral placeholder in the other places. */
+function dedupePictures(candidate, baseline, paths) {
+  const repeated = new Set(repeatedPictures(candidate, baseline, paths).map((item) => item.src));
+  if (!repeated.size) return candidate;
+  const { placeholderFor } = require('./templateImagePlaceholders');
+  const seen = new Set();
+  let n = 0;
+  return candidate.map((file) => {
+    if (!paths.includes(file.path) || !textOfFile(file)) return file;
+    const content = file.content.replace(PHOTO_PATH, (whole, lead, src) => {
+      if (!repeated.has(src)) return whole;
+      if (!seen.has(src)) { seen.add(src); return whole; }
+      n += 1;
+      return `${lead}${placeholderFor(candidate, n - 1)}`;
+    });
+    return content === file.content ? file : { ...file, content };
+  });
+}
+
+module.exports = { repeatedPictures, dedupePictures, alreadyRewritten, regeneratePage, PageGenerationError, applyAnswer, defaultCallModel, sumUsage, intentContext, brandOf, problemSignature };

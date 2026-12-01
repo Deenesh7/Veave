@@ -6,6 +6,7 @@
 const GENERATED = /\/images\/gen-([a-z0-9-]+)\.jpg/g;
 const SLOTS = ['/images/slot-hero.svg', '/images/slot-1.svg', '/images/slot-2.svg', '/images/slot-3.svg'];
 const TEXT = /\.(?:jsx?|tsx?|html|css)$/i;
+const SLOT_REF = /\/images\/slot-(?:hero|\d+)\.svg/g;
 // Always available, even in a site that has no slot files: a plain grey picture with a camera-less "photo" label.
 const INLINE = `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"><rect width="800" height="600" fill="#e5e7eb"/><text x="400" y="310" font-family="sans-serif" font-size="28" fill="#6b7280" text-anchor="middle">Photo placeholder</text></svg>')}`;
 
@@ -36,6 +37,11 @@ function neutralizePictures({ files, plan, route, changedPaths, keepPaths = [] }
     const content = file.content.replace(GENERATED, (whole, key) => {
       if (own.has(key) && exists(key)) return whole;
       keys.add(key);
+      n += 1;
+      return placeholderFor(files, n - 1);
+    // A neutral slot the site does not have (older sites have no slot files) would show as a broken picture: the inline one is used.
+    }).replace(SLOT_REF, (whole) => {
+      if (files.some((other) => other.path === `public${whole}`)) return whole;
       n += 1;
       return placeholderFor(files, n - 1);
     });

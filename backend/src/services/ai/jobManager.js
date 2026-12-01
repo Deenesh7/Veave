@@ -1286,10 +1286,26 @@ class JobManager {
       const hasExistingFiles = project && Array.isArray(project.files) && project.files.length > 0;
       // WHICH PAGE this edit is about: the page named in the request, otherwise the page the user is looking at, otherwise "/".
       const editTarget = resolveEditRoute({ prompt, viewingRoute: job.payload?.viewingRoute, files: project?.files || [], provenance: project?.provenance });
+      // NLU: what the request MEANS (misspelt, shorthand, mixed-language, "this", "also make it bigger"), read once with the page, the
+      // clicked element, the project's components and the conversation. Its reading drives the plan below; the word rules are the fallback.
+      let nluRead = null;
+      if (isIncremental && require('./intentUnderstandingService').enabled()) {
+        try {
+          const engine = require('./intentUnderstandingService');
+          const namesIn = (dir) => (project?.files || []).filter((file) => file.path?.startsWith(dir) && /\.(?:jsx?|tsx?)$/.test(file.path)).map((file) => file.path.split('/').pop().replace(/\.\w+$/, '')).slice(0, 40);
+          const picked = selectedElement ? { tagName: selectedElement.tagName, text: selectedElement.text || selectedElement.textContent, file: selectedElement.sourceFile, line: selectedElement.sourceLine, component: selectedElement.componentName || selectedElement.component, trail: (selectedElement.componentTrail || []).map((item) => (typeof item === 'string' ? { name: item } : item)) } : null;
+          nluRead = await engine.understand({ instruction: prompt, signal: validationController.signal, context: { page: { name: editTarget.route, route: editTarget.route }, components: namesIn('src/components/'), otherPages: namesIn('src/pages/'), selectedElement: picked, attachments: uploadedFiles.length, history: incrementalEditor.conversationHistory(conversation) } });
+          logger.info(`Job ${jobId} NLU (${nluRead.source}): ${nluRead.intent.intent}/${nluRead.intent.scope}${nluRead.intent.target?.length ? ` [${nluRead.intent.target.join(', ')}]` : ''} confidence ${nluRead.intent.confidence}${nluRead.intent.normalized_instruction ? ` "${nluRead.intent.normalized_instruction.slice(0, 140)}"` : ''}`);
+        } catch (error) {
+          if (validationController.signal.aborted) throw error;
+          logger.warn(`Job ${jobId}: the request could not be read by the NLU step: ${error.message}`);
+        }
+      }
+      const nluByModel = nluRead && nluRead.source !== 'rules-fallback' ? nluRead.intent : null;
       // "Add 10 images all over the website" is not about the page being viewed: no single page is the target then.
-      const siteWideEdit = isIncremental && incrementalEditor.isSiteWideRequest(prompt);
+      const siteWideEdit = isIncremental && (nluByModel ? ['entire_website', 'multiple_pages'].includes(nluByModel.scope) || nluByModel.intent === 'website_wide_change' : incrementalEditor.isSiteWideRequest(prompt));
       const editViewingRoute = siteWideEdit ? null : (editTarget.source === 'default' ? null : editTarget.route);
-      const requestedImageCount = incrementalEditor.extractRequestedQuantity(prompt);
+      const requestedImageCount = nluByModel?.quantity ?? incrementalEditor.extractRequestedQuantity(prompt);
       if (siteWideEdit) logger.info(`Job ${jobId} is a site-wide edit${requestedImageCount ? ` (${requestedImageCount} images requested)` : ''}: every page is in scope.`);
       if (isIncremental) logger.info(`Job ${jobId} edits page ${editTarget.route} (${editTarget.source}${editTarget.viewing && editTarget.viewing !== editTarget.route ? `; the user is viewing ${editTarget.viewing}` : ''}).`);
 
@@ -1331,7 +1347,8 @@ class JobManager {
       }
       let extraUsage = null; // model calls made after the patch was produced (LSP and visual repairs); added to tokenUsage before billing
       let lspSelection = null;
-      let incrementalUsage = null; // every model call that produced the patch (first attempt, retries, corrections)
+      // every model call that produced the patch (first attempt, retries, corrections), and the NLU reading of the request
+      let incrementalUsage = nluRead?.usage ? addBilledUsage(null, { usage: nluRead.usage }, [], model) : null;
       const billedCompletion = async (messages, opts) => {
         const completion = await openrouterService.generateCompletion(messages, opts);
         incrementalUsage = addBilledUsage(incrementalUsage, completion, messages, opts?.model || model);
@@ -1371,7 +1388,7 @@ class JobManager {
         const compactedProject = incrementalEditor.compactEmbeddedImageAssets(project.files);
         const contextualSelectedElement = incrementalEditor.compactAssetReferences(incrementalEditor.locateSelectedElementInSource(selectedElement, project.files), compactedProject.assets);
         // What the user wants (intent) and how far it reaches (scope), decided before any model call.
-        const editPlan = incrementalEditor.classifyEditRequest(prompt, contextualSelectedElement);
+        const editPlan = incrementalEditor.planFromIntent(nluRead, incrementalEditor.classifyEditRequest(prompt, contextualSelectedElement), contextualSelectedElement);
         logger.info(`Job ${jobId} edit plan: intent=${editPlan.intents.join('+')} scope=${editPlan.scope} target=${contextualSelectedElement ? `${editPlan.role} <${contextualSelectedElement.tagName}> ${contextualSelectedElement.sourceFile || 'unlocated'}${contextualSelectedElement.sourceLine ? `:${contextualSelectedElement.sourceLine}` : ''}` : 'none'}`);
         if (editPlan.clarification) throw new AIResponseValidationError(`Clarification needed: ${editPlan.clarification} No changes were made.`);
         // "Add NM Veeraiyan's image in that box" names a particular picture: look it up (project, then Wikipedia/Commons) and

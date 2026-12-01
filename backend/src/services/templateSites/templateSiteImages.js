@@ -19,7 +19,7 @@ const pathFor = (key) => `/images/gen-${key}.jpg`;
  * @param {function} p.progress async (entries) => void          records the picture list on the plan after every picture
  * Returns { images, ready, failed, skipped, notes }.
  */
-async function generateSiteImages({ userId, projectId, plan, deps = {}, signal, persist, progress }) {
+async function generateSiteImages({ userId, projectId, plan, deps = {}, signal, persist, progress, siteFiles = [] }) {
   const images = (plan.images || []).map((entry) => ({ ...entry }));
   const notes = [];
   const enabled = imageGen.isEnabled(deps);
@@ -27,50 +27,81 @@ async function generateSiteImages({ userId, projectId, plan, deps = {}, signal, 
   const charge = !deps.skipCreditCheck;
   // A real photograph is looked for first; only when none fits is one generated. Tests that stub the image model also stub (or skip) this.
   const searchPhoto = deps.searchPhoto !== undefined ? deps.searchPhoto : (deps.requestImage !== undefined ? null : photoSearch.findPhoto);
-  const taken = { sha256: new Set(), hashes: [] };
+  // Every picture the site already has (and every one made in this run) is known, so no new picture repeats one of them.
+  const known = await knownPictures(siteFiles, images);
+  const taken = { sha256: new Set(known.map((item) => item.sha256).filter(Boolean)), hashes: known.map((item) => item.hash).filter(Boolean) };
+  const rejectedSources = new Set();
   let stop = null;
+  const save = async (entry, picture, origin) => {
+    const file = { path: `public${pathFor(entry.key)}`, content: picture.buffer.toString('base64'), language: 'binary', encoding: 'base64' };
+    await persist({ file, entry, made: picture });
+    entry.status = 'ready'; entry.path = pathFor(entry.key); entry.error = null; entry.width = picture.width; entry.height = picture.height; entry.origin = origin;
+    const print = await fingerprint(picture.buffer);
+    known.push({ ...print, id: pathFor(entry.key), subject: entry.subject, url: picture.credit?.sourceUrl || null });
+    if (print.hash) taken.hashes.push(print.hash);
+    if (picture.credit?.sourceUrl) rejectedSources.add(picture.credit.sourceUrl);
+  };
   for (const entry of images) {
     if (entry.status === 'ready') continue;
     signal?.throwIfAborted();
     if (searchPhoto) {
-      let found = null;
-      try {
-        found = await require('../../utils/aiContext').run({ userId, projectId, feature: 'Site pictures' }, () => searchPhoto({ plan, entry, taken, signal, deps }));
-      } catch (error) {
-        if (signal?.aborted || error?.name === 'AbortError') throw error;
-        logger.warn(`Photo search for picture ${entry.key} failed: ${error.message}`);
-      }
-      if (found) {
+      // Self-healing: a found photo that repeats a picture of the site is refused and the search runs again, skipping it.
+      for (let attempt = 0; attempt < DUPLICATE_RETRIES; attempt += 1) {
+        let found = null;
         try {
-          const file = { path: `public${pathFor(entry.key)}`, content: found.buffer.toString('base64'), language: 'binary', encoding: 'base64' };
-          await persist({ file, entry, made: found });
-          entry.status = 'ready'; entry.path = pathFor(entry.key); entry.error = null; entry.width = found.width; entry.height = found.height;
-          entry.origin = 'web'; entry.credit = found.credit;
-          await progress?.(images);
+          found = await require('../../utils/aiContext').run({ userId, projectId, feature: 'Site pictures' }, () => searchPhoto({ plan, entry, taken, signal, deps, excludeUrls: rejectedSources }));
+        } catch (error) {
+          if (signal?.aborted || error?.name === 'AbortError') throw error;
+          logger.warn(`Photo search for picture ${entry.key} failed: ${error.message}`);
+        }
+        if (!found) break;
+        const twin = await duplicateOf(found, entry, known);
+        if (twin) {
+          if (found.credit?.sourceUrl) rejectedSources.add(found.credit.sourceUrl);
+          const { hash } = await fingerprint(found.buffer);
+          if (hash) taken.hashes.push(hash);
+          logger.info(`The photo found for ${entry.key} repeats ${twin.of} (${twin.detail}); looking for another one.`);
           continue;
+        }
+        try {
+          await save(entry, found, 'web');
+          entry.credit = found.credit;
         } catch (error) {
           if (signal?.aborted || error?.name === 'AbortError') throw error;
           logger.warn(`The photo found for ${entry.key} could not be saved; it will be generated instead: ${error.message}`);
         }
+        break;
       }
+      if (entry.status === 'ready') { await progress?.(images); continue; }
     }
     if (!enabled) { entry.status = 'skipped'; entry.error = 'No suitable photo was found and picture generation is not available.'; continue; }
     if (stop) { entry.status = 'skipped'; entry.error = stop; continue; }
-    if (charge) {
-      try { await billing.assertCanSpendCredits(userId, credits, { projectId }); }
-      catch (error) { stop = error.message; entry.status = 'skipped'; entry.error = stop; notes.push(`Pictures were skipped: ${stop}`); continue; }
-    }
     try {
-      // Logged (model, tokens, cost) where the request goes out, for this user and project, charged or not.
-      const made = await require('../../utils/aiContext').run({ userId, projectId, feature: 'Site pictures' }, () => imageGen.generateImage({ plan, subject: entry.subject, aspect: entry.aspect, signal, deps }));
-      const file = { path: `public${pathFor(entry.key)}`, content: made.buffer.toString('base64'), language: 'binary', encoding: 'base64' };
-      await persist({ file, entry, made });
-      entry.status = 'ready'; entry.path = pathFor(entry.key); entry.error = null; entry.width = made.width; entry.height = made.height; entry.origin = 'generated';
-      if (charge) {
-        try {
-          await AIUsage.create({ userId, projectId, model: made.model, provider: 'openrouter', inputTokens: made.usage.promptTokens, outputTokens: made.usage.completionTokens, totalTokens: 0, cost: made.usage.cost, usageSource: 'reported' });
-          await billing.chargeFixedCredits(userId, credits, { projectId });
-        } catch (error) { logger.error(`Could not bill picture ${entry.key}: ${error.message}`); }
+      // Self-healing: a generated picture that looks like one the site already has is made again from another viewpoint.
+      for (let attempt = 0; attempt < DUPLICATE_RETRIES; attempt += 1) {
+        if (charge) {
+          try { await billing.assertCanSpendCredits(userId, credits, { projectId }); }
+          catch (error) { stop = error.message; entry.status = 'skipped'; entry.error = stop; notes.push(`Pictures were skipped: ${stop}`); break; }
+        }
+        const subject = attempt ? `${entry.subject}. Show it from a clearly different viewpoint, setting and composition than the site's other pictures (${known.filter((item) => item.subject).slice(-4).map((item) => item.subject).join('; ').slice(0, 300)})` : entry.subject;
+        // Logged (model, tokens, cost) where the request goes out, for this user and project, charged or not.
+        const made = await require('../../utils/aiContext').run({ userId, projectId, feature: 'Site pictures' }, () => imageGen.generateImage({ plan, subject, aspect: entry.aspect, signal, deps }));
+        if (charge) {
+          try {
+            await AIUsage.create({ userId, projectId, model: made.model, provider: 'openrouter', inputTokens: made.usage.promptTokens, outputTokens: made.usage.completionTokens, totalTokens: 0, cost: made.usage.cost, usageSource: 'reported' });
+            await billing.chargeFixedCredits(userId, credits, { projectId });
+          } catch (error) { logger.error(`Could not bill picture ${entry.key}: ${error.message}`); }
+        }
+        const twin = await duplicateOf(made, entry, known);
+        if (twin && attempt < DUPLICATE_RETRIES - 1) { logger.info(`The picture made for ${entry.key} repeats ${twin.of} (${twin.detail}); making it again.`); continue; }
+        if (twin) {
+          // Still the same picture after every try: no repeat is placed; the page gets the neutral placeholder and the owner is told.
+          entry.status = 'failed'; entry.error = `Every picture made looked the same as another picture of the site (${twin.of}).`;
+          logger.warn(`Picture ${entry.key}: ${entry.error}`);
+          break;
+        }
+        await save(entry, made, 'generated');
+        break;
       }
     } catch (error) {
       if (signal?.aborted || error?.name === 'AbortError') throw error;
@@ -83,6 +114,36 @@ async function generateSiteImages({ userId, projectId, plan, deps = {}, signal, 
   await progress?.(images);
   const count = (state) => images.filter((entry) => entry.status === state).length;
   return { images, ready: count('ready'), failed: count('failed'), skipped: count('skipped'), notes };
+}
+
+const DUPLICATE_RETRIES = Math.max(1, Number.parseInt(process.env.IMAGE_DUPLICATE_RETRIES, 10) || 3);
+const RASTER = /^public\/.+\.(?:jpe?g|png|webp|avif)$/i;
+
+/** sha-256 and perceptual hash of a picture (the same picture resized or recompressed has nearly the same perceptual hash). */
+async function fingerprint(buffer) {
+  const { averageHash } = require('../ai/images/imageVerification');
+  return { sha256: require('node:crypto').createHash('sha256').update(buffer).digest('hex'), hash: await averageHash(buffer).catch(() => '') };
+}
+
+/** The pictures the site already has: its raster files, with what the plan says each one shows. Unreadable files are skipped. */
+async function knownPictures(files = [], entries = []) {
+  const subjects = new Map(entries.filter((entry) => entry.path).map((entry) => [`public${entry.path}`, entry.subject]));
+  const out = [];
+  for (const file of files.filter((item) => RASTER.test(item.path || '') && item.content).slice(-80)) {
+    try {
+      const body = Buffer.from(file.content, file.encoding === 'base64' || file.language === 'binary' ? 'base64' : 'utf8');
+      out.push({ id: file.path.replace(/^public/, ''), subject: subjects.get(file.path) || '', ...(await fingerprint(body)) });
+    } catch { /* a picture that cannot be read cannot be repeated either */ }
+  }
+  return out;
+}
+
+/** The site picture this new picture repeats ({ of, kind, detail }), or null. */
+async function duplicateOf(picture, entry, known) {
+  const { findDuplicate } = require('../ai/images/imageDuplicateDetector');
+  const own = `/images/gen-${entry.key}.jpg`;
+  const result = findDuplicate({ ...(await fingerprint(picture.buffer)), subject: entry.subject, url: picture.credit?.sourceUrl || null }, known.filter((item) => item.id !== own));
+  return result.duplicate ? result : null;
 }
 
 /**
@@ -117,4 +178,4 @@ const picturesForPage = (plan, route) => (plan?.images || []).filter((entry) => 
 /** Pictures for sample cards (lists of programs, services...) used by the data files. */
 const cardPictures = (plan) => (plan?.images || []).filter((entry) => entry.status === 'ready' && entry.page === null);
 
-module.exports = { checkPictures, generateSiteImages, picturesForPage, cardPictures, pathFor };
+module.exports = { checkPictures, generateSiteImages, knownPictures, duplicateOf, picturesForPage, cardPictures, pathFor };
