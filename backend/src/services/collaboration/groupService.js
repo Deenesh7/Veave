@@ -6,7 +6,7 @@ const ProjectSharing = require('../../models/ProjectSharing');
 const Project = require('../../models/Project');
 const User = require('../../models/User');
 const { NotFoundError, ValidationError, ForbiddenError, ConflictError } = require('../../utils/errors');
-const { withTransaction, notify, audit, sid, isSupportAdmin } = require('./support');
+const { withTransaction, notify, audit, sid } = require('./support');
 
 const ADMIN_ROLES = ['owner', 'admin'];
 const MAX_ADMINS = 3;
@@ -60,16 +60,7 @@ async function requireMember(user, groupId, { roles = null, allowPending = false
       return { group: sub, membership };
     }
   }
-  if (!membership) {
-    // A support admin can open any group without joining it (read access; changing a group still needs a group admin or the support-only tools).
-    if (isSupportAdmin(user)) {
-      const anyGroup = await Group.findById(groupId);
-      if (!anyGroup) throw new NotFoundError('Group');
-      if (roles && !roles.includes('support')) throw new ForbiddenError('Only group admins can do this.', 'GROUP_ADMIN_REQUIRED');
-      return { group: anyGroup, membership: { role: 'support', status: 'active', groupId: anyGroup._id, userId: uid } };
-    }
-    throw new NotFoundError('Group');
-  }
+  if (!membership) throw new NotFoundError('Group');
   const group = await Group.findById(groupId);
   if (!group) throw new NotFoundError('Group');
   if (roles && !roles.includes(membership.role)) throw new ForbiddenError('Only group admins can do this.', 'GROUP_ADMIN_REQUIRED');
@@ -117,7 +108,7 @@ async function listSubgroups(user, parentId) {
   const uid = userId(user);
   const { group: parent, membership } = await requireMember(user, parentId);
   if (parent.parentId) return [];
-  const all = ADMIN_ROLES.includes(membership.role) || membership.role === 'support';
+  const all = ADMIN_ROLES.includes(membership.role);
   const children = await Group.find({ parentId: parent._id }).lean();
   if (!children.length) return [];
   const ids = children.map((c) => c._id);
@@ -129,7 +120,7 @@ async function listSubgroups(user, parentId) {
   const mineBy = new Map(mine.map((m) => [String(m.groupId), m]));
   const memberCount = new Map(counts.map((c) => [String(c._id), c.n]));
   const projectCount = new Map(projectCounts.map((c) => [String(c._id), c.n]));
-  const inherited = { role: membership.role === 'support' ? 'support' : 'admin', status: 'active', inherited: membership.role !== 'support' };
+  const inherited = { role: 'admin', status: 'active', inherited: true };
   return children
     .filter((c) => all || mineBy.has(String(c._id)))
     .map((c) => {
@@ -148,16 +139,20 @@ function pickSettings(input = {}) {
   return out;
 }
 
+/** The caller's groups plus, for search, every sub-group they can open from those groups' Sub-groups tab. */
+async function listGroupsWithSubgroups(user) {
+  const groups = await listGroups(user);
+  const seen = new Set(groups.map((g) => g.id));
+  const mains = groups.filter((g) => !g.parentId && g.myStatus === 'active');
+  const subLists = await Promise.all(mains.map((g) => listSubgroups(user, g.id).catch(() => [])));
+  const subs = subLists.flat().filter((s) => !seen.has(s.id) && seen.add(s.id));
+  return [...groups, ...subs];
+}
+
 async function listGroups(user) {
   const uid = userId(user);
   const memberships = await GroupMembership.find({ userId: uid, status: { $in: ['active', 'pending'] } }).lean();
-  let groupIds = memberships.map((m) => m.groupId);
-  if (isSupportAdmin(user)) {
-    // A support admin sees every group (the ones they are not in are read-only for them apart from the support tools).
-    const all = await Group.find({}).select('_id').sort({ updatedAt: -1 }).limit(500).lean();
-    const mine = new Set(groupIds.map(String));
-    groupIds = [...groupIds, ...all.map((g) => g._id).filter((id) => !mine.has(String(id)))];
-  }
+  const groupIds = memberships.map((m) => m.groupId);
   if (!groupIds.length) return [];
   const [found, counts, projectCounts] = await Promise.all([
     Group.find({ _id: { $in: groupIds } }).lean(),
@@ -167,14 +162,13 @@ async function listGroups(user) {
   const memberCount = new Map(counts.map((c) => [String(c._id), c.n]));
   const projectCount = new Map(projectCounts.map((c) => [String(c._id), c.n]));
   const membershipByGroup = new Map(memberships.map((m) => [String(m.groupId), m]));
-  const supportView = { role: 'support', status: 'active' };
   // A sub-group gets its own card only for someone who is not in its main group (they find it in the main group's Sub-groups tab).
   const parents = await Group.find({ _id: { $in: [...new Set(found.filter((g) => g.parentId).map((g) => String(g.parentId)))] } }).select('name').lean();
   const parentById = new Map(parents.map((p) => [String(p._id), p]));
   const inParent = (g) => membershipByGroup.get(String(g.parentId))?.status === 'active';
   const groups = found.filter((g) => !g.parentId || (membershipByGroup.has(String(g._id)) && !inParent(g)));
   return groups
-    .map((group) => toGroup(group, membershipByGroup.get(String(group._id)) || supportView, {
+    .map((group) => toGroup(group, membershipByGroup.get(String(group._id)), {
       memberCount: memberCount.get(String(group._id)) || 0,
       projectCount: projectCount.get(String(group._id)) || 0,
       ...(group.parentId && parentById.get(String(group.parentId)) ? { parent: { id: sid(group.parentId), name: parentById.get(String(group.parentId)).name } } : {})
@@ -191,7 +185,7 @@ async function getGroup(user, groupId) {
   ]);
   const subgroupCount = group.parentId || membership.status !== 'active' ? 0 : (await listSubgroups(user, group._id)).length;
   // Only someone who can open the main group gets a link back to it.
-  const canOpenParent = parent && (membership.inherited || isSupportAdmin(user) || await GroupMembership.exists({ groupId: parent._id, userId: userId(user), status: 'active' }));
+  const canOpenParent = parent && (membership.inherited || await GroupMembership.exists({ groupId: parent._id, userId: userId(user), status: 'active' }));
   return toGroup(group, membership, {
     memberCount, projectCount, subgroupCount,
     parent: parent ? { id: sid(parent._id), name: parent.name, canOpen: !!canOpenParent } : null
@@ -242,25 +236,15 @@ async function listMembers(user, groupId) {
 
 async function setMemberRole(user, groupId, targetUserId, role) {
   if (!['admin', 'editor', 'member'].includes(role)) throw new ValidationError('Role must be "admin", "editor" or "member".');
-  const support = isSupportAdmin(user);
-  let group; let actor;
-  if (support) {
-    if (!mongoose.isValidObjectId(groupId)) throw new NotFoundError('Group');
-    group = await Group.findById(groupId);
-    if (!group) throw new NotFoundError('Group');
-    actor = { role: 'owner' }; // a support admin may change any role except the owner's
-  } else {
-    ({ group, membership: actor } = await requireMember(user, groupId, { roles: ADMIN_ROLES }));
-  }
+  const { group, membership: actor } = await requireMember(user, groupId, { roles: ADMIN_ROLES });
   const target = await GroupMembership.findOne({ groupId, userId: targetUserId, status: 'active' });
   if (!target) throw new NotFoundError('Member');
   if (target.role === 'owner') throw new ForbiddenError('The group owner\'s role cannot be changed. Transfer ownership instead.', 'OWNER_PROTECTED');
   if (sid(target.userId) === userId(user)) throw new ForbiddenError('You cannot change your own role.', 'SELF_ROLE_CHANGE');
-  // Group admins are assigned (and removed) by a support admin only. The group owner, and admins, manage editors and staff.
-  if (!support && (role === 'admin' || target.role === 'admin')) {
-    throw new ForbiddenError('Only a support admin can assign or remove a group admin.', 'SUPPORT_ADMIN_REQUIRED');
+  // Only the group owner can assign or remove a group admin; group admins manage editors and staff.
+  if (actor.role !== 'owner' && (role === 'admin' || target.role === 'admin')) {
+    throw new ForbiddenError('Only the group owner can assign or remove a group admin.', 'OWNER_REQUIRED');
   }
-  if (actor.role !== 'owner' && target.role === 'admin') throw new ForbiddenError('Only a support admin can change a group admin.', 'SUPPORT_ADMIN_REQUIRED');
   if (target.role === role) return { userId: sid(target.userId), role };
   if (role === 'admin') {
     const admins = await GroupMembership.countDocuments({ groupId, status: 'active', role: 'admin' });
@@ -361,6 +345,6 @@ async function deleteGroup(user, groupId, confirmName) {
 }
 
 module.exports = {
-  ADMIN_ROLES, requireMember, createGroup, createSubgroup, listSubgroups, listGroups, getGroup, updateGroup, listMembers, setMemberRole, approveMember,
+  ADMIN_ROLES, MAX_ADMINS, requireMember, createGroup, createSubgroup, listSubgroups, listGroups, listGroupsWithSubgroups, getGroup, updateGroup, listMembers, setMemberRole, approveMember,
   removeMember, leaveGroup, transferOwnership, deleteGroup, publicUser, userId
 };

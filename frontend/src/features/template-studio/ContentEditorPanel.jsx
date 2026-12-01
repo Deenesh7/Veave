@@ -284,7 +284,7 @@ export default function ContentEditorPanel({ className = '' }) {
             {selectedText ? (
               <div>
                 <div className={`mb-1.5 flex items-center justify-between text-[11px] ${muted}`}>
-                  <span className="rounded-full bg-[#E8F0E8] px-2 py-0.5 font-medium text-[#3F5E41]">{TAG_LABEL[selectedText.tag] || 'Text'}</span>
+                  <span className="rounded-full bg-[#E8F0E8] px-2 py-0.5 font-medium text-[#3F5E41]" title={selectedText.source ? `${selectedText.source.component ? `${selectedText.source.component} · ` : ''}${selectedText.source.file}:${selectedText.source.line}` : undefined}>{TAG_LABEL[selectedText.tag] || 'Text'}{selectedText.source?.component ? ` · ${selectedText.source.component}` : ''}</span>
                   <span role="status" aria-live="polite" className="flex items-center gap-1">
                     {selectedText.status === 'saving' ? <><Loader2 className="h-3 w-3 animate-spin" />Saving…</> : selectedText.status === 'saved' ? <><Check className="h-3 w-3 text-[#5E7B5F]" />Saved</> : selectedText.status === 'error' ? <span className="text-[#A4493A]">Couldn’t save this change</span> : selectedText.text.replace(/\s+/g, ' ').trim() !== selectedText.saved ? 'Editing…' : null}
                   </span>
@@ -424,7 +424,7 @@ export default function ContentEditorPanel({ className = '' }) {
                     <p className={`break-words ${ink}`}>{calmMessage(job.error, 'This change could not be finished this time.')}</p>
                     <p className={`mt-1.5 ${muted}`}>The previous version of the page is still in place, and your photos are safe in the library.</p>
                     <div className="mt-2 flex flex-wrap gap-2">
-                      {lastRequest && lastRequest.pageId === page.id ? <PrimaryButton className="!px-3 !py-1.5 text-xs" disabled={busy.regenerate} onClick={() => regenerate(lastRequest.instruction, lastRequest.attachments, lastRequest.focusSection, lastRequest.typed)}><RotateCcw className="h-3 w-3" />Try again</PrimaryButton> : null}
+                      {lastRequest && lastRequest.pageId === page.id ? <PrimaryButton className="!px-3 !py-1.5 text-xs" disabled={busy.regenerate} onClick={() => regenerate(lastRequest.instruction, lastRequest.attachments, lastRequest.focusSection, lastRequest.typed, lastRequest.focusSource || null)}><RotateCcw className="h-3 w-3" />Try again</PrimaryButton> : null}
                       <GhostButton className="!px-3 !py-1.5 text-xs" onClick={() => document.getElementById('page-instruction')?.focus()}>Edit the instruction</GhostButton>
                     </div>
                   </div>

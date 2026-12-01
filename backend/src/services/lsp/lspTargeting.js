@@ -172,9 +172,12 @@ async function resolveTargets({ prompt, files, conversation = null, selectedElem
   if (selectedElement?.sourceFile && byPath.has(selectedElement.sourceFile)) {
     const file = byPath.get(selectedElement.sourceFile);
     const text = typeof selectedElement.text === 'string' ? selectedElement.text.trim() : '';
-    const at = text ? file.content.indexOf(text) : -1;
+    const exactLine = selectedElement.sourceExact ? Number(selectedElement.sourceLine) : 0;
+    // The exact JSX line from the preview's component identity wins over a text search (the same text can occur twice).
+    const lineStart = exactLine > 0 ? file.content.split('\n').slice(0, exactLine - 1).reduce((n, l) => n + l.length + 1, 0) : -1;
+    const at = lineStart >= 0 && lineStart < file.content.length ? lineStart : text ? file.content.indexOf(text) : -1;
     const symbol = selectedElement.sourceComponent
-      ? index.symbols.find((s) => s.path === file.path && isComponentSymbol(s) && s.name === String(selectedElement.sourceComponent).replace(/[<>/]/g, ''))
+      ? index.symbols.find((s) => s.path === file.path && isComponentSymbol(s) && s.name === String(selectedElement.sourceComponent).replace(/[<>/\s]/g, ''))
       : at >= 0 ? index.symbols.find((s) => s.path === file.path && isComponentSymbol(s) && contains(s.range, offsetToPosition(file.content, at))) : null;
     anchors.push({ file, offset: at >= 0 ? at : null, symbol: symbol || null, why: 'selected element' });
     reasons.push(`selected element -> ${file.path}${symbol ? ` (${symbol.name})` : ''}`);

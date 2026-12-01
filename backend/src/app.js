@@ -54,6 +54,9 @@ app.use(require('compression')({
   threshold: 1024,
   filter: (req, res) => !String(res.getHeader('Content-Type') || '').includes('text/event-stream') && require('compression').filter(req, res)
 }));
+// Every AI call made while answering a request is logged with what the user was doing (the route, in plain words).
+const tagAiFeature = (req, res, next) => { require('./utils/aiContext').enter({ feature: require('./services/ai/openrouterCallLog').featureForRoute(req.originalUrl) }); next(); };
+app.use('/api', tagAiFeature);
 // The assistant on generated websites: public, called from other origins, with its own CORS and limits.
 app.use('/api/site-ai', require('./routes/siteAi'));
 app.use(helmet({ contentSecurityPolicy: false }));
@@ -73,6 +76,8 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(cookieParser());
 app.use(mongoSanitize());
+// Again after the body parsers, which resume the request in a fresh async context.
+app.use('/api', tagAiFeature);
 
 // Database Explorer Web UI
 // The raw database viewer shows every collection (including accounts), so it is never served in production.

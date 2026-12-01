@@ -716,6 +716,8 @@ class JobManager {
       // Not started: the job is gone, finished, cancelled, or another live process holds its lease.
       if (!started) return;
       job = started;
+      // Every OpenRouter call this job makes is logged against its owner and project, with the kind of work, also for a job resumed after a restart.
+      require('../../utils/aiContext').enter({ userId: job.userId || null, projectId: job.payload?.projectId || job.projectId || null, feature: require('./openrouterCallLog').featureForJob(job.type) });
       // `analysis` starts as null, and MongoDB cannot $set 'analysis.imagePipeline...' inside a null: those progress and diagnostic
       // writes (which swallow their errors) were silently lost for text-prompt jobs. Make it an object first.
       if (job.analysis == null) {

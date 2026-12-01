@@ -370,6 +370,13 @@ function resolveTemplate(id, { version = null, user = null } = {}) {
   return template;
 }
 
+// The thumbnail is cached by browsers, so its address carries a fingerprint of the picture: a new picture gets a new address.
+const previewStamps = new WeakMap();
+function previewUrlOf(template) {
+  if (!previewStamps.has(template)) previewStamps.set(template, sha(String(template._preview || '')).slice(0, 12));
+  return `/api/templates/${encodeURIComponent(template.id)}/preview?version=${encodeURIComponent(template.version)}&v=${previewStamps.get(template)}`;
+}
+
 const summarize = (template) => ({
   id: template.id,
   version: template.version,
@@ -384,7 +391,7 @@ const summarize = (template) => ({
   featured: Boolean(template.featured),
   popularity: template.popularity || 0,
   releasedAt: template.releasedAt || null,
-  previewUrl: `/api/templates/${template.id}/preview?version=${template.version}`
+  previewUrl: previewUrlOf(template)
 });
 
 function listTemplates({ user = null, category = null, q = '', sort = 'featured' } = {}) {
@@ -848,6 +855,7 @@ module.exports = {
   listCategories,
   describeTemplate,
   getPreviewImage,
+  previewUrlOf,
   instantiateFiles,
   verifyIntegrity,
   tokensFromTemplate,

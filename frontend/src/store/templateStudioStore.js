@@ -2,6 +2,7 @@ import { collaborationService } from '../services/collaborationService';
 import { create } from 'zustand';
 import { templateSiteService, apiMessage, calmMessage } from '../services/templateSiteService';
 import { validatePhotoFile, isVideoFile, isNetworkFailure, normalizeSections } from '../features/template-studio/panelLogic';
+import { EMPTY_REGISTRY, indexRegistry } from '../features/visual-editor/componentRegistry';
 import { useBillingStore } from './billingStore';
 
 // Template work spends the same credits as every other AI task: the balance shown in the app is re-read whenever it may have changed.
@@ -91,6 +92,9 @@ export const useTemplateStudioStore = create((set, get) => ({
   contentCollapsed: readUi().contentCollapsed === true,
   setContentCollapsed: (value) => { writeUi({ contentCollapsed: Boolean(value) }); set({ contentCollapsed: value }); },
   // A text clicked in the preview: { id, text (as shown now), saved (as last saved in the code), tag, status: 'idle' | 'saving' | 'saved' | 'error', error }.
+  // Component identity of the live preview: its pages, sections and components with their source files (see componentRegistry.js).
+  componentRegistry: EMPTY_REGISTRY,
+  setComponentRegistry: (raw) => set({ componentRegistry: indexRegistry(raw) }),
   selectedText: null,
   setSelectedText: (item) => {
     // Picking another text (or none) never loses an edit that was not saved yet.
@@ -122,7 +126,8 @@ export const useTemplateStudioStore = create((set, get) => ({
         if (!next || next === current.saved) { if (!next) set({ selectedText: { ...current, status: 'error', error: 'The text cannot be empty.' } }); break; }
         set({ selectedText: { ...current, status: 'saving', error: null } });
         try {
-          await templateSiteService.editText(activeSiteId, activePageId, { oldText: current.saved, newText: next });
+          // The clicked element's place in the code tells the server which one it is when the same text appears more than once.
+          await templateSiteService.editText(activeSiteId, activePageId, { oldText: current.saved, newText: next, ...(current.source ? { source: current.source } : {}) });
           const now = get().selectedText;
           if (now && now.id === current.id) set({ selectedText: { ...now, saved: next, status: now.text.replace(/\s+/g, ' ').trim() === next ? 'saved' : 'idle' } });
         } catch (error) {
@@ -203,7 +208,7 @@ export const useTemplateStudioStore = create((set, get) => ({
   selectSite: async (siteId, { restore = false } = {}) => {
     if (!siteId) return;
     get().stopPolling();
-    set({ versionsOpen: false, compareState: null, branches: [], versionHistory: { entries: [], versions: [], dirty: false, loaded: false, loading: false, error: null, filter: 'all' }, activeSiteId: siteId, siteLoading: true, siteError: null, job: null, jobPageId: null, revisions: [], revisionPreview: null, images: [], imagesLoaded: false, imagesError: null, uploads: [], pageSections: {}, sectionsError: {}, sectionsLoading: false, editedPageIds: {}, ...loadWork(siteId) });
+    set({ versionsOpen: false, compareState: null, branches: [], versionHistory: { entries: [], versions: [], dirty: false, loaded: false, loading: false, error: null, filter: 'all' }, activeSiteId: siteId, siteLoading: true, siteError: null, job: null, jobPageId: null, revisions: [], revisionPreview: null, images: [], imagesLoaded: false, imagesError: null, uploads: [], pageSections: {}, sectionsError: {}, sectionsLoading: false, editedPageIds: {}, componentRegistry: EMPTY_REGISTRY, ...loadWork(siteId) });
     uploadAbort?.abort();
     uploadRun = null;
     try {
@@ -392,15 +397,16 @@ export const useTemplateStudioStore = create((set, get) => ({
 
   // `typed` is what the owner wrote in the box. `instruction` is what is sent (the typed text plus the page and section context the studio
   // adds), so the two differ; the box is cleared by comparing with `typed`.
-  regenerate: async (instruction, attachments = [], focusSection = '', typed = null) => {
+  // `focusSource`: where the section the owner opened is written (component identity), so the server places it by code, not by name.
+  regenerate: async (instruction, attachments = [], focusSection = '', typed = null, focusSource = null) => {
     const { activeSiteId: siteId, activePageId: pageId } = get();
     if (!siteId || !pageId) return false;
     // A second click while the first request is on its way would start a second job (each request has its own key).
     if (get().busy?.regenerate) return false;
     get().setBusy('regenerate', true);
     try {
-      const res = await templateSiteService.regeneratePage(siteId, pageId, { instruction, attachments, ...(focusSection ? { focusSection } : {}), idempotencyKey: `regen-${pageId}-${Date.now()}` });
-      set((state) => ({ lastRequest: { pageId, instruction, attachments, focusSection, typed: typed === null ? null : String(typed) }, job: res.data.job, jobPageId: pageId, pages: state.pages.map((page) => (page.id === pageId ? { ...page, status: 'generating', lastError: null } : page)) }));
+      const res = await templateSiteService.regeneratePage(siteId, pageId, { instruction, attachments, ...(focusSection ? { focusSection } : {}), ...(focusSource ? { focusSource } : {}), idempotencyKey: `regen-${pageId}-${Date.now()}` });
+      set((state) => ({ lastRequest: { pageId, instruction, attachments, focusSection, focusSource, typed: typed === null ? null : String(typed) }, job: res.data.job, jobPageId: pageId, pages: state.pages.map((page) => (page.id === pageId ? { ...page, status: 'generating', lastError: null } : page)) }));
       get().followJob(res.data.job.id);
       return true;
     } catch (error) { get().flash('error', apiMessage(error, 'The page could not be regenerated.')); return false; }

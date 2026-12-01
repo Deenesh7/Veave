@@ -387,16 +387,16 @@ export default function BillingPage() {
             <UsageCard
               icon={HardDrive}
               label="Storage"
-              value={`${formatBytes(overview.storage?.usedBytes ?? 0)} / ${formatBytes(overview.storage?.limitBytes ?? 0)}`}
-              subtext={`${overview.storage?.percentage ?? 0}% used`}
-              percentage={overview.storage?.percentage ?? 0}
+              value={overview.storage?.unlimited ? `${formatBytes(overview.storage?.usedBytes ?? 0)} / Unlimited` : `${formatBytes(overview.storage?.usedBytes ?? 0)} / ${formatBytes(overview.storage?.limitBytes ?? 0)}`}
+              subtext={overview.storage?.unlimited ? 'No storage limit' : `${overview.storage?.percentage ?? 0}% used`}
+              percentage={overview.storage?.unlimited ? 0 : (overview.storage?.percentage ?? 0)}
             />
             <UsageCard
               icon={FolderOpen}
               label="Projects"
-              value={`${overview.projects?.count ?? 0} / ${overview.projects?.limit ?? 0}`}
-              subtext={`${Math.max(0, (overview.projects?.limit ?? 0) - (overview.projects?.count ?? 0))} remaining`}
-              percentage={overview.projects?.percentage ?? 0}
+              value={overview.projects?.unlimited ? `${overview.projects?.count ?? 0} / Unlimited` : `${overview.projects?.count ?? 0} / ${overview.projects?.limit ?? 0}`}
+              subtext={overview.projects?.unlimited ? 'No project limit' : `${Math.max(0, (overview.projects?.limit ?? 0) - (overview.projects?.count ?? 0))} remaining`}
+              percentage={overview.projects?.unlimited ? 0 : (overview.projects?.percentage ?? 0)}
             />
           </div>
         </div>

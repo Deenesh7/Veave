@@ -17,6 +17,7 @@ import {
 import { useVisualEditorStore } from './visualEditorStore';
 import { useProjectStore } from '../../store/projectStore';
 import { InspectorBreadcrumb } from './InspectorBreadcrumb';
+import { componentAncestry } from './componentRegistry';
 import { TypographyPanel } from './TypographyPanel';
 import { ColorPanel } from './ColorPanel';
 import { BorderPanel } from './BorderPanel';
@@ -32,11 +33,14 @@ export function InspectorPanel({
   onDeleteElement,
   onDuplicateElement,
   onSelectParent,
-  onSelectAncestor
+  onSelectAncestor,
+  onSelectComponent
 }) {
   const { currentProject } = useProjectStore();
   const { 
     selectedElement, 
+    componentRegistry,
+    selectedComponentId,
     responsiveMode,
     collapsedSections,
     toggleSection,
@@ -68,6 +72,11 @@ export function InspectorPanel({
     let comp = selectedElement.sourceComponent || `<${tag} />`;
     let file = selectedElement.sourceFile || 'src/App.jsx';
     let line = selectedElement.sourceLine || null;
+
+    // The preview reported the exact JSX position of this element (component identity): nothing to guess.
+    if (selectedElement.sourceExact && selectedElement.sourceFile && allFiles.some((f) => f.path === selectedElement.sourceFile)) {
+      return { component: comp, file, line, found: true };
+    }
 
     // Search project files for exact match of element text
     const textToFind = selectedElement.text?.trim();
@@ -106,6 +115,15 @@ export function InspectorPanel({
 
     return { component: comp, file, line, found: false };
   }, [selectedElement, allFiles, tag]);
+
+  // Page > section > component chain of the selection, from the component registry (falls back to the selection's own trail).
+  const componentChain = useMemo(() => {
+    if (!selectedElement) return [];
+    const startId = selectedComponentId || selectedElement.componentId;
+    const chain = componentAncestry(componentRegistry, startId);
+    if (chain.length) return chain.map((node) => ({ id: node.id, name: node.name, kind: node.kind, filePath: node.filePath, line: node.line }));
+    return (selectedElement.componentPath || []).map((node) => ({ id: node.id, name: node.name, kind: node.kind, filePath: node.filePath }));
+  }, [componentRegistry, selectedComponentId, selectedElement]);
 
   const handleCopyPath = () => {
     if (sourceInfo.file) {
@@ -255,6 +273,33 @@ export function InspectorPanel({
             </button>
           </div>
         </div>
+
+        {componentChain.length > 0 && (
+          <nav aria-label="Component path" className="flex flex-wrap items-center gap-1 mb-2 text-[10px] font-mono">
+            {componentChain.map((node, index) => {
+              const isCurrent = index === componentChain.length - 1 && selectedElement.selectionScope === 'component';
+              return (
+                <React.Fragment key={node.id}>
+                  {index > 0 && <span className="text-zinc-300">›</span>}
+                  <button
+                    type="button"
+                    disabled={!onSelectComponent || isCurrent}
+                    onClick={() => onSelectComponent?.(node.id)}
+                    title={`Select ${node.name} (${node.kind})${node.filePath ? ` · ${node.filePath}${node.line ? `:${node.line}` : ''}` : ''}`}
+                    className={`px-1.5 py-0.5 rounded border truncate max-w-[120px] transition-colors ${
+                      isCurrent
+                        ? 'bg-indigo-600 text-white border-indigo-600 cursor-default'
+                        : 'bg-white text-zinc-700 border-indigo-100 hover:bg-indigo-50 cursor-pointer'
+                    }`}
+                  >
+                    {node.name}
+                    {node.kind && node.kind !== 'component' && <span className={isCurrent ? 'text-indigo-200' : 'text-zinc-400'}> · {node.kind}</span>}
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </nav>
+        )}
 
         <div className="flex items-center justify-between text-[10px] text-zinc-500">
           <span className="truncate max-w-[200px] font-mono text-zinc-600">

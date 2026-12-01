@@ -33,11 +33,15 @@ class OpenRouterProvider extends BaseLLMProvider {
     }
 
     try {
+      const startedAt = Date.now();
+      const callerId = require('../../utils/aiContext').get().userId;
       const { data } = await axios.post(`${this.baseURL}/chat/completions`, {
         model: this.model,
         messages,
         temperature,
         max_tokens: maxTokens,
+        usage: { include: true },
+        ...(callerId ? { user: String(callerId) } : {}),
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {})
       }, {
         headers: {
@@ -49,6 +53,7 @@ class OpenRouterProvider extends BaseLLMProvider {
         timeout: 120000
       });
 
+      require('../ai/openrouterCallLog').recordResponse(data, { model: this.model, startedAt });
       return {
         content: data.choices?.[0]?.message?.content || '',
         usage: {

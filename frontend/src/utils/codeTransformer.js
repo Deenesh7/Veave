@@ -321,6 +321,31 @@ function buildPreviewAssetShim(assets) {
  * project's own code, which the preview iframe runs anyway; it is evaluated with no access to anything but plain
  * JavaScript. Returns null when absent or not evaluable.
  */
+// The preview injects the project's CSS as plain CSS (no Tailwind build step), so `@layer components { ... }` becomes a native
+// cascade layer, and layered rules always lose to the preview's unlayered reset (`* { padding: 0 }`): every .btn or .card would
+// silently lose its padding and borders. Unwrapping the block keeps the rules exactly as a Tailwind build would emit them.
+export function unwrapCssLayers(css = '') {
+  let out = '';
+  let i = 0;
+  const opener = /@layer\s+[\w-]+(?:\s*,\s*[\w-]+)*\s*\{/g;
+  for (;;) {
+    opener.lastIndex = i;
+    const match = opener.exec(css);
+    if (!match) break;
+    let depth = 1;
+    let j = match.index + match[0].length;
+    while (j < css.length && depth > 0) {
+      if (css[j] === '{') depth += 1;
+      else if (css[j] === '}') depth -= 1;
+      j += 1;
+    }
+    if (depth !== 0) break;
+    out += css.slice(i, match.index) + css.slice(match.index + match[0].length, j - 1);
+    i = j;
+  }
+  return out + css.slice(i);
+}
+
 export function extractTailwindConfig(files) {
   const file = (files || []).find((f) => f && /^tailwind\.config\.(?:js|cjs|mjs|ts)$/.test(f.path) && typeof f.content === 'string');
   if (!file) return null;
@@ -334,6 +359,629 @@ export function extractTailwindConfig(files) {
   } catch {
     return null;
   }
+}
+
+// ---- Component identity -------------------------------------------------------------------------------------------
+// The preview rewrites every module (imports, exports, wrapper) before Babel sees it, so Babel's line numbers are not the
+// project's. buildLineMap aligns the rewritten module with the original file; veaveSourcePlugin uses that map to give every
+// JSX element a React __source pointing at the ORIGINAL file and line, and marks component definitions with their file.
+// veaveComponentRuntime (inside the preview) turns the React fiber tree into a registry of pages, sections and components
+// with stable IDs. The plugin and the runtime are serialised with toString(), so they must not use anything outside themselves.
+
+/** Runs of "transformedLine:originalLine:count" covering every line of `transformed` (1-based). */
+export function buildLineMap(original, transformed) {
+  const source = String(original || '').split('\n');
+  const output = String(transformed || '').split('\n');
+  const mapped = new Array(output.length).fill(0);
+  let next = 0;
+  for (let i = 0; i < output.length; i += 1) {
+    const key = output[i].trim();
+    if (!key) continue;
+    // Short lines ("}", ");") are everywhere: only accept them right after the previous match.
+    const end = Math.min(source.length, next + (key.length < 4 ? 3 : 400));
+    for (let k = next; k < end; k += 1) {
+      if (source[k].trim() === key) { mapped[i] = k + 1; next = k + 1; break; }
+    }
+  }
+  // A line the transform rewrote at its start ("export default function X" -> "function X", "export default () =>" ->
+  // "var __default_x = () =>") still ends like the original: match it by common suffix between its matched neighbours.
+  const suffix = (a, b) => {
+    let n = 0;
+    while (n < a.length && n < b.length && a[a.length - 1 - n] === b[b.length - 1 - n]) n += 1;
+    return n;
+  };
+  let lower = 0;
+  for (let i = 0; i < output.length; i += 1) {
+    if (mapped[i]) { lower = mapped[i]; continue; }
+    const key = output[i].trim();
+    if (key.length < 6) continue;
+    let upper = source.length + 1;
+    for (let j = i + 1; j < output.length; j += 1) if (mapped[j]) { upper = mapped[j]; break; }
+    let best = 0;
+    let bestScore = 0;
+    for (let k = lower + 1; k < upper && k - lower <= 50; k += 1) {
+      const candidate = source[k - 1].trim();
+      const score = suffix(key, candidate);
+      if (score > bestScore && (score >= 8 || score === Math.min(key.length, candidate.length))) { best = k; bestScore = score; }
+    }
+    if (best) { mapped[i] = best; lower = best; }
+  }
+  // Lines the transform changed (rewritten imports, stripped exports) take their position from their neighbours.
+  let prevIndex = -1;
+  let prevLine = 0;
+  for (let i = 0; i <= output.length; i += 1) {
+    if (i < output.length && !mapped[i]) continue;
+    const nextLine = i < output.length ? mapped[i] : source.length + 1;
+    for (let g = 1; g < i - prevIndex; g += 1) mapped[prevIndex + g] = Math.max(1, Math.min(prevLine + g, nextLine - 1, source.length));
+    prevIndex = i;
+    prevLine = nextLine;
+  }
+  const runs = [];
+  for (let i = 0; i < output.length; i += 1) {
+    const line = mapped[i] || 1;
+    const last = runs[runs.length - 1];
+    if (last && last[0] + last[2] === i + 1 && last[1] + last[2] === line) last[2] += 1;
+    else runs.push([i + 1, line, 1]);
+  }
+  return runs.map((run) => run.join(':')).join(';');
+}
+
+/** Babel plugin: exact source positions for JSX elements and component definitions (see above). Never throws. */
+export function veaveSourcePlugin(babel) {
+  var t = babel.types;
+  function readHeader(code) {
+    var match = /@veave-file (\S+) @veave-map (\S*)/.exec(code || '');
+    if (!match) return null;
+    var fileName = match[1];
+    try { fileName = decodeURIComponent(match[1]); } catch (e) {}
+    var runs = [];
+    match[2].split(';').forEach(function (part) {
+      var n = part.split(':');
+      if (n.length === 3) runs.push([Number(n[0]), Number(n[1]), Number(n[2])]);
+    });
+    // The module body starts three lines below the header comment (see the module <script> template).
+    return { fileName: fileName, first: code.slice(0, match.index).split('\n').length + 3, runs: runs };
+  }
+  function originalLine(info, scriptLine) {
+    var line = scriptLine - info.first + 1;
+    if (line < 1) return null;
+    for (var i = info.runs.length - 1; i >= 0; i--) {
+      var run = info.runs[i];
+      if (run[0] <= line) return line - run[0] < run[2] ? run[1] + line - run[0] : run[1] + run[2] - 1;
+    }
+    return line;
+  }
+  function location(info, loc) {
+    if (!info || !loc) return null;
+    var line = originalLine(info, loc.start.line);
+    if (!line) return null;
+    var column = loc.start.column + 1 - (loc.start.line === info.first ? 8 : 0);
+    return { line: line, column: column > 0 ? column : 1 };
+  }
+  function displayName(info, name) {
+    if (name.indexOf('__default_') !== 0) return name;
+    var base = info.fileName.split('/').pop().replace(/\.\w+$/, '');
+    return base === 'index' ? (info.fileName.split('/').slice(-2, -1)[0] || base) : base;
+  }
+  function isComponentName(name) { return /^[A-Z]/.test(name) || name.indexOf('__default_') === 0; }
+  function isComponentInit(node) {
+    if (!node) return false;
+    if (node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression' || node.type === 'ClassExpression') return true;
+    if (node.type === 'CallExpression') {
+      var callee = node.callee;
+      var name = callee.type === 'Identifier' ? callee.name : (callee.type === 'MemberExpression' && callee.property && callee.property.name);
+      return name === 'memo' || name === 'forwardRef' || name === 'lazy';
+    }
+    return false;
+  }
+  // try { Object.defineProperty(Name, '__veaveSource', { value: {...}, configurable: true }); } catch (e) {}
+  function marker(info, name, loc) {
+    var at = location(info, loc);
+    if (!at) return null;
+    var value = t.objectExpression([
+      t.objectProperty(t.identifier('name'), t.stringLiteral(displayName(info, name))),
+      t.objectProperty(t.identifier('fileName'), t.stringLiteral(info.fileName)),
+      t.objectProperty(t.identifier('lineNumber'), t.numericLiteral(at.line))
+    ]);
+    var define = t.callExpression(t.memberExpression(t.identifier('Object'), t.identifier('defineProperty')), [
+      t.identifier(name), t.stringLiteral('__veaveSource'),
+      t.objectExpression([t.objectProperty(t.identifier('value'), value), t.objectProperty(t.identifier('configurable'), t.booleanLiteral(true))])
+    ]);
+    return t.tryStatement(t.blockStatement([t.expressionStatement(define)]), t.catchClause(t.identifier('__veaveError'), t.blockStatement([])));
+  }
+  function inStatementList(path) {
+    return path.parentPath && (path.parentPath.isProgram() || path.parentPath.isBlockStatement()) && Array.isArray(path.container);
+  }
+  return {
+    name: 'veave-source',
+    pre: function () {
+      try { this.veave = readHeader(this.file.code); } catch (e) { this.veave = null; }
+    },
+    visitor: {
+      JSXOpeningElement: function (path) {
+        try {
+          var attributes = path.node.attributes;
+          for (var i = 0; i < attributes.length; i++) {
+            if (attributes[i].type === 'JSXAttribute' && attributes[i].name && attributes[i].name.name === '__source') return;
+          }
+          var at = location(this.veave, path.node.loc);
+          if (!at) return;
+          attributes.push(t.jsxAttribute(t.jsxIdentifier('__source'), t.jsxExpressionContainer(t.objectExpression([
+            t.objectProperty(t.identifier('fileName'), t.stringLiteral(this.veave.fileName)),
+            t.objectProperty(t.identifier('lineNumber'), t.numericLiteral(at.line)),
+            t.objectProperty(t.identifier('columnNumber'), t.numericLiteral(at.column))
+          ]))));
+        } catch (e) {}
+      },
+      'FunctionDeclaration|ClassDeclaration': function (path) {
+        try {
+          var node = path.node;
+          if (!this.veave || !node.id || !isComponentName(node.id.name) || !inStatementList(path)) return;
+          if (node.type === 'ClassDeclaration' && !node.superClass) return;
+          var statement = marker(this.veave, node.id.name, node.loc);
+          if (statement) path.insertAfter(statement);
+        } catch (e) {}
+      },
+      VariableDeclaration: function (path) {
+        try {
+          if (!this.veave || !inStatementList(path)) return;
+          var statements = [];
+          var self = this;
+          path.node.declarations.forEach(function (declarator) {
+            if (!declarator.id || declarator.id.type !== 'Identifier' || !isComponentName(declarator.id.name) || !isComponentInit(declarator.init)) return;
+            var statement = marker(self.veave, declarator.id.name, declarator.loc || path.node.loc);
+            if (statement) statements.push(statement);
+          });
+          if (statements.length) path.insertAfter(statements);
+        } catch (e) {}
+      }
+    }
+  };
+}
+
+/**
+ * Runs inside the preview. Builds window.__veaveIdentity: stable IDs for every component instance and DOM element, the
+ * component registry (pages, sections, components with file, parent, children, props, DOM nodes) and the lookup used when
+ * an element is clicked. IDs come from the position in the React tree (component names, keys and child positions), never
+ * from line numbers or counters, so they survive re-renders, text and style edits and rebuilding the preview.
+ */
+export function veaveComponentRuntime() {
+  if (window.__veaveIdentity) return;
+  var COMPONENT_TAGS = { 0: true, 1: true, 2: true, 11: true, 14: true, 15: true };
+  var HOST = 5;
+  var HOST_ROOT = 3;
+  var MEMO = 14;
+  var STRUCTURAL = { section: 'section', header: 'header', nav: 'nav', footer: 'footer', form: 'form', main: 'main', article: 'article', aside: 'aside' };
+  var SECTION_KINDS = { section: true, header: true, nav: true, footer: true };
+  var MAX_NODES = 4000;
+  var registry = null;
+  var dirty = true;
+  var timer = null;
+  var version = 0;
+
+  function hash(text) {
+    var h = 2166136261;
+    for (var i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(36);
+  }
+  function slug(name) {
+    return String(name || 'x').replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'x';
+  }
+  function route() { try { return (window.__veavePathname && window.__veavePathname()) || '/'; } catch (e) { return '/'; } }
+  function fiberOf(el) {
+    if (!el) return null;
+    var keys = Object.keys(el);
+    for (var i = 0; i < keys.length; i++) if (keys[i].indexOf('__reactFiber$') === 0) return el[keys[i]];
+    return null;
+  }
+  // A DOM node keeps whichever of React's two fiber copies created it; use the one in the committed tree.
+  function latest(fiber) {
+    if (!fiber || !fiber.alternate) return fiber;
+    var top = fiber;
+    while (top.return) top = top.return;
+    return top.tag === HOST_ROOT && top.stateNode && top.stateNode.current !== top ? fiber.alternate : fiber;
+  }
+  function rootFiber() {
+    var container = document.getElementById('root');
+    if (!container) return null;
+    var keys = Object.keys(container);
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i].indexOf('__reactContainer$') === 0) {
+        var f = container[keys[i]];
+        return (f && f.stateNode && f.stateNode.current) || f;
+      }
+    }
+    return null;
+  }
+  function metaOf(fiber) {
+    var candidates = [fiber.elementType, fiber.type];
+    for (var i = 0; i < candidates.length; i++) {
+      var c = candidates[i];
+      if (!c || (typeof c !== 'function' && typeof c !== 'object')) continue;
+      if (c.__veaveSource) return c.__veaveSource;
+      if (c.render && c.render.__veaveSource) return c.render.__veaveSource;
+      if (c.type && c.type.__veaveSource) return c.type.__veaveSource;
+    }
+    return null;
+  }
+  // Only components written in the project count (library and preview-harness components are transparent).
+  function isComponent(fiber) {
+    if (!fiber || !COMPONENT_TAGS[fiber.tag] || !metaOf(fiber)) return false;
+    if (fiber.tag === MEMO && fiber.child && COMPONENT_TAGS[fiber.child.tag] && metaOf(fiber.child)) return false;
+    return true;
+  }
+  function nameOf(fiber) {
+    var meta = metaOf(fiber);
+    if (meta && meta.name) return meta.name;
+    var type = fiber.type;
+    if (typeof type === 'string') return type;
+    return (type && (type.displayName || type.name || (type.render && (type.render.displayName || type.render.name)))) || 'Anonymous';
+  }
+  function segment(fiber) {
+    var type = fiber.type;
+    var label;
+    if (typeof type === 'string') label = type;
+    else if (isComponent(fiber)) label = nameOf(fiber);
+    else if (type && (typeof type === 'function' || typeof type === 'object')) label = type.displayName || type.name || ('#' + fiber.tag);
+    else label = '#' + fiber.tag;
+    return label + '[' + (fiber.key != null ? 'k=' + fiber.key : fiber.index) + ']';
+  }
+  function nearestComponent(fiber) {
+    while (fiber && !isComponent(fiber)) fiber = fiber.return;
+    return fiber || null;
+  }
+  // Path from the enclosing component (or the root) down to `fiber`, plus that component.
+  function localPath(fiber) {
+    var parts = [];
+    var f = fiber;
+    while (f && !isComponent(f)) { if (f.tag !== HOST_ROOT) parts.push(segment(f)); f = f.return; }
+    return { owner: f || null, path: parts.reverse().join('/') };
+  }
+  function componentId(fiber, cache) {
+    if (cache && cache.has(fiber)) return cache.get(fiber);
+    var up = localPath(fiber.return);
+    var parentId = up.owner ? componentId(up.owner, cache) : 'root';
+    var id = 'vc-' + slug(nameOf(fiber)) + '-' + hash(parentId + '>' + up.path + '/' + segment(fiber));
+    if (cache) cache.set(fiber, id);
+    return id;
+  }
+  function elementId(fiber, cache) {
+    var up = localPath(fiber);
+    return 've-' + hash((up.owner ? componentId(up.owner, cache) : 'root') + '>' + up.path);
+  }
+  function sourceOf(fiber) {
+    for (var f = fiber; f; f = f.return) {
+      var s = f._debugSource;
+      if (s && s.fileName) return { fileName: s.fileName, lineNumber: s.lineNumber || null, columnNumber: s.columnNumber || null };
+    }
+    return null;
+  }
+  // The component whose JSX created this element (React's owner), which is where the element is written.
+  function ownerOf(fiber) {
+    var f = fiber._debugOwner;
+    while (f && !isComponent(f)) f = f._debugOwner;
+    return f || nearestComponent(fiber.return);
+  }
+  function firstHostTag(fiber) {
+    for (var f = fiber.child; f; f = f.child) {
+      if (f.tag === HOST && typeof f.type === 'string') return f.type;
+      if (isComponent(f)) return null;
+    }
+    return null;
+  }
+  function isRouter(fiber) {
+    var rr = window.ReactRouterDOM;
+    return Boolean(rr && fiber.type && (fiber.type === rr.Routes || fiber.type === rr.RouterProvider));
+  }
+  function kindOf(name, file, rootTag, isPage) {
+    if (isPage) return 'page';
+    var n = String(name || '').toLowerCase();
+    if (/^(site|main|page|app|top)?(header|navbar|nav|navigation|topbar|appbar|menubar)$/.test(n)) return 'header';
+    if (/^(site|main|page|app)?footer$/.test(n)) return 'footer';
+    if (/(layout|shell|provider)$/.test(n) || n === 'app') return 'layout';
+    if (/(form|^signup|^signin|^login|^register|^subscribe|^newsletter)/.test(n) || rootTag === 'form') return 'form';
+    if (/(card|tile)$/.test(n)) return 'card';
+    if (/(modal|dialog|drawer|popover)$/.test(n)) return 'overlay';
+    if (/(button|btn)$/.test(n) || rootTag === 'button') return 'button';
+    if (/(section|hero|banner|features?|pricing|testimonials?|faq|cta|about|services|gallery|team|stats|partners|contact|showcase|portfolio|blog|process|timeline|benefits|integrations|logos|clients|steps|highlights|intro|overview)/.test(n)) return 'section';
+    if (rootTag === 'section') return 'section';
+    if (rootTag === 'header' || rootTag === 'nav') return 'header';
+    if (rootTag === 'footer') return 'footer';
+    return 'component';
+  }
+  function isPageFiber(fiber, name, file, routerAbove) {
+    return Boolean(routerAbove || /(^|\/)(pages|views|screens|routes)\//i.test(file || '') || /Page$/.test(name));
+  }
+  function safeValue(value, depth) {
+    if (value == null || typeof value === 'boolean' || typeof value === 'number') return value;
+    if (typeof value === 'string') return value.length > 160 ? value.slice(0, 160) + '…' : value;
+    if (typeof value === 'function') return '[function]';
+    if (typeof value !== 'object') return String(value);
+    if (value.$$typeof) return '[element]';
+    if (typeof Node !== 'undefined' && value instanceof Node) return '[node]';
+    if (depth > 1) return Array.isArray(value) ? '[array(' + value.length + ')]' : '[object]';
+    if (Array.isArray(value)) return value.slice(0, 8).map(function (item) { return safeValue(item, depth + 1); });
+    var out = {};
+    Object.keys(value).slice(0, 12).forEach(function (key) { out[key] = safeValue(value[key], depth + 1); });
+    return out;
+  }
+  function safeProps(props) {
+    if (!props || typeof props !== 'object') return {};
+    var out = {};
+    var keys = Object.keys(props).filter(function (key) { return key !== 'children' && key.indexOf('__') !== 0 && key.indexOf('data-veave') !== 0; });
+    keys.slice(0, 16).forEach(function (key) { out[key] = safeValue(props[key], 0); });
+    if (props.children != null) out.children = typeof props.children === 'string' ? safeValue(props.children, 0) : '[children]';
+    return out;
+  }
+  function stamp(el, name, value) {
+    if (!el || !el.setAttribute) return;
+    if (value) { if (el.getAttribute(name) !== value) el.setAttribute(name, value); }
+    else if (el.hasAttribute(name)) el.removeAttribute(name);
+  }
+  function locationText(src) {
+    return src ? src.fileName + ':' + (src.lineNumber || 0) + ':' + (src.columnNumber || 0) : '';
+  }
+
+  function build() {
+    var root = rootFiber();
+    var pageId = 'page:' + route();
+    var nodes = [];
+    var byId = {};
+    var cache = new Map();
+    var pageComponentId = null;
+    var sectionStamps = [];
+    var alias = {};
+    if (!root) return null;
+
+    function add(node) {
+      if (nodes.length >= MAX_NODES) return false;
+      if (byId[node.id]) node.id = node.id + '-' + nodes.length;
+      byId[node.id] = node;
+      nodes.push(node);
+      if (node.parentId && byId[node.parentId]) byId[node.parentId].childrenIds.push(node.id);
+      return true;
+    }
+    function walk(fiber, ctx) { for (var f = fiber; f; f = f.sibling) visit(f, ctx); }
+    function visit(fiber, ctx) {
+      if (isComponent(fiber)) {
+        var meta = metaOf(fiber);
+        var name = nameOf(fiber);
+        var page = !ctx.pageNodeId && isPageFiber(fiber, name, meta.fileName, ctx.routerAbove);
+        var kind = kindOf(name, meta.fileName, firstHostTag(fiber), page);
+        var node = {
+          id: componentId(fiber, cache), type: 'component', name: name, kind: kind,
+          filePath: meta.fileName, line: meta.lineNumber || null, usage: fiber._debugSource ? sourceOf(fiber) : null,
+          parentId: ctx.parentId, childrenIds: [], props: safeProps(fiber.memoizedProps), key: fiber.key != null ? String(fiber.key) : null,
+          pageId: pageId, sectionId: null, parentSectionId: ctx.sectionId, domIds: [], rootTag: null, isPage: page, depth: ctx.depth
+        };
+        node.sectionId = SECTION_KINDS[kind] ? node.id : ctx.sectionId;
+        if (page) pageComponentId = node.id;
+        if (!add(node)) return;
+        walk(fiber.child, { parentId: node.id, component: node, topLevel: true, pageNodeId: page ? node.id : ctx.pageNodeId, routerAbove: false, sectionId: node.sectionId, depth: ctx.depth + 1 });
+        return;
+      }
+      if (fiber.tag === HOST && typeof fiber.type === 'string') {
+        var el = fiber.stateNode;
+        var eid = elementId(fiber, cache);
+        var src = sourceOf(fiber);
+        var next = { parentId: ctx.parentId, component: ctx.component, topLevel: false, pageNodeId: ctx.pageNodeId, routerAbove: ctx.routerAbove, sectionId: ctx.sectionId, depth: ctx.depth };
+        if (ctx.topLevel && ctx.component) {
+          ctx.component.domIds.push(eid);
+          if (!ctx.component.rootTag) ctx.component.rootTag = fiber.type;
+        }
+        var structural = STRUCTURAL[fiber.type];
+        if (structural) {
+          var label = fiber.type + (el && el.id ? '#' + el.id : '');
+          var sectionNode = {
+            id: eid, type: 'element', name: label, kind: structural, filePath: src ? src.fileName : null, line: src ? src.lineNumber : null, usage: src,
+            parentId: ctx.parentId, childrenIds: [], props: null, key: fiber.key != null ? String(fiber.key) : null,
+            pageId: pageId, sectionId: SECTION_KINDS[structural] ? eid : ctx.sectionId, parentSectionId: ctx.sectionId,
+            domIds: [eid], rootTag: fiber.type, isPage: false, depth: ctx.depth, componentRoot: Boolean(ctx.topLevel && ctx.component),
+            ownerId: ctx.component ? ctx.component.id : null
+          };
+          if (add(sectionNode)) {
+            next.parentId = sectionNode.id;
+            next.sectionId = sectionNode.sectionId;
+            next.depth = ctx.depth + 1;
+          }
+        }
+        if (el && el.setAttribute) {
+          stamp(el, 'data-veave-id', eid);
+          stamp(el, 'data-veave-cid', ctx.component ? ctx.component.id : '');
+          stamp(el, 'data-veave-src', locationText(src));
+          sectionStamps.push([el, next.sectionId]);
+        }
+        walk(fiber.child, next);
+        return;
+      }
+      walk(fiber.child, isRouter(fiber) ? { parentId: ctx.parentId, component: ctx.component, topLevel: ctx.topLevel, pageNodeId: ctx.pageNodeId, routerAbove: true, sectionId: ctx.sectionId, depth: ctx.depth } : ctx);
+    }
+    walk(root.child, { parentId: null, component: null, topLevel: false, pageNodeId: null, routerAbove: false, sectionId: null, depth: 0 });
+
+    // A section tag that is the only root of a component is that component (Hero renders <section>): keep one node, not two.
+    nodes.forEach(function (node) {
+      if (node.type !== 'component' || node.domIds.length !== 1) return;
+      var element = byId[node.domIds[0]];
+      // Only when everything the component renders is inside that element (App rendering <Navbar/> next to its <footer> is not a footer).
+      if (!element || !element.componentRoot || element.parentId !== node.id || node.childrenIds.length !== 1) return;
+      if (node.kind === 'component') node.kind = element.kind === 'nav' ? 'header' : element.kind;
+      if (SECTION_KINDS[node.kind]) node.sectionId = node.id;
+      node.childrenIds = node.childrenIds.filter(function (id) { return id !== element.id; }).concat(element.childrenIds);
+      element.childrenIds.forEach(function (id) { if (byId[id]) byId[id].parentId = node.id; });
+      element.merged = true;
+      alias[element.id] = node.id;
+    });
+    nodes = nodes.filter(function (node) { return !node.merged; });
+    var merged = {};
+    nodes.forEach(function (node) { merged[node.id] = node; });
+    // Section membership is recomputed top-down after merging.
+    nodes.forEach(function (node) {
+      var parent = node.parentId ? merged[node.parentId] : null;
+      node.parentId = parent ? parent.id : null;
+      node.parentSectionId = parent ? parent.sectionId : null;
+      if (!SECTION_KINDS[node.kind]) node.sectionId = node.parentSectionId;
+      else node.sectionId = node.id;
+    });
+    sectionStamps.forEach(function (entry) {
+      var target = entry[1] ? merged[alias[entry[1]] || entry[1]] : null;
+      stamp(entry[0], 'data-veave-section', (target && target.sectionId) || '');
+    });
+    if (pageComponentId && alias[pageComponentId]) pageComponentId = alias[pageComponentId];
+    if (document.body) stamp(document.body, 'data-veave-page', pageId);
+
+    version += 1;
+    registry = {
+      version: version, route: route(), pageId: pageId, pageComponentId: pageComponentId || (nodes[0] && nodes[0].id) || null,
+      builtAt: Date.now(), truncated: nodes.length >= MAX_NODES, nodes: nodes, byId: merged
+    };
+    dirty = false;
+    return registry;
+  }
+
+  function publish() {
+    var built = build();
+    if (!built) return;
+    try {
+      window.parent.postMessage({ type: 'veave-component-registry', registry: {
+        version: built.version, route: built.route, pageId: built.pageId, pageComponentId: built.pageComponentId,
+        builtAt: built.builtAt, truncated: built.truncated, nodes: built.nodes
+      } }, '*');
+    } catch (e) {}
+  }
+  function schedule() {
+    dirty = true;
+    clearTimeout(timer);
+    timer = setTimeout(publish, 150);
+  }
+  function fresh() {
+    if (dirty || !registry) build();
+    return registry;
+  }
+  function info(fiber, cache) {
+    var reg = fresh();
+    var id = componentId(fiber, cache);
+    var node = reg && reg.byId[id];
+    var meta = metaOf(fiber) || {};
+    return {
+      id: id, name: nameOf(fiber), kind: node ? node.kind : kindOf(nameOf(fiber), meta.fileName, firstHostTag(fiber), false),
+      filePath: meta.fileName || null, line: meta.lineNumber || null, usage: fiber._debugSource ? sourceOf(fiber) : null,
+      parentId: node ? node.parentId : null, sectionId: node ? node.sectionId : null, domIds: node ? node.domIds.slice() : []
+    };
+  }
+
+  // Everything the editor needs to know about one clicked DOM element.
+  function describe(el) {
+    var fiber = latest(fiberOf(el));
+    if (!fiber || fiber.tag !== HOST) return null;
+    var reg = fresh();
+    var cache = new Map();
+    var eid = elementId(fiber, cache);
+    var src = sourceOf(fiber);
+    var render = nearestComponent(fiber.return);
+    var owner = ownerOf(fiber);
+    var trail = [];
+    for (var f = render; f; f = nearestComponent(f.return)) {
+      var item = info(f, cache);
+      trail.unshift({ id: item.id, name: item.name, kind: item.kind, filePath: item.filePath, usageFile: item.usage ? item.usage.fileName : null, usageLine: item.usage ? item.usage.lineNumber : null });
+    }
+    var component = render ? info(render, cache) : null;
+    var ownerInfo = owner ? info(owner, cache) : component;
+    var sectionHost = el.closest ? el.closest('[data-veave-section]') : null;
+    var sectionId = (sectionHost && sectionHost.getAttribute('data-veave-section')) || (component && component.sectionId) || null;
+    var section = sectionId && reg ? reg.byId[sectionId] : null;
+    return {
+      elementId: eid,
+      componentId: component ? component.id : null,
+      componentName: component ? component.name : null,
+      componentKind: component ? component.kind : null,
+      componentFile: component ? component.filePath : null,
+      componentLine: component ? component.line : null,
+      componentUsageFile: component && component.usage ? component.usage.fileName : null,
+      componentUsageLine: component && component.usage ? component.usage.lineNumber : null,
+      componentDomIds: component ? component.domIds : [],
+      componentParentId: component ? component.parentId : null,
+      isComponentRoot: Boolean(component && component.domIds.indexOf(eid) > -1),
+      ownerComponentId: ownerInfo ? ownerInfo.id : null,
+      ownerComponentName: ownerInfo ? ownerInfo.name : null,
+      sourceFile: src ? src.fileName : (ownerInfo && ownerInfo.filePath) || null,
+      sourceLine: src ? src.lineNumber : null,
+      sourceColumn: src ? src.columnNumber : null,
+      sourceExact: Boolean(src),
+      pageId: reg ? reg.pageId : 'page:' + route(),
+      pageComponentId: reg ? reg.pageComponentId : null,
+      sectionId: sectionId,
+      sectionName: section ? section.name : null,
+      sectionKind: section ? section.kind : null,
+      componentPath: trail,
+      componentTrail: trail.map(function (part) { return part.name; }).join(' > ')
+    };
+  }
+  function nodeById(id) {
+    var reg = fresh();
+    return (reg && reg.byId[id]) || null;
+  }
+  function elementsOf(id) {
+    var node = nodeById(id);
+    if (!node) return [];
+    var ids = node.domIds.length ? node.domIds : [];
+    // A component that renders no element of its own (only other components) is shown by its children's elements.
+    if (!ids.length) {
+      var stack = node.childrenIds.slice();
+      while (stack.length && ids.length < 50) {
+        var child = nodeById(stack.shift());
+        if (!child) continue;
+        if (child.domIds.length) ids = ids.concat(child.domIds); else stack = stack.concat(child.childrenIds);
+      }
+    }
+    var out = [];
+    ids.forEach(function (domId) {
+      var found = document.querySelector('[data-veave-id="' + domId + '"]');
+      if (found) out.push(found);
+    });
+    return out;
+  }
+  function rectOf(id) {
+    var els = elementsOf(id);
+    var box = null;
+    els.forEach(function (node) {
+      var r = node.getBoundingClientRect();
+      if (!r.width && !r.height) return;
+      if (!box) box = { top: r.top, left: r.left, right: r.right, bottom: r.bottom };
+      else { box.top = Math.min(box.top, r.top); box.left = Math.min(box.left, r.left); box.right = Math.max(box.right, r.right); box.bottom = Math.max(box.bottom, r.bottom); }
+    });
+    return box ? { top: box.top, left: box.left, width: box.right - box.left, height: box.bottom - box.top } : null;
+  }
+  function elementIdFor(el) {
+    var fiber = latest(fiberOf(el));
+    return fiber && fiber.tag === HOST ? elementId(fiber, new Map()) : null;
+  }
+
+  // The short form sent with template-studio edits: where the element is written and the components around it.
+  function locate(el) {
+    var d = null;
+    try { d = describe(el); } catch (e) { d = null; }
+    if (!d || !d.sourceFile || !d.sourceLine) return null;
+    return {
+      file: d.sourceFile, line: d.sourceLine, column: d.sourceColumn, component: d.ownerComponentName || d.componentName,
+      componentId: d.componentId, elementId: d.elementId, sectionId: d.sectionId, pageId: d.pageId,
+      trail: d.componentPath.map(function (part) { return { name: part.name, file: part.filePath, usageFile: part.usageFile, usageLine: part.usageLine }; })
+    };
+  }
+
+  window.__veaveIdentity = {
+    describe: describe, locate: locate, build: build, publish: publish, registry: fresh, node: nodeById,
+    elementsOf: elementsOf, rectOf: rectOf, elementIdFor: elementIdFor
+  };
+
+  function observe() {
+    var container = document.getElementById('root');
+    if (!container || typeof MutationObserver === 'undefined') return;
+    new MutationObserver(schedule).observe(container, { childList: true, subtree: true });
+    window.addEventListener('popstate', schedule);
+    schedule();
+  }
+  if (document.getElementById('root')) observe();
+  else document.addEventListener('DOMContentLoaded', observe);
 }
 
 export function buildPreviewHTML(files, dependencies = [], options = {}) {
@@ -371,9 +1019,11 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
   const fileScripts = sortedFiles
     .map((file) => {
       const transformed = transformFileContent(file);
+      // The header comment carries the line map for veaveSourcePlugin; the module body must start exactly three lines below it.
+      const header = `@veave-file ${encodeURIComponent(file.path)} @veave-map ${buildLineMap(file.content, transformed)}`;
       return `
-    <script type="text/babel" data-presets="react,typescript" data-filename="${file.path}">
-    // Module: ${file.path}
+    <script type="text/babel" data-presets="react,typescript" data-plugins="veave-source,transform-class-properties,transform-object-rest-spread,transform-flow-strip-types" data-filename="${file.path}">
+    // Module: ${file.path} ${header}
     (function() {
       try {
         ${transformed}
@@ -463,10 +1113,13 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
   <title>Preview</title>
   <script src="https://unpkg.com/react@18/umd/react.development.js"><\/script>
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"><\/script>
+  <script>window.react = window.React;<\/script>
+  <script src="https://unpkg.com/lucide-react@0.424.0/dist/umd/lucide-react.min.js"><\/script>
   <script src="https://unpkg.com/framer-motion@11.5.4/dist/framer-motion.js"><\/script>
   <script src="https://unpkg.com/gsap@3.12.5/dist/gsap.min.js"><\/script>
   <script src="https://unpkg.com/gsap@3.12.5/dist/ScrollTrigger.min.js"><\/script>
   <script src="https://unpkg.com/@babel/standalone@7/babel.min.js"><\/script>
+  <script>if (window.Babel && window.Babel.registerPlugin) { try { window.Babel.registerPlugin('veave-source', ${veaveSourcePlugin.toString()}); } catch (e) {} }<\/script>
   <script src="https://cdn.tailwindcss.com"><\/script>
   ${(() => { const cfg = extractTailwindConfig(files); return cfg ? `<script>window.tailwind = window.tailwind || {}; window.tailwind.config = ${JSON.stringify(cfg).replace(/</g, '\\u003c')};<\/script>` : ''; })()}
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -501,7 +1154,7 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
       0% { transform: rotate(0deg); }
       100% { transform: rotate(360deg); }
     }
-    ${cssContent.replace(/@tailwind\s+(base|components|utilities);?/g, '').replace(/@import\s+[^;]+;/g, '').replace(/@apply\s+([^;]+);/g, (_, classes) => `/* @apply ${classes} */`)}
+    ${unwrapCssLayers(cssContent).replace(/@tailwind\s+(base|components|utilities);?/g, '').replace(/@import\s+[^;]+;/g, '').replace(/@apply\s+([^;]+);/g, (_, classes) => `/* @apply ${classes} */`)}
   </style>
 </head>
 <body data-veave-inspect="true">
@@ -620,6 +1273,8 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
         createBrowserRouter: createBrowserRouter, RouterProvider: RouterProvider };
     })();
   <\/script>
+
+  <script>(${veaveComponentRuntime.toString()})();<\/script>
 
   <script>
     window.__modules = {};
@@ -779,6 +1434,10 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
     // Lucide icon SVG factory with common icon shapes
     window.__lucideIcon = function(name, defaultPath) {
       return function LucideIcon(props) {
+        // The real icon from the lucide-react library loaded above; the hand-drawn shapes below are only a fallback.
+        var library = window.LucideReact;
+        var Real = !defaultPath && library && typeof name === 'string' ? (library[name] || library[name + 'Icon'] || library[String(name).replace(/Icon$/, '')]) : null;
+        if (Real) return React.createElement(Real, props);
         var size = (props && props.size) || 20;
         var color = (props && props.color) || 'currentColor';
         var className = (props && props.className) || '';
@@ -797,7 +1456,8 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
           else if (name === 'Gamepad2') inner = React.createElement('path', {d:'M6 11h4m-2-2v4m7-2h.01m2.99-2h.01M18 13h.01M14 6h-4a2 2 0 0 0-2 2l-4 7a2 2 0 0 0 1.7 3h12.6a2 2 0 0 0 1.7-3l-4-7a2 2 0 0 0-2-2Z'});
           else if (name === 'X') inner = React.createElement('path', {d:'M18 6 6 18M6 6l12 12'});
           else if (name === 'CheckCircle2' || name === 'Check') inner = React.createElement('path', {d:'M20 6 9 17l-5-5'});
-          else inner = React.createElement('circle', {cx:12,cy:12,r:9});
+          // Unknown icon and no library: keep the space, draw nothing (an empty circle looked like a broken bullet).
+          else inner = null;
         }
 
         return React.createElement('svg', {
@@ -825,9 +1485,14 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
     var hoveredVisualElement = null;
     var veaveElementIdCounter = 1;
 
+    // Elements rendered by React get their stable identity ID (same after re-renders and rebuilds); anything else
+    // (an inserted badge, a duplicate) gets a counter ID.
     function ensureVeaveId(el) {
       if (!el) return '';
-      if (!el.dataset.veaveId) {
+      var stable = window.__veaveIdentity ? window.__veaveIdentity.elementIdFor(el) : null;
+      if (stable) {
+        if (el.dataset.veaveId !== stable) el.dataset.veaveId = stable;
+      } else if (!el.dataset.veaveId) {
         el.dataset.veaveId = 'vel-' + (veaveElementIdCounter++);
       }
       return el.dataset.veaveId;
@@ -845,64 +1510,24 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
       return path;
     }
 
-    function resolveElementSource(el) {
-      var componentName = '<' + el.tagName.toLowerCase() + ' />';
-      var sourceFile = 'src/App.jsx';
-      var lineNumber = null;
-
-      try {
-        var fiberKey = Object.keys(el).find(function(k) { return k.startsWith('__reactFiber$'); });
-        if (fiberKey) {
-          var curr = el[fiberKey];
-          while (curr) {
-            if (curr.type && typeof curr.type === 'function') {
-              var fnName = curr.type.displayName || curr.type.name;
-              if (fnName && fnName !== 'ErrorBoundary') {
-                componentName = '<' + fnName + ' />';
-                if (fnName === 'Navbar') sourceFile = 'src/components/Navbar.jsx';
-                else if (fnName === 'Hero') sourceFile = 'src/components/Hero.jsx';
-                else if (fnName === 'InteractiveSection') sourceFile = 'src/components/InteractiveSection.jsx';
-                else if (fnName === 'FeatureSection') sourceFile = 'src/components/FeatureSection.jsx';
-                else if (fnName === 'Footer') sourceFile = 'src/components/Footer.jsx';
-                else if (fnName === 'Card') sourceFile = 'src/components/Card.jsx';
-                else if (fnName === 'Modal') sourceFile = 'src/components/Modal.jsx';
-                else sourceFile = 'src/App.jsx';
-                break;
-              }
-            }
-            if (curr._debugSource) {
-              sourceFile = curr._debugSource.fileName || sourceFile;
-              lineNumber = curr._debugSource.lineNumber;
-            }
-            curr = curr.return;
-          }
-        }
-      } catch (e) {}
-
-      if (componentName === '<' + el.tagName.toLowerCase() + ' />') {
-        if (el.closest('header') || el.closest('nav')) {
-          componentName = '<Navbar />';
-          sourceFile = 'src/components/Navbar.jsx';
-        } else if (el.closest('footer')) {
-          componentName = '<Footer />';
-          sourceFile = 'src/components/Footer.jsx';
-        } else if (el.closest('#hero') || el.closest('[data-section="hero"]')) {
-          componentName = '<Hero />';
-          sourceFile = 'src/components/Hero.jsx';
-        } else if (el.closest('#interactive-core')) {
-          componentName = '<InteractiveSection />';
-          sourceFile = 'src/components/InteractiveSection.jsx';
-        } else {
-          componentName = '<App />';
-          sourceFile = 'src/App.jsx';
-        }
+    // Where the element is written: the exact JSX position and the component whose JSX it is (from the identity
+    // runtime). Without identity data (a document compiled before it existed) the nearest recorded position is used;
+    // file names are never guessed from component names.
+    function resolveElementSource(el, identity) {
+      if (identity && identity.sourceFile) {
+        return {
+          componentName: '<' + (identity.ownerComponentName || identity.componentName || 'App') + ' />',
+          sourceFile: identity.sourceFile,
+          lineNumber: identity.sourceLine,
+          exact: identity.sourceExact
+        };
       }
-
-      return {
-        componentName: componentName,
-        sourceFile: sourceFile,
-        lineNumber: lineNumber
-      };
+      var located = el.closest ? el.closest('[data-veave-src]') : null;
+      var parts = located ? String(located.getAttribute('data-veave-src')).split(':') : [];
+      if (parts.length >= 3 && parts[0]) {
+        return { componentName: '<App />', sourceFile: parts.slice(0, -2).join(':'), lineNumber: Number(parts[parts.length - 2]) || null, exact: false };
+      }
+      return { componentName: '<App />', sourceFile: 'src/App.jsx', lineNumber: null, exact: false };
     }
 
     function getEffectiveBgColor(el) {
@@ -1182,7 +1807,13 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
         document.body.appendChild(veaveHoverLabel);
       }
       var r = el.getBoundingClientRect();
-      veaveHoverLabel.textContent = veaveRole(el) + ' · ' + Math.round(r.width) + ' × ' + Math.round(r.height);
+      var owner = '';
+      try {
+        var cid = el.getAttribute('data-veave-cid');
+        var cnode = cid && window.__veaveIdentity ? window.__veaveIdentity.node(cid) : null;
+        if (cnode) owner = ' · ' + cnode.name;
+      } catch (e) {}
+      veaveHoverLabel.textContent = veaveRole(el) + owner + ' · ' + Math.round(r.width) + ' × ' + Math.round(r.height);
       var top = r.top - 24;
       if (top < 4) top = Math.min(r.top + 4, window.innerHeight - 24);
       veaveHoverLabel.style.top = top + 'px';
@@ -1240,7 +1871,25 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
       return info;
     }
 
-    function notifySelected(el) {
+    // scope.componentId: the user selected a whole component (it may render several elements), not one element.
+    var selectedComponentScope = null;
+    function selectionRect(el) {
+      var box = selectedComponentScope && window.__veaveIdentity ? window.__veaveIdentity.rectOf(selectedComponentScope) : null;
+      var r = box || el.getBoundingClientRect();
+      return { top: r.top, left: r.left, width: r.width, height: r.height };
+    }
+    function describeIdentity(el) {
+      try { return window.__veaveIdentity ? window.__veaveIdentity.describe(el) : null; } catch (e) { return null; }
+    }
+    function selectComponentById(componentId) {
+      var api = window.__veaveIdentity;
+      var els = api && componentId ? api.elementsOf(componentId) : [];
+      if (!els.length) return false;
+      notifySelected(els[0], { componentId: componentId });
+      return true;
+    }
+
+    function notifySelected(el, scope) {
       if (!el || el === document.body || el.id === 'root') return;
       if (selectedVisualElement) {
         selectedVisualElement.classList.remove('veave-inspect-selected');
@@ -1252,10 +1901,17 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
       var text = (el.innerText || el.textContent || '').trim();
       var cls = String(el.className || '').replace('veave-inspect-selected','').replace('veave-inspect-highlight','').trim();
       var elId = ensureVeaveId(el);
-      var r = el.getBoundingClientRect();
+      var identity = describeIdentity(el);
+      var componentNode = scope && scope.componentId && window.__veaveIdentity ? window.__veaveIdentity.node(scope.componentId) : null;
+      selectedComponentScope = componentNode ? componentNode.id : null;
+      var r = selectionRect(el);
       var path = getElementPath(el);
       var computedMap = extractComputedStyleMap(el);
-      var sourceInfo = resolveElementSource(el);
+      var sourceInfo = resolveElementSource(el, identity);
+      if (componentNode && componentNode.type === 'component') {
+        // A whole component is written where it is defined; where it is used is reported separately.
+        sourceInfo = { componentName: '<' + componentNode.name + ' />', sourceFile: componentNode.filePath, lineNumber: componentNode.line, exact: true };
+      }
 
       var subImg = tag === 'img' ? el : el.querySelector('img');
       var imgSrc = (el.getAttribute && el.getAttribute('src')) || (subImg && subImg.getAttribute('src')) || (el.src || (subImg && subImg.src)) || '';
@@ -1285,7 +1941,29 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
           sourceComponent: sourceInfo.componentName,
           sourceFile: sourceInfo.sourceFile,
           sourceLine: sourceInfo.lineNumber,
-          rect: { top: r.top, left: r.left, width: r.width, height: r.height },
+          sourceColumn: identity && !componentNode ? identity.sourceColumn : null,
+          sourceExact: Boolean(sourceInfo.exact),
+          selectionScope: componentNode ? 'component' : 'element',
+          componentId: componentNode ? componentNode.id : (identity && identity.componentId) || null,
+          componentName: componentNode ? componentNode.name : (identity && identity.componentName) || null,
+          componentKind: componentNode ? componentNode.kind : (identity && identity.componentKind) || null,
+          componentFile: componentNode ? componentNode.filePath : (identity && identity.componentFile) || null,
+          componentLine: componentNode ? componentNode.line : (identity && identity.componentLine) || null,
+          componentUsageFile: componentNode ? (componentNode.usage && componentNode.usage.fileName) || null : (identity && identity.componentUsageFile) || null,
+          componentUsageLine: componentNode ? (componentNode.usage && componentNode.usage.lineNumber) || null : (identity && identity.componentUsageLine) || null,
+          componentDomIds: componentNode ? componentNode.domIds : (identity && identity.componentDomIds) || [],
+          componentParentId: componentNode ? componentNode.parentId : (identity && identity.componentParentId) || null,
+          ownerComponentId: identity ? identity.ownerComponentId : null,
+          ownerComponentName: identity ? identity.ownerComponentName : null,
+          isComponentRoot: identity ? identity.isComponentRoot : false,
+          pageId: identity ? identity.pageId : 'page:' + ((window.__veavePathname && window.__veavePathname()) || '/'),
+          pageComponentId: identity ? identity.pageComponentId : null,
+          sectionId: componentNode ? componentNode.sectionId : (identity && identity.sectionId) || null,
+          sectionName: identity ? identity.sectionName : null,
+          sectionKind: identity ? identity.sectionKind : null,
+          componentPath: identity ? identity.componentPath : [],
+          componentTrail: identity ? identity.componentTrail : '',
+          rect: r,
           isImage: tag === 'img' || Boolean(imgSrc) || Boolean(subImg),
           attributes: {
             src: imgSrc,
@@ -1323,6 +2001,7 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
           tagName: el.tagName.toLowerCase(),
           text: (el.innerText || el.textContent || '').trim().slice(0, 40),
           elementId: elId,
+          componentId: el.getAttribute('data-veave-cid') || null,
           rect: { top: r.top, left: r.left, width: r.width, height: r.height }
         }
       }, '*');
@@ -1394,6 +2073,12 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
       // Pick the element the user means: not a bare <path>, not a span that only wraps a heading's text, a button rather than its icon.
       el = resolveSelectableTarget(el);
 
+      // Alt+click selects the whole React component the element belongs to (all of its root elements).
+      if (e.altKey) {
+        var clickedIdentity = describeIdentity(el);
+        if (clickedIdentity && clickedIdentity.componentId && selectComponentById(clickedIdentity.componentId)) return;
+      }
+
       // In Edit Mode, EVERY element clicked is selectable and editable:
       // headings, paragraphs, spans, badges, buttons, links, images, cards, divs, sections, lists, etc.
       notifySelected(el);
@@ -1425,10 +2110,9 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
 
     window.addEventListener('resize', function() {
       if (selectedVisualElement) {
-        var r = selectedVisualElement.getBoundingClientRect();
         window.parent.postMessage({
           type: 'visual-element-rect-updated',
-          rect: { top: r.top, left: r.left, width: r.width, height: r.height }
+          rect: selectionRect(selectedVisualElement)
         }, '*');
       }
     }, { passive: true });
@@ -1875,6 +2559,23 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
         if (node) {
           notifySelected(node);
         }
+      } else if (event.data.type === 'select-component') {
+        // Select a component (or section) from the registry by its stable ID.
+        selectComponentById(event.data.componentId);
+      } else if (event.data.type === 'select-parent-component') {
+        // One level up the component tree, never a DOM parent that belongs to the same component.
+        var api = window.__veaveIdentity;
+        if (api && selectedVisualElement) {
+          var current = selectedComponentScope ? api.node(selectedComponentScope) : null;
+          var startId = current ? current.parentId : (describeIdentity(selectedVisualElement) || {}).componentId;
+          for (var hops = 0; startId && hops < 50; hops++) {
+            if (selectComponentById(startId)) break;
+            var up = api.node(startId);
+            startId = up ? up.parentId : null;
+          }
+        }
+      } else if (event.data.type === 'request-component-registry') {
+        if (window.__veaveIdentity) window.__veaveIdentity.publish();
       } else if (event.data.type === 'insert-visual-badge') {
         var target = selectedVisualElement;
         var badgeText = event.data.text || 'NEW';

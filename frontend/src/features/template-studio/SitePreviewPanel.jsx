@@ -9,6 +9,7 @@ import { ASSET_BASE_PLACEHOLDER } from '../../services/previewService';
 import ThemePanel from './ThemePanel';
 import { THEME_LISTENER, TEXT_EDIT_SCRIPT, FOCUS_SCRIPT, IMAGE_BUTTON_SCRIPT, YOUTUBE_LIVE_SCRIPT } from './previewScripts';
 import ImageChangeModal from './ImageChangeModal';
+import { cleanSource } from './panelLogic';
 import { PanelHeader, EmptyState, ErrorNote, IconButton, Spinner, Skeleton, GhostButton, PrimaryButton, ink, muted, line } from './ui';
 
 
@@ -209,8 +210,9 @@ export default function SitePreviewPanel({ className = '' }) {
       if (event.data?.type === 'studio-nav-section') window.dispatchEvent(new CustomEvent('studio-nav-section', { detail: { domId: String(event.data.domId || ''), name: String(event.data.name || '') } }));
       if (event.data?.type === 'studio-image-edit' && revisionPreview?.status !== 'ready') setImageEdit({ src: String(event.data.src || ''), alt: String(event.data.alt || ''), width: Number(event.data.width) || 0, height: Number(event.data.height) || 0, section: event.data.section && event.data.section.name ? event.data.section : null });
       if (event.data?.type === 'studio-text-deselected') useTemplateStudioStore.getState().setSelectedText(null);
-      if (event.data?.type === 'studio-section-edit' && revisionPreview?.status !== 'ready') setSectionEdit({ name: String(event.data.name || ''), domId: String(event.data.domId || ''), index: event.data.index, total: Number(event.data.total) || 0, html: String(event.data.html || ''), head: String(event.data.head || ''), htmlClass: String(event.data.htmlClass || ''), bodyClass: String(event.data.bodyClass || '') });
-      if (event.data?.type === 'studio-text-selected' && revisionPreview?.status !== 'ready') useTemplateStudioStore.getState().setSelectedText({ id: event.data.id, text: String(event.data.text || ''), tag: String(event.data.tag || '') });
+      if (event.data?.type === 'studio-section-edit' && revisionPreview?.status !== 'ready') setSectionEdit({ name: String(event.data.name || ''), domId: String(event.data.domId || ''), index: event.data.index, total: Number(event.data.total) || 0, html: String(event.data.html || ''), head: String(event.data.head || ''), htmlClass: String(event.data.htmlClass || ''), bodyClass: String(event.data.bodyClass || ''), source: cleanSource(event.data.source) });
+      if (event.data?.type === 'studio-text-selected' && revisionPreview?.status !== 'ready') useTemplateStudioStore.getState().setSelectedText({ id: event.data.id, text: String(event.data.text || ''), tag: String(event.data.tag || ''), source: cleanSource(event.data.source) });
+      if (event.data?.type === 'veave-component-registry' && !revisionPreview) useTemplateStudioStore.getState().setComponentRegistry(event.data.registry);
       if (event.data?.type === 'preview-route-changed') {
         const route = String(event.data.route || '/').split(/[?#]/)[0].replace(/\/+$/, '') || '/';
         frameRouteRef.current = route;

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, UsersRound, FolderOpen, Mail, Settings, Plus, Share2, UserPlus, LogOut, Check, X, Trash2, Network } from 'lucide-react';
+import { ArrowLeft, UsersRound, FolderOpen, Mail, Settings, Plus, Share2, UserPlus, LogOut, Check, X, Trash2, Network, Search } from 'lucide-react';
 import { collaborationService as svc, apiErrorMessage } from '../services/collaborationService';
 import { useCollabStore } from '../store/collabStore';
 import { useProjectStore } from '../store/projectStore';
@@ -9,7 +9,7 @@ import { useAuthStore } from '../store/authStore';
 import ProjectsTable from '../features/collaboration/ProjectsTable';
 import ProjectAdminDialog from '../features/collaboration/ProjectAdminDialog';
 import {
-  PageHeader, Btn, Card, EmptyState, Spinner, RoleBadge, StatusBadge, Notice, Modal, ConfirmDialog, Field, inputClass, useFlash, timeAgo, RoleSelect, roleLabel, isSupportUser
+  PageHeader, Btn, Card, EmptyState, Spinner, RoleBadge, StatusBadge, Notice, Modal, ConfirmDialog, Field, inputClass, useFlash, timeAgo, RoleSelect, roleLabel
 } from '../features/collaboration/ui';
 import Dropdown from '../components/ui/Dropdown';
 import CreateGroupDialog from '../features/collaboration/CreateGroupDialog';
@@ -105,6 +105,11 @@ function SubgroupsTab({ group, isAdmin }) {
   const [list, setList] = useState(null);
   const [error, setError] = useState(null);
   const [creating, setCreating] = useState(false);
+  const [query, setQuery] = useState('');
+  const shown = useMemo(() => {
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return (list || []).filter((s) => words.every((w) => `${s.name} ${s.description || ''}`.toLowerCase().includes(w)));
+  }, [list, query]);
 
   const load = useCallback(async () => {
     try {
@@ -133,8 +138,14 @@ function SubgroupsTab({ group, isAdmin }) {
           text={isAdmin ? `Make a sub-group for a team inside ${group.name}. Its members only see the projects you share with the sub-group.` : 'You are not in any sub-group of this group.'}
         />
       ) : (
+        <>
+        <div className="relative max-w-md">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+          <input type="search" className={`${inputClass} pl-8`} value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setQuery(''); }} placeholder={`Search sub-groups in ${group.name}`} aria-label="Search sub-groups" />
+        </div>
+        {shown.length === 0 ? <EmptyState icon={Search} title="No sub-groups found" text={`Nothing matches "${query.trim()}".`} /> : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {list.map((sub) => (
+          {shown.map((sub) => (
             <Card
               key={sub.id}
               role="link"
@@ -158,6 +169,8 @@ function SubgroupsTab({ group, isAdmin }) {
             </Card>
           ))}
         </div>
+        )}
+        </>
       )}
       <CreateGroupDialog open={creating} onClose={() => setCreating(false)} parent={group} onCreated={load} />
     </div>
@@ -175,8 +188,7 @@ function ProjectsTab({ group, isAdmin }) {
   const [sharing, setSharing] = useState(false);
   const [adminFor, setAdminFor] = useState(null);
   const [membersFor, setMembersFor] = useState(null);
-  const viewer = useAuthStore((s) => s.user);
-  const canAssign = isAdmin || isSupportUser(viewer);
+  const canAssign = isAdmin;
 
   const load = useCallback(async () => {
     try {
@@ -353,7 +365,6 @@ function ShareExistingDialog({ open, onClose, group, projects, alreadyShared, on
 function MembersTab({ group, onChanged }) {
   const navigate = useNavigate();
   const me = useAuthStore((s) => s.user);
-  const support = isSupportUser(me);
   const myId = String(me?._id || me?.id || '');
   const [members, setMembers] = useState(null);
   const [error, setError] = useState(null);
@@ -410,7 +421,7 @@ function MembersTab({ group, onChanged }) {
           <ul className="divide-y divide-zinc-100">
             {active.map((m) => {
               const isMe = m.userId === myId;
-              const canChangeRole = m.role !== 'owner' && !isMe && (support || (m.role !== 'admin' && (isOwner || (group.myRole === 'admin' && m.role === 'member'))));
+              const canChangeRole = m.role !== 'owner' && !isMe && (isOwner || (group.myRole === 'admin' && m.role === 'member'));
               const canRemove = isAdmin && m.role !== 'owner' && !isMe && (isOwner || m.role === 'member');
               return (
                 <li key={m.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
@@ -422,9 +433,9 @@ function MembersTab({ group, onChanged }) {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    {canChangeRole && (isOwner || support) ? (
+                    {canChangeRole && isOwner ? (
                       <RoleSelect
-                        options={support ? ['member', 'editor', 'admin'] : ['member', 'editor']}
+                        options={['member', 'editor', 'admin']}
                         label={`Role of ${m.user?.name}`}
                         value={m.role}
                         onChange={(v) => act(() => svc.setMemberRole(group.id, m.userId, v), `${m.user?.name} is now ${v === 'admin' ? 'an admin' : v === 'editor' ? 'an editor' : 'staff'}.`)}
@@ -453,7 +464,7 @@ function MembersTab({ group, onChanged }) {
         )}
       </Modal>
 
-      {group.myRole !== 'owner' && !group.inherited && group.myRole !== 'support' && (
+      {group.myRole !== 'owner' && !group.inherited && (
         <div><Btn variant="outline" icon={LogOut} onClick={() => setLeaving(true)}>Leave group</Btn></div>
       )}
 
@@ -599,7 +610,7 @@ function InvitationsTab({ group }) {
           )}
           {isOwner && scope !== 'project' && (
             <Field label="Group role">
-              <RoleSelect value={role} onChange={setRole} options={['member', 'editor']} className="w-44" />
+              <RoleSelect value={role} onChange={setRole} options={['member', 'editor', 'admin']} className="w-44" />
             </Field>
           )}
           <Btn type="submit" loading={busy} disabled={!email || (needsProject && !pickedProject)}>Send invitation</Btn>

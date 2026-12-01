@@ -143,7 +143,7 @@ exports.preview = (req, res, next) => {
 exports.select = (req, res, next) => {
   try {
     const template = templateService.resolveTemplate(req.params.id, { version: req.body?.version || null, user: req.user });
-    res.json({ success: true, selection: { templateId: template.id, templateVersion: template.version, name: template.name, category: template.category, previewUrl: `/api/templates/${template.id}/preview?version=${template.version}` } });
+    res.json({ success: true, selection: { templateId: template.id, templateVersion: template.version, name: template.name, category: template.category, previewUrl: templateService.previewUrlOf(template) } });
   } catch (error) {
     try { fail(res, error); } catch (other) { next(other); }
   }

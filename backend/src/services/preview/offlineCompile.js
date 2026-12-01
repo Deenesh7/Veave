@@ -50,7 +50,7 @@ function tailwindScanInput(html) {
  * @param {boolean|string} [options.sourceMaps] 'inline' keeps stack traces mappable; false is smaller and faster
  */
 async function compileOffline(files, { headMarkup = '', assetBase = '', sourceMaps = 'inline' } = {}) {
-  const { buildPreviewHTML, extractTailwindConfig } = await loadTransformer();
+  const { buildPreviewHTML, extractTailwindConfig, veaveSourcePlugin } = await loadTransformer();
   let html = buildPreviewHTML(files, [], assetBase ? { assetBase } : {});
   const css = await compileTailwind(tailwindScanInput(html), extractTailwindConfig?.(files)?.theme || null);
   html = html.replace(/\s*<link rel="preconnect" href="https:\/\/cdn\.tailwindcss\.com"[^>]*>/i, ''); // the CDN is unused once CSS is precompiled
@@ -62,6 +62,8 @@ async function compileOffline(files, { headMarkup = '', assetBase = '', sourceMa
       const compiled = Babel.transform(source, {
         filename,
         presets: ['react', 'typescript'],
+        // Same source positions as a browser compile, so a precompiled preview identifies components exactly too.
+        plugins: veaveSourcePlugin ? [veaveSourcePlugin] : [],
         sourceType: 'script',
         sourceMaps,
         ...(sourceMaps ? {} : { compact: true, comments: false })

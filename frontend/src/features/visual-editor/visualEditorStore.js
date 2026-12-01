@@ -1,9 +1,16 @@
 import { create } from 'zustand';
+import { EMPTY_REGISTRY, indexRegistry, reconcileRegistry, findNodeForElement } from './componentRegistry';
 
 export const useVisualEditorStore = create((set, get) => ({
   // Active selected element inside the preview canvas
   selectedElement: null,
   hoveredElement: null,
+
+  // Component identity: registry of pages / sections / components reported by the preview, and the selected node
+  componentRegistry: EMPTY_REGISTRY,
+  selectedComponentId: null,
+  // Old component ID -> new ID, for components whose position in the tree changed after an edit
+  componentIdAliases: {},
 
   // Mode: 'editor' (Visual Edit) | 'preview' | 'screens' | 'code'
   activeMode: 'editor',
@@ -43,7 +50,27 @@ export const useVisualEditorStore = create((set, get) => ({
   saveStatus: 'idle', // 'idle' | 'saving' | 'saved'
 
   // Actions
-  setSelectedElement: (element) => set({ selectedElement: element }),
+  setSelectedElement: (element) => set((s) => {
+    const node = element ? findNodeForElement(s.componentRegistry, element) : null;
+    return { selectedElement: element, selectedComponentId: element ? (node?.id || element.componentId || null) : null };
+  }),
+
+  setComponentRegistry: (raw) => set((s) => {
+    const next = indexRegistry(raw);
+    const aliases = reconcileRegistry(s.componentRegistry, next);
+    const resolve = (id) => (id && !next.nodes[id] && aliases[id]) || id;
+    const selectedComponentId = s.selectedComponentId && (next.nodes[resolve(s.selectedComponentId)] ? resolve(s.selectedComponentId) : s.selectedComponentId);
+    const selectedElement = s.selectedElement && s.selectedElement.componentId && aliases[s.selectedElement.componentId]
+      ? { ...s.selectedElement, componentId: aliases[s.selectedElement.componentId] }
+      : s.selectedElement;
+    return { componentRegistry: next, componentIdAliases: { ...s.componentIdAliases, ...aliases }, selectedComponentId, selectedElement };
+  }),
+  clearComponentRegistry: () => set({ componentRegistry: EMPTY_REGISTRY, selectedComponentId: null }),
+  getComponent: (id) => {
+    const { componentRegistry, componentIdAliases } = get();
+    return componentRegistry.nodes[id] || componentRegistry.nodes[componentIdAliases[id]] || null;
+  },
+  getSelectedComponent: () => get().getComponent(get().selectedComponentId),
   updateSelectedElementRect: (rect) => set((s) => ({
     selectedElement: s.selectedElement ? { ...s.selectedElement, rect } : null
   })),
@@ -123,6 +150,8 @@ export const useVisualEditorStore = create((set, get) => ({
       type: 'text',
       elementId: selectedElement.elementId,
       selector: selectedElement.selector,
+      sourceFile: selectedElement.sourceExact ? selectedElement.sourceFile : undefined,
+      componentId: selectedElement.componentId || undefined,
       prevVal: prevText,
       newVal: newText,
       timestamp: Date.now(),

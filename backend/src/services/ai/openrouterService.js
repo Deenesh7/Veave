@@ -156,6 +156,9 @@ class OpenRouterService {
         max_tokens: options.max_tokens || 16000,
         usage: { include: true }
       };
+      // OpenRouter shows this id next to each request in its own dashboard: it is how a request is traced back to a Veave user.
+      const callerId = require('../../utils/aiContext').get().userId;
+      if (callerId) reqPayload.user = String(callerId);
       if (options.tools) {
         reqPayload.tools = options.tools;
         if (options.tool_choice) reqPayload.tool_choice = options.tool_choice;
@@ -165,6 +168,7 @@ class OpenRouterService {
       if (options.plugins) reqPayload.plugins = options.plugins;
       if (options.reasoning) reqPayload.reasoning = options.reasoning;
 
+      const startedAt = Date.now();
       const response = await postWithNetworkRetry(`${this.baseURL}/chat/completions`, reqPayload, {
         headers: {
           'Authorization': `Bearer ${this.apiKey}`,
@@ -177,6 +181,7 @@ class OpenRouterService {
         ...(options.signal ? { signal: options.signal } : {})
       });
 
+      require('./openrouterCallLog').record({ model: response.data.model || targetModel, provider: response.data.provider, generationId: response.data.id, usage: response.data.usage, durationMs: Date.now() - startedAt });
       const choice = response.data.choices?.[0]?.message;
       if (!choice?.content && !choice?.tool_calls?.length) {
         const first = response.data.choices?.[0] || {};
@@ -272,9 +277,14 @@ class OpenRouterService {
         temperature: options.temperature || 0.7,
         max_tokens: options.max_tokens || 16000,
         response_format: { type: 'json_object' },
-        stream: true
+        stream: true,
+        // The last streamed chunk then carries the tokens and the cost, so a streamed answer is logged like any other.
+        usage: { include: true }
       };
       if (options.plugins) reqPayload.plugins = options.plugins;
+      const callerId = require('../../utils/aiContext').get().userId;
+      if (callerId) reqPayload.user = String(callerId);
+      const startedAt = Date.now();
       const response = await axios.post(`${this.baseURL}/chat/completions`, reqPayload, {
         headers: {
           'Authorization': `Bearer ${this.apiKey}`,
@@ -288,16 +298,27 @@ class OpenRouterService {
 
       return new Promise((resolve, reject) => {
         let fullText = '';
+        let finalUsage = null; let answeredModel = ''; let answerId = ''; let answeredBy = ''; let logged = false;
+        const logOnce = () => {
+          if (logged) return;
+          logged = true;
+          require('./openrouterCallLog').record({ model: answeredModel || targetModel, provider: answeredBy, generationId: answerId, usage: finalUsage, durationMs: Date.now() - startedAt });
+        };
         response.data.on('data', chunk => {
           const lines = chunk.toString().split('\n').filter(line => line.trim() !== '');
           for (const line of lines) {
             if (line === 'data: [DONE]') {
+              logOnce();
               resolve(fullText);
               return;
             }
             if (line.startsWith('data: ')) {
               try {
                 const data = JSON.parse(line.slice(6));
+                if (data.usage) finalUsage = data.usage;
+                if (data.model) answeredModel = data.model;
+                if (data.id) answerId = data.id;
+                if (data.provider) answeredBy = data.provider;
                 if (data.choices && data.choices[0].delta && data.choices[0].delta.content) {
                   const content = data.choices[0].delta.content;
                   fullText += content;
@@ -311,10 +332,12 @@ class OpenRouterService {
         });
 
         response.data.on('end', () => {
+          logOnce();
           resolve(fullText);
         });
 
         response.data.on('error', err => {
+          logOnce();
           reject(err);
         });
       });

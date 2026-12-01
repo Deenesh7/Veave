@@ -131,7 +131,7 @@ async function run({ site, user, assetId }) {
       width = meta.width; height = meta.height;
       await TemplateAsset.updateOne({ _id: assetId }, { $set: { width, height } });
     }
-    const result = (deps.reuseStored === false ? null : await findStoredEnhancement(user, original)) || await enhancer.enhance({ buffer, mime: original.mime, sha256: original.sha256, width, height }, { deps });
+    const result = (deps.reuseStored === false ? null : await findStoredEnhancement(user, original)) || await require('../../utils/aiContext').run({ userId: idOf(user), projectId: site.projectId, feature: 'Photo enhance' }, () => enhancer.enhance({ buffer, mime: original.mime, sha256: original.sha256, width, height }, { deps }));
     const enhanced = await storeEnhanced({ site, user, original, result });
     // Done only now, when a valid enhanced picture is stored.
     await TemplateAsset.updateOne({ _id: assetId }, { $set: { 'enhancement.status': 'completed', 'enhancement.error': null, 'enhancement.errorCode': null, 'enhancement.completedAt': new Date(), 'enhancement.enhancedAssetId': enhanced._id, 'enhancement.model': result.model } });

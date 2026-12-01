@@ -328,6 +328,30 @@ function locateSelectedElementInSource(element, files = []) {
   const found = [];
 
   const lineOf = (content, index) => content.slice(0, index).split('\n').length;
+
+  // The preview's component identity reports the exact JSX position. Use it when that line (or the next two, for
+  // attributes split over lines) really opens the clicked tag or a component, so stale positions never win.
+  const exactLine = Number(element.sourceLine);
+  if (element.sourceExact && guessedPath && Number.isInteger(exactLine) && exactLine > 0) {
+    const file = sourceFiles.find((candidate) => candidate.path === guessedPath);
+    const lines = file ? file.content.split('\n') : [];
+    const around = lines.slice(exactLine - 1, exactLine + 2).join('\n');
+    const opensTag = tag && new RegExp(`<${tag}(?=[\\s>/])`, 'i').test(around);
+    if (file && exactLine <= lines.length && (opensTag || /<[A-Z][\w.]*/.test(around))) {
+      const from = Math.max(1, exactLine - 6);
+      const to = Math.min(lines.length, exactLine + 10);
+      return {
+        ...element,
+        sourceFile: file.path,
+        sourceLine: exactLine,
+        sourceExcerpt: lines.slice(from - 1, to).map((text, i) => `${from + i}| ${text}`).join('\n'),
+        sourceOtherMatches: undefined,
+        sourceMatchCount: 1,
+        sourceResolvedBy: 'component-identity'
+      };
+    }
+  }
+
   const scoreAt = (file, content, index) => {
     const before = content.slice(Math.max(0, index - 500), index);
     const open = before.match(/<([A-Za-z][\w.]*)\b([^<>]*)>\s*$/);
@@ -390,7 +414,7 @@ function locateSelectedElementInSource(element, files = []) {
 function formatSelectedElementContext(element) {
   if (!element || typeof element !== 'object') return '';
   const brief = {};
-  for (const key of ['role', 'tagName', 'text', 'className', 'id', 'fingerprint', 'route', 'sourceComponent', 'sourceFile', 'sourceLine', 'size', 'parents', 'children', 'responsiveClasses', 'imageInfo', 'isImage', 'attributes']) {
+  for (const key of ['role', 'tagName', 'text', 'className', 'id', 'fingerprint', 'route', 'sourceComponent', 'sourceFile', 'sourceLine', 'selectionScope', 'componentName', 'componentKind', 'componentFile', 'componentUsageFile', 'componentUsageLine', 'componentTrail', 'sectionName', 'size', 'parents', 'children', 'responsiveClasses', 'imageInfo', 'isImage', 'attributes']) {
     const value = element[key];
     if (value === undefined || value === null || value === '' || value === false) continue;
     brief[key] = key === 'text' ? String(value).slice(0, 300) : value;

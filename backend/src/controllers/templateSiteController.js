@@ -114,7 +114,7 @@ exports.updatePage = wrap(async (req, res) => {
 });
 
 exports.editText = wrap(async (req, res) => {
-  const result = await require('../services/templateSites/templateTextEditor').editText({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, oldText: req.body?.oldText, newText: req.body?.newText });
+  const result = await require('../services/templateSites/templateTextEditor').editText({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, oldText: req.body?.oldText, newText: req.body?.newText, source: req.body?.source || null });
   send(res, result);
 });
 
@@ -236,7 +236,7 @@ exports.previewRevision = wrap(async (req, res) => {
 });
 
 exports.regeneratePage = wrap(async (req, res) => {
-  const doc = await jobs.startRegenerate({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, instruction: req.body?.instruction, attachments: req.body?.attachments, focusSection: req.body?.focusSection, idempotencyKey: req.body?.idempotencyKey });
+  const doc = await jobs.startRegenerate({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, instruction: req.body?.instruction, attachments: req.body?.attachments, focusSection: req.body?.focusSection, focusSource: req.body?.focusSource || null, idempotencyKey: req.body?.idempotencyKey });
   send(res, { job: job(doc) }, 202);
 });
 

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Figma, Key, Loader2, CheckCircle2, ArrowRight, AlertCircle, Layers } from 'lucide-react';
+import { Figma, Key, Loader2, CheckCircle2, ArrowRight, AlertCircle, Layers, Eye, EyeOff } from 'lucide-react';
 import { Dialog } from '../ui/Dialog';
 import aiCreationService from '../../services/aiCreationService';
 
@@ -8,6 +8,7 @@ export default function FigmaImportModal({ isOpen, onClose, onImported }) {
   const navigate = useNavigate();
   const [figmaUrl, setFigmaUrl] = useState('');
   const [accessToken, setAccessToken] = useState('');
+  const [showToken, setShowToken] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
@@ -54,6 +55,7 @@ export default function FigmaImportModal({ isOpen, onClose, onImported }) {
     if (isLoading) return;
     setFigmaUrl('');
     setAccessToken('');
+    setShowToken(false);
     setError('');
     setResult(null);
     onClose();
@@ -102,14 +104,29 @@ export default function FigmaImportModal({ isOpen, onClose, onImported }) {
                 </span>
                 <span className="text-[10px] text-zinc-400 font-normal">For private files</span>
               </label>
-              <input
-                type="password"
-                placeholder="figd_..."
-                value={accessToken}
-                onChange={(e) => setAccessToken(e.target.value)}
-                disabled={isLoading}
-                className="w-full px-3 py-2 text-xs rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:outline-none focus:border-[#52525B] text-zinc-900 disabled:opacity-60"
-              />
+              <div className="relative">
+                <input
+                  type={showToken ? 'text' : 'password'}
+                  placeholder="figd_..."
+                  value={accessToken}
+                  onChange={(e) => setAccessToken(e.target.value)}
+                  disabled={isLoading}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="w-full pl-3 pr-9 py-2 text-xs rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:outline-none focus:border-[#52525B] text-zinc-900 disabled:opacity-60"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowToken((value) => !value)}
+                  disabled={isLoading}
+                  aria-label={showToken ? 'Hide token' : 'Show token'}
+                  aria-pressed={showToken}
+                  title={showToken ? 'Hide token' : 'Show token'}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-50"
+                >
+                  {showToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-100">

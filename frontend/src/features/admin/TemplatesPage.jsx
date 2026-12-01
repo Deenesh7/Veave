@@ -251,7 +251,7 @@ function Pictures({ template, onChanged }) {
 function Usage({ template, usage }) {
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-3 gap-3 text-center">{[['Websites', usage.websites], ['Users', usage.users], ['Last 30 days', usage.last30Days]].map(([label, value]) => <div key={label} className="rounded-xl border border-[#E2DCCF] bg-white p-3"><p className="font-serif text-2xl">{fmt(value)}</p><p className="text-xs text-[#7A7366]">{label}</p></div>)}</div>
+      <div className="grid grid-cols-3 gap-3 text-center">{[['Websites', usage.websites], ['Users', usage.users], ['Last 30 days', usage.last30Days]].map(([label, value]) => <div key={label} className="rounded-xl border border-[#E2DCCF] bg-white p-3"><p className="font-sans text-2xl font-semibold tabular-nums">{fmt(value)}</p><p className="text-xs text-[#7A7366]">{label}</p></div>)}</div>
       <p className="text-xs text-[#7A7366]">Last used: {usage.lastUsed ? dateOnly(usage.lastUsed) : 'never'}</p>
       <ul className="divide-y divide-[#EFEBE1] rounded-xl border border-[#E2DCCF] bg-white text-sm">{template.versions.map((version) => <li key={version.version} className="flex justify-between px-3 py-2"><span>Version {version.version}</span><span className="text-[#5B554A]">{fmt(version.websites)} website{version.websites === 1 ? '' : 's'}</span></li>)}</ul>
     </div>

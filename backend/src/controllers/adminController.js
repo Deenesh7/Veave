@@ -10,6 +10,7 @@ const plans = require('../services/admin/planAdminService');
 const analytics = require('../services/admin/adminAnalyticsService');
 const settings = require('../services/admin/settingsService');
 const audit = require('../services/admin/auditService');
+const aiUsage = require('../services/admin/adminAiUsageService');
 const { ValidationError, NotFoundError } = require('../utils/errors');
 
 const ok = (res, data = {}, status = 200) => res.status(status).json({ success: true, data });
@@ -54,6 +55,12 @@ exports.creditSummary = wrap(async (req, res) => {
   const r = analytics.range(req.query);
   ok(res, { totals: await ledger.totals({ from: r.start, to: r.end }), settings: await settings.get('credits'), range: { from: r.start, to: r.end } });
 });
+
+/* AI usage: what OpenRouter was used for, in cost, tokens and credits */
+exports.aiUsageSummary = wrap(async (req, res) => ok(res, await aiUsage.summary(req.query)));
+exports.aiUsageUsers = wrap(async (req, res) => ok(res, await aiUsage.byUser(req.query)));
+exports.aiUsageLog = wrap(async (req, res) => ok(res, await aiUsage.log(req.query)));
+exports.userAiUsage = wrap(async (req, res) => ok(res, await aiUsage.forUser(req.params.id, req.query)));
 
 /* templates */
 const pick = (body) => ({ name: body.name, description: body.description, category: body.category, tags: body.tags, keywords: body.keywords });

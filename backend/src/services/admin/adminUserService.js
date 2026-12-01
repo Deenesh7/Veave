@@ -138,6 +138,7 @@ async function setPlan(admin, id, plan, req) {
   if (!plans.PLAN_LIMITS[plan]) throw new ValidationError(`Choose one of: ${Object.keys(plans.PLAN_LIMITS).join(', ')}.`);
   const user = await User.findById(id).select(`${LIST_FIELDS}`).lean();
   if (!user) throw new NotFoundError('User');
+  if (user.role === 'ADMIN' && !admin.isRootAdmin) throw new ForbiddenError('Only the root administrator can change an administrator account.', 'ROOT_ADMIN_REQUIRED');
   if (user.status === 'suspended') throw new ValidationError('Restore the account before changing its plan.');
   if (plans.resolvePlanName(user.plan) === plan) throw new ValidationError(`The account is already on ${plan}.`);
   const limits = plans.PLAN_LIMITS[plan];

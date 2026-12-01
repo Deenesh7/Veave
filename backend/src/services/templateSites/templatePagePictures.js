@@ -10,6 +10,8 @@ const PICTURE_WORDS = /\b(images?|photos?|pictures?|photographs?|illustrations?|
 // "remove the image", "no pictures", "without photos": the owner wants fewer pictures, not new ones.
 const FEWER = /\b(?:remove|delete|get rid of|take out|hide|without|no)\s+(?:the\s+|all\s+|any\s+|these\s+|this\s+)?(?:\w+\s+)?(?:images?|photos?|pictures?|photographs?)\b/i;
 const maxPictures = () => { const value = Number.parseInt(process.env.PAGE_IMAGE_MAX, 10); return Number.isInteger(value) && value >= 0 ? value : 8; };
+// A page rewritten for a new subject gets new pictures for its main spots (its old ones show the old subject). 0 turns that off.
+const rewritePictures = () => { const value = Number.parseInt(process.env.PAGE_REWRITE_IMAGES, 10); return Number.isInteger(value) && value >= 0 ? Math.min(value, maxPictures()) : Math.min(4, maxPictures()); };
 const ASPECTS = new Set(['16:9', '4:3', '1:1']);
 
 /** Does the owner ask for pictures that do not exist yet (and attached none)? */
@@ -47,13 +49,16 @@ function defaultAsk() {
 }
 
 /** What pictures to make: [{ subject, section, aspect, alt }] (empty when none are wanted or the plan cannot be made). */
-async function planPictures({ ownerWords, page, sections = [], website = '', records = [], recordsPath = '', focus = '', deps = {}, signal }) {
+async function planPictures({ ownerWords, page, sections = [], website = '', records = [], recordsPath = '', focus = '', rewriteFor = '', deps = {}, signal }) {
   const ask = deps.askPicturePlan || (process.env.OPENROUTER_API_KEY ? defaultAsk() : null);
   if (!ask) return { pictures: [], usage: null };
-  const max = maxPictures();
+  const max = rewriteFor ? rewritePictures() : maxPictures();
+  if (!max) return { pictures: [], usage: null };
+  // A rewrite for a new subject does not name pictures, but every picture on the page shows the old subject: new ones are planned for it.
+  const rewriteNote = rewriteFor ? `\n\nPAGE REWRITE: the page is being rewritten for ${rewriteFor}. Its current pictures belong to a different website, so they are all REPLACED with new ones. Plan one 16:9 picture for the hero / first section and one 4:3 picture for each other main section that should show a picture (about, facilities, programmes, services ...), at most ${max} in total, each showing what that section is about for ${rewriteFor}.` : '';
   const messages = [
     { role: 'system', content: SYSTEM.replace(/MAX/g, String(max)) },
-    { role: 'user', content: `WEBSITE: ${website || 'this website'}\nPAGE: ${page.name} (${page.route})\nSECTIONS: ${sections.join('; ') || '(none listed)'}${focus ? `\nSECTION: ${focus}` : ''}${records.length ? `\nRECORDS (one card each, from ${recordsPath || 'the data file'}): ${records.join('; ')}` : ''}\n\nOWNER INSTRUCTION:\n${String(ownerWords).slice(0, 2500)}` }
+    { role: 'user', content: `WEBSITE: ${website || 'this website'}\nPAGE: ${page.name} (${page.route})\nSECTIONS: ${sections.join('; ') || '(none listed)'}${focus ? `\nSECTION: ${focus}` : ''}${records.length ? `\nRECORDS (one card each, from ${recordsPath || 'the data file'}): ${records.join('; ')}` : ''}\n\nOWNER INSTRUCTION:\n${String(ownerWords).slice(0, 2500)}${rewriteNote}` }
   ];
   try {
     const answer = await ask(messages, { signal });
@@ -107,7 +112,7 @@ const asAttachments = (entries) => entries.filter((entry) => entry.status === 'r
     ? `PLACEHOLDER: the real picture (${entry.subject}) could not be made, so this neutral placeholder stands in for it. Use it exactly where that picture was asked for${entry.record ? `, as the picture field (image) of the record "${entry.record}" of ${entry.recordsPath || 'its data file'}` : (entry.section ? `, in the "${entry.section}" section` : '')}, with alt="${String(entry.alt || '').replace(/"/g, "'")}". Keep the layout exactly as it would be with the real picture.`
     : entry.record
     ? `Made for the record "${entry.record}" of ${entry.recordsPath || 'its data file'} (${entry.subject}). Set THAT record's picture field (image) to this path, so its card shows it; alt="${String(entry.alt || '').replace(/"/g, "'")}".`
-    : `Made for this change: ${entry.subject}. Use alt="${String(entry.alt || '').replace(/"/g, "'")}"${entry.section ? `, in the "${entry.section}" section` : ', where the instruction asks for it'}.`
+    : `Made for this change: ${entry.subject}. Use alt="${String(entry.alt || '').replace(/"/g, "'")}"${entry.section ? `, in the "${entry.section}" section` : ', where the instruction asks for it'}.${entry.replacesOld ? ' It REPLACES the old picture there (the page\'s old pictures show a different website\'s subject); put it where that old picture was, keeping the same frame.' : ''}`
 }));
 
-module.exports = { wantsPictures, planPictures, entriesFor, asAttachments, placeholderFile, maxPictures, SYSTEM };
+module.exports = { wantsPictures, planPictures, entriesFor, asAttachments, placeholderFile, maxPictures, rewritePictures, SYSTEM };

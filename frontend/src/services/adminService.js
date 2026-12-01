@@ -26,6 +26,11 @@ export const adminService = {
   setUserPlan: (id, plan) => api.patch(`/admin/users/${id}/plan`, { plan }).then(data),
   setUserRole: (id, role) => api.patch(`/admin/users/${id}/role`, { role }).then(data),
 
+  aiUsageSummary: (params) => api.get(`/admin/ai-usage/summary${qs(params)}`).then(data),
+  aiUsageUsers: (params) => api.get(`/admin/ai-usage/users${qs(params)}`).then(data),
+  aiUsageLog: (params) => api.get(`/admin/ai-usage/log${qs(params)}`).then(data),
+  userAiUsage: (id, params) => api.get(`/admin/users/${id}/ai-usage${qs(params)}`).then(data),
+
   creditSummary: (params) => api.get(`/admin/credits/summary${qs(params)}`).then(data),
   creditTransactions: (params) => api.get(`/admin/credits/transactions${qs(params)}`).then(data),
   creditExportUrl: (params) => `/admin/credits/transactions/export${qs(params)}`,

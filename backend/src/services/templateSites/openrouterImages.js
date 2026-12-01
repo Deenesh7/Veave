@@ -23,11 +23,16 @@ const imagesOnly = new Set();
 function wantsImagesEndpoint(error) {
   const status = error?.response?.status;
   const detail = String(error?.response?.data?.error?.message || error?.message || '');
-  return (status === 400 || status === 404 || status === 405) && /image generation model|cannot be used with the chat\/completions|\/images\b|images endpoint/i.test(detail);
+  // An image-only model (microsoft/mai-image-*) answers a chat request asking for ["image", "text"] with
+  // "No endpoints found that support the requested output modalities".
+  return (status === 400 || status === 404 || status === 405) && /image generation model|cannot be used with the chat\/completions|\/images\b|images endpoint|support the requested output modalities/i.test(detail);
 }
 
 async function post(path, body, { signal, timeout }) {
-  const { data } = await axios.post(`${baseUrl()}${path}`, body, { headers: headers(), timeout, signal, maxBodyLength: Infinity, maxContentLength: 80 * 1024 * 1024 });
+  const startedAt = Date.now();
+  const { data } = await axios.post(`${baseUrl()}${path}`, path === '/chat/completions' ? { usage: { include: true }, ...body } : body, { headers: headers(), timeout, signal, maxBodyLength: Infinity, maxContentLength: 80 * 1024 * 1024 });
+  // Every picture request is logged here (generated or enhanced, charged or not), against the user and work in the current AI context.
+  require('../ai/openrouterCallLog').recordResponse(data, { model: body?.model, kind: 'image', startedAt });
   return data;
 }
 

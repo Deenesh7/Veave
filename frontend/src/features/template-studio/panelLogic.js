@@ -121,7 +121,9 @@ export function normalizeSections(list) {
     const wanted = raw && typeof raw === 'object' && raw.id ? String(raw.id) : slugOf(name);
     const count = (seen.get(wanted) || 0) + 1;
     seen.set(wanted, count);
-    return { id: count === 1 ? wanted : `${wanted}-${count}`, name, domId: (raw && raw.domId) || null, kind: (raw && raw.kind) || null, order };
+    // The lines of the page file the section covers (when the server knows them): a clicked element is placed in its section by line.
+    const lines = raw && Number.isInteger(raw.line) && Number.isInteger(raw.endLine) && raw.line > 0 && raw.endLine >= raw.line ? { line: raw.line, endLine: raw.endLine } : {};
+    return { id: count === 1 ? wanted : `${wanted}-${count}`, name, domId: (raw && raw.domId) || null, kind: (raw && raw.kind) || null, order, ...lines };
   }).filter(Boolean).map((item, order) => ({ ...item, order }));
 }
 
@@ -160,10 +162,38 @@ const plainOf = (html) => String(html || '').replace(/<[^>]+>/g, ' ').replace(/&
  *   1. the element's own id;  2. the same name (several: the one nearest to where it is on the page);
  *   3. the one server name that the section's visible text contains;  4. a slug that happens to equal the id.
  */
-export function matchSection(sections, { domId = '', name = '', index = -1, html = '' } = {}) {
+/**
+ * Where the preview says a clicked element is written (component identity): { file, line, component, trail }. Only well-formed values
+ * are kept; anything else is null.
+ */
+export function cleanSource(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const file = (value) => (typeof value === 'string' && value.length <= 300 && /^[\w@./ -]+$/.test(value) && !value.includes('..') ? value : null);
+  const line = (value) => (Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : null);
+  if (!file(raw.file) || !line(raw.line)) return null;
+  const trail = Array.isArray(raw.trail) ? raw.trail.slice(-16).map((item) => ({ name: String(item?.name || '').slice(0, 80), file: file(item?.file), usageFile: file(item?.usageFile), usageLine: line(item?.usageLine) })) : [];
+  return { file: file(raw.file), line: line(raw.line), component: raw.component ? String(raw.component).slice(0, 80) : null, componentId: raw.componentId ? String(raw.componentId).slice(0, 80) : null, sectionId: raw.sectionId ? String(raw.sectionId).slice(0, 80) : null, trail };
+}
+
+/** The line in the page's own file that holds the element: its own line there, or the line where its component is used there. */
+export function pageAnchorLine(source, componentPath) {
+  const path = String(componentPath || '').replace(/^\/+/, '');
+  if (!source || !path) return null;
+  if (source.file === path) return source.line;
+  const trail = Array.isArray(source.trail) ? source.trail : [];
+  for (let i = trail.length - 1; i >= 0; i -= 1) if (trail[i].usageFile === path && trail[i].usageLine) return trail[i].usageLine;
+  return null;
+}
+
+export function matchSection(sections, { domId = '', name = '', index = -1, html = '', anchorLine = null } = {}) {
   const list = Array.isArray(sections) ? sections : [];
   const nearest = (indexes) => (indexes.length === 1 || index < 0 ? indexes[0] : indexes.reduce((best, i) => (Math.abs(i - index) < Math.abs(best - index) ? i : best), indexes[0]));
   const all = (test) => list.map((item, i) => (test(item) ? i : -1)).filter((i) => i >= 0);
+  // The section's place in the code decides first (the innermost section whose lines hold it); names and ids are the fallback.
+  if (Number.isInteger(anchorLine) && anchorLine > 0) {
+    const holding = all((item) => Number.isInteger(item.line) && Number.isInteger(item.endLine) && item.line <= anchorLine && anchorLine <= item.endLine);
+    if (holding.length) return holding.reduce((best, i) => ((list[i].endLine - list[i].line) < (list[best].endLine - list[best].line) ? i : best), holding[0]);
+  }
   if (domId) {
     const byId = all((item) => item.domId === domId);
     if (byId.length) return nearest(byId);

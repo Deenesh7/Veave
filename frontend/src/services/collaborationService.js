@@ -3,6 +3,7 @@ import api from './api';
 export const collaborationService = {
   // Groups
   listGroups: () => api.get('/groups'),
+  listGroupsWithSubgroups: () => api.get('/groups', { params: { include: 'subgroups' } }),
   createGroup: (data) => api.post('/groups', data),
   getGroup: (id) => api.get(`/groups/${id}`),
   updateGroup: (id, data) => api.patch(`/groups/${id}`, data),

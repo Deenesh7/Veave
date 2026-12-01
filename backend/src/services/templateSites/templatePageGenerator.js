@@ -252,6 +252,20 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
     usage = sumUsage(usage, research.usage);
     logger.info(`Web research for the ${page.name} page: ${research.found ? `${research.items.length} item(s) from ${research.sources.length} page(s)` : `nothing found${research.error ? ` (${research.error})` : ''}`}`);
     try { onResearch(webResearch.summarize(research)); } catch { /* recording is optional */ }
+  } else if (webResearch.enabled(deps) && webResearch.autoEnabled() && !ticked) {
+    // "Rewrite this page for Saveetha Medical College" names a real organisation: its real facts are looked up, so the page is written
+    // from them instead of general wording and [Add ...] placeholders.
+    const subject = intentResult?.intent.subject || intentEngine.namedSubject(validation.ownerWords(text)) || '';
+    const rewriting = Boolean(policy?.rewrite) || intentEngine.changesSubject(intentResult?.intent) || siteContext?.mode === 'website';
+    const known = [siteContext?.plan?.identity?.name, siteContext?.name].filter((name) => name && !siteContext?.plan?.identity?.namePlaceholder).join(' ');
+    const organisation = subject || (siteContext?.mode === 'website' ? known : '');
+    if (rewriting && organisation && webResearch.namesOrganisation(organisation)) {
+      onState('generating', `Searching the web for ${organisation}`);
+      research = await timed('web research', () => webResearch.research({ instruction: webResearch.autoRequest(organisation, page.name), siteName: siteContext?.name || '', brand: brandOf(files), pageName: page.name, signal, deps, auto: true }));
+      usage = sumUsage(usage, research.usage);
+      logger.info(`Web research for the ${page.name} page (${organisation}): ${research.found ? `${research.items.length} item(s) from ${research.sources.length} page(s)` : `nothing found${research.error ? ` (${research.error})` : ''}`}`);
+      try { onResearch(webResearch.summarize(research)); } catch { /* recording is optional */ }
+    }
   }
   const siteWide = validation.wantsSiteWide(text, files) || Boolean(policy?.siteWide);
   const originals = (() => { try { return new Map(require('../templates/templateService').instantiateFiles(template).map((file) => [file.path, file.content])); } catch { return null; } })();
@@ -339,7 +353,7 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
   // What the reviewer reads as "the page" for a rewrite: the page's own files and what this change touched. Shared records it displays
   // (another page's data, the departments of the site) are judged file by file against the template, not by the reviewer.
   const reviewedPaths = (changed = []) => [...new Set([...(scope.ownOnly || [page.componentPath]), ...changed.filter((path) => scope.owned.has(path))])];
-  const review = (args) => (deps.reviewIntent || require('./templateIntentReview').reviewIntent)({ instruction: text, focus: focusNames.join(', '), lockedSections: lockedNames, workList, deps, signal, intent: policy ? intentResult.intent : null, research: research ? { found: research.found, organisation: research.organisation || '', sources: research.sources.map((entry) => entry.url), items: research.items.length } : null, primary: [page.componentPath, ...(scope.ownOnly || [])], wording: policy?.rewrite ? validation.wordingOf(args.candidate, reviewedPaths(args.changedPaths), 9000) : '', site: policy?.rewrite ? websiteLine(siteContext) : '', refinement: Boolean(policy?.refinement), keptShare: policy && !policy.refinement ? keptShare(args) : null, ...args });
+  const review = (args) => (deps.reviewIntent || require('./templateIntentReview').reviewIntent)({ instruction: text, focus: focusNames.join(', '), lockedSections: lockedNames, workList, deps, signal, intent: policy ? intentResult.intent : null, research: research && !research.auto ? { found: research.found, organisation: research.organisation || '', sources: research.sources.map((entry) => entry.url), items: research.items.length } : null, primary: [page.componentPath, ...(scope.ownOnly || [])], wording: policy?.rewrite ? validation.wordingOf(args.candidate, reviewedPaths(args.changedPaths), 9000) : '', site: policy?.rewrite ? websiteLine(siteContext) : '', refinement: Boolean(policy?.refinement), keptShare: policy && !policy.refinement ? keptShare(args) : null, ...args });
   let verdict = { met: null };
   let lastSignature = '';
   let repeats = 0;
@@ -418,7 +432,7 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
       }
     }
     // The owner asked for what was found online: the list on the page must be that list, not a summary of it.
-    if (research?.found && research.items.length >= 3 && !problems.length) {
+    if (research?.found && !research.auto && research.items.length >= 3 && !problems.length) {
       // What the page shows: its own files and the files the AI created for it (a new data file holding the list is the usual way).
       const known = new Set(baseline.map((file) => file.path));
       // The list must be in the data or the page: written inside a card component it would be repeated on every card.

@@ -1,13 +1,14 @@
 /**
  * Saves one text the owner edited directly in the preview. The browser sends the text as it was shown and the new text; this finds
  * that exact text in the site's source (JSX text or a string in a data file), replaces it, and records a revision. It never guesses:
- * a text that is not written in the source (it is built from other values) or that appears more than once is refused with a reason.
+ * a text that is not written in the source (it is built from other values) or that appears more than once is refused with a reason,
+ * unless the preview reported the exact file and line of the clicked element (component identity), which says which one it is.
  */
 const TemplateRevision = require('../../models/TemplateRevision');
 const pageDistinctness = require('../ai/pageDistinctness');
 const store = require('./siteFileStore');
 const { getPage, idOf } = require('./templateSiteService');
-const { assertNoRunningJob, changeFiles, undoFiles, bumpSite } = require('./templatePageService');
+const { assertNoRunningJob, changeFiles, undoFiles, bumpSite, cleanSource } = require('./templatePageService');
 const { ValidationError, ConflictError } = require('../../utils/errors');
 
 const SOURCE = /\.(?:jsx?|tsx?)$/i;
@@ -79,7 +80,25 @@ function removalRange(source, at) {
   return { index: at.index, length: at.length, text: '' };
 }
 
-function applyEdit(files, page, oldText, newText) {
+// How far below the element's opening tag its text may start (attributes and nested tags can take a few lines).
+const MAX_LINES_BELOW_TAG = 40;
+
+/**
+ * Of several places with the same text, the one the owner clicked: the preview's component identity reports the file and line of the
+ * clicked element's JSX, and its text is the first occurrence at or just below that line in that file. Null when that does not decide.
+ */
+function clickedHit(hits, byPath, source) {
+  if (!source?.file || !source?.line) return null;
+  const lineOf = (path, index) => byPath.get(path).content.slice(0, index).split('\n').length;
+  const below = hits
+    .filter((hit) => hit.path === source.file)
+    .map((hit) => ({ hit, distance: lineOf(hit.path, hit.at.index) - source.line }))
+    .filter((entry) => entry.distance >= 0 && entry.distance <= MAX_LINES_BELOW_TAG)
+    .sort((a, b) => a.distance - b.distance);
+  return below.length ? below[0].hit : null;
+}
+
+function applyEdit(files, page, oldText, newText, source = null) {
   const byPath = new Map(files.map((file) => [file.path, file]));
   const pageFiles = pageDistinctness.reachableFiles(page.componentPath, byPath, 3).filter((path) => SOURCE.test(path));
   const siteFiles = files.filter((file) => SOURCE.test(file.path) && /^src\//.test(file.path) && file.encoding !== 'base64').map((file) => file.path);
@@ -91,8 +110,9 @@ function applyEdit(files, page, oldText, newText) {
       for (const at of occurrences(file.content, oldText)) hits.push({ path, at });
     }
     if (!hits.length) continue;
-    if (hits.length > 1) throw new ConflictError(`This exact text appears ${hits.length} times on the site, so changing it here could change the wrong one. Tick its section and ask the AI to change it instead.`);
-    const { path, at } = hits[0];
+    const chosen = hits.length > 1 ? clickedHit(hits, byPath, source) : hits[0];
+    if (!chosen) throw new ConflictError(`This exact text appears ${hits.length} times on the site, so changing it here could change the wrong one. Tick its section and ask the AI to change it instead.`);
+    const { path, at } = chosen;
     const file = byPath.get(path);
     const range = newText ? { index: at.index, length: at.length, text: renderFor(file.content, at, newText) } : removalRange(file.content, at);
     const content = `${file.content.slice(0, range.index)}${range.text}${file.content.slice(range.index + range.length)}`;
@@ -101,7 +121,7 @@ function applyEdit(files, page, oldText, newText) {
   throw new ValidationError('This text comes from the site\'s content, so it can\'t be edited by hand here. Ask the AI to change it instead.');
 }
 
-async function editText({ user, siteId, pageId, oldText, newText }) {
+async function editText({ user, siteId, pageId, oldText, newText, source = null }) {
   const from = String(oldText ?? '').replace(/\s+/g, ' ').trim();
   const to = String(newText ?? '').replace(/\s+/g, ' ').trim();
   if (!from) throw new ValidationError('Click a text in the preview first.');
@@ -109,7 +129,8 @@ async function editText({ user, siteId, pageId, oldText, newText }) {
   if (from === to) return { changed: false, path: null };
   const { site, page } = await getPage(user, siteId, pageId);
   await assertNoRunningJob(site._id, page._id);
-  const change = await changeFiles(site, (files) => applyEdit(files, page, from, to));
+  const clicked = cleanSource(source);
+  const change = await changeFiles(site, (files) => applyEdit(files, page, from, to, clicked));
   if (!change.changed.length) return { changed: false, path: null };
   try {
     const updated = await bumpSite(site._id);

@@ -158,7 +158,7 @@ const ROLE_STYLE = {
   editor: ['bg-emerald-50 text-emerald-700 border-emerald-200', Pencil],
 };
 
-// A platform support admin (made by the root administrator). Only they assign group admins and manage group credits; the server enforces it.
+// A platform support admin (made by the root administrator). Only they manage group credits; the server enforces it.
 export const isSupportUser = (user) => user?.role === 'ADMIN' && user?.status !== 'suspended' && (user?.isRootAdmin === true || user?.adminRole === 'support');
 
 export const roleLabel = (role) => (role === 'member' ? 'Staff' : role ? role.charAt(0).toUpperCase() + role.slice(1) : '');

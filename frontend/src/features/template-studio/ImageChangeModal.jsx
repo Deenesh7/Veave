@@ -73,26 +73,40 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
     }
   };
 
+  // The section the picture is in: by its name or position, otherwise by the texts it shows (the preview and the page code do not always
+  // name a section alike). It is never guessed: when the section cannot be found nothing is changed.
+  const findSection = async () => {
+    const sections = Array.isArray(pageSections?.[activePageId]) ? pageSections[activePageId] : [];
+    const found = matchSection(sections, { domId: target.section?.domId || '', name: target.section?.name || '', index: Number.isInteger(target.section?.index) ? target.section.index : -1 });
+    if (found >= 0) return sections[found];
+    const texts = Array.isArray(target.section?.texts) ? target.section.texts : [];
+    if (!texts.length) return null;
+    try {
+      const res = await templateSiteService.locateSection(siteId, activePageId, texts);
+      const hit = res.data?.section;
+      return hit ? (sections.find((item) => item.id === hit.id) || { id: hit.id, name: hit.name }) : null;
+    } catch { return null; }
+  };
+  const putBehindSection = async (media) => {
+    setError(null); setApplying(true);
+    const section = await findSection();
+    if (!section) { setApplying(false); setError('This section could not be found in the page, so nothing was changed. Open the section with its pen icon and use Background there.'); return false; }
+    const result = await useTemplateStudioStore.getState().setSectionBackground(section.id, media);
+    setApplying(false);
+    if (!result.ok) { setError(result.error); return false; }
+    flash('success', media.kind === 'youtube' ? 'The YouTube video now plays behind the section.' : 'The background was applied to the section.');
+    onDone?.(); onClose();
+    return true;
+  };
+
   const applyYouTube = async () => {
     if (!youtube.ok || busy) return;
     const media = { kind: 'youtube', id: `youtube:${youtube.id}`, youtubeId: youtube.id, url: ytUrl.trim(), name: 'YouTube video', overlay };
     if (background) { onPick?.([media]); onClose(); return; }
     if (onVideo) { onVideo(media); onClose(); return; }
-    // Opened from a picture of the page: the video goes behind the section that holds the picture. It is put straight into the code;
-    // only a section that cannot be changed that way is handed to the AI.
-    const sections = Array.isArray(pageSections?.[activePageId]) ? pageSections[activePageId] : [];
-    const found = matchSection(sections, { domId: target.section?.domId || '', name: target.section?.name || '', index: Number.isInteger(target.section?.index) ? target.section.index : -1 });
-    setError(null); setApplying(true);
-    if (found >= 0) {
-      const result = await useTemplateStudioStore.getState().setSectionBackground(sections[found].id, media);
-      if (result.ok) { flash('success', 'The YouTube video now plays behind the section.'); onDone?.(); onClose(); return; }
-    }
-    const title = String((found >= 0 ? sections[found]?.name : target.section?.name) || 'this section').replace(/"/g, "'");
-    const lead = found >= 0 ? `In section ${String(found + 1).padStart(2, '0')} ("${title}"): ` : `In the section "${title}": `;
-    const picture = { path: fromPath, alt: target.alt || '' };
-    const started = await regenerate(`${lead}${youtubeBackgroundNote(youtube.id, overlay)} The section is the block that CONTAINS the picture "${picture.alt || picture.path}" (src ${picture.path}).`.slice(0, 4000), [], title);
-    if (started) { flash('info', 'The AI is adding the video behind the section. It will appear in the preview when it is done.'); onClose(); return; }
-    setApplying(false);
+    // Opened from a picture of the page: the video goes behind the section that holds the picture, straight into the code (no AI, so it can
+    // never end up on the whole page).
+    await putBehindSection(media);
   };
 
   const apply = async () => {
@@ -103,20 +117,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
     }
     if (!chosenId || busy) return;
     if (chosenIsVideo && onVideo) { onVideo(chosen); onClose(); return; }
-    if (chosenIsVideo) {
-      // A video plays behind the section the picture is in: the AI is asked for exactly that, limited to that section.
-      const sections = Array.isArray(pageSections?.[activePageId]) ? pageSections[activePageId] : [];
-      const found = matchSection(sections, { domId: target.section?.domId || '', name: target.section?.name || '', index: Number.isInteger(target.section?.index) ? target.section.index : -1 });
-      const title = String((found >= 0 ? sections[found]?.name : target.section?.name) || 'this section').replace(/"/g, "'");
-      const lead = found >= 0 ? `In section ${String(found + 1).padStart(2, '0')} ("${title}"): ` : `In the section "${title}": `;
-      const picture = { path: fromPath, alt: target.alt || '' };
-      const instruction = `${lead}Use the video "${chosen.name}" as the BACKGROUND of the section that CONTAINS the picture "${picture.alt || picture.path}" (src ${picture.path}; find that picture in the code). The background covers the whole block that holds that picture together with its text, headings, lists and figures, behind all of it, with the text kept readable; the video is muted, loops and plays automatically. ${wholeSectionNote(picture, { listed: false })} Change nothing else.`;
-      setError(null); setApplying(true);
-      const started = await regenerate(instruction, [{ path: chosen.path, placement: 'background', note: `Background of the section "${title}" (only that section), behind its text` }], title);
-      if (started) { flash('info', 'The AI is adding the video behind the section. It will appear in the preview when it is done.'); onClose(); return; }
-      setApplying(false);
-      return;
-    }
+    if (chosenIsVideo) { await putBehindSection({ ...chosen, overlay }); return; }
     setError(null); setApplying(true);
     try {
       await templateSiteService.swapImage(siteId, fromPath, chosenId);

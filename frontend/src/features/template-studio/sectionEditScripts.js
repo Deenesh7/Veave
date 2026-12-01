@@ -135,9 +135,12 @@ export function penScript() {
     });
     var head = Array.prototype.map.call(document.querySelectorAll('style,link[rel="stylesheet"]'), function (n) { return n.outerHTML; }).join('');
     var all = blocks().all();
+    // Where the section is written (component identity): the studio places it in the page's code by this, not by its heading.
+    var source = null;
+    try { source = window.__veaveIdentity && window.__veaveIdentity.locate ? window.__veaveIdentity.locate(cur) : null; } catch (err) { source = null; }
     window.parent.postMessage({
       type: 'studio-section-edit', name: name.slice(0, 120), domId: cur.id || '', index: Array.prototype.indexOf.call(all, cur), total: all.length,
-      html: clone.outerHTML, head: head, htmlClass: document.documentElement.className, bodyClass: document.body.className
+      html: clone.outerHTML, head: head, htmlClass: document.documentElement.className, bodyClass: document.body.className, source: source
     }, '*');
   });
   window.addEventListener('message', function (e) {
@@ -178,6 +181,15 @@ export function sectionEditScript() {
   var root = document.getElementById('studio-edit-root');
   var items = [];
   function norm(t) { return String(t || '').replace(/\s+/g, ' ').trim(); }
+  // The copied section keeps the preview's data-veave-src="file:line:column" on its elements: each text knows where it is written.
+  function sourceOf(el) {
+    var holder = el.closest ? el.closest('[data-veave-src]') : null;
+    var parts = holder ? String(holder.getAttribute('data-veave-src')).split(':') : [];
+    if (parts.length < 3) return null;
+    var line = Number(parts[parts.length - 2]);
+    var file = parts.slice(0, -2).join(':');
+    return file && line > 0 ? { file: file, line: line } : null;
+  }
   function textNodes(el) { var out = []; for (var c = el.firstChild; c; c = c.nextSibling) { if (c.nodeType === 3 && norm(c.nodeValue)) out.push(c); } return out; }
   document.addEventListener('click', function (e) {
     if (e.target.closest && e.target.closest('#studio-img-btn')) return;
@@ -202,11 +214,11 @@ export function sectionEditScript() {
     target.setAttribute('data-studio-edit', String(items.length));
     target.setAttribute('contenteditable', 'true');
     target.setAttribute('spellcheck', 'true');
-    items.push({ el: target, old: norm(nodes[0].nodeValue) });
+    items.push({ el: target, old: norm(nodes[0].nodeValue), source: sourceOf(el) });
   }
   function report() {
     var edits = [];
-    items.forEach(function (item) { var now = norm(item.el.textContent); if (now !== item.old) edits.push({ old: item.old, next: now }); });
+    items.forEach(function (item) { var now = norm(item.el.textContent); if (now !== item.old) edits.push({ old: item.old, next: now, source: item.source }); });
     window.parent.postMessage({ type: 'sec-edit-change', edits: edits }, '*');
   }
   function height() { window.parent.postMessage({ type: 'sec-edit-height', height: Math.ceil(root.getBoundingClientRect().height) }, '*'); }

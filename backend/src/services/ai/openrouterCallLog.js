@@ -1,0 +1,68 @@
+/** Writes one OpenRouterCall row for a finished call. Never throws and never delays the answer: logging must not break a generation. */
+const OpenRouterCall = require('../../models/OpenRouterCall');
+const aiContext = require('../../utils/aiContext');
+const logger = require('../../utils/logger');
+
+const mongoose = require('mongoose');
+// A bad id must never make the row fail to save: it is dropped instead.
+const idOrNull = (value) => (value && mongoose.isValidObjectId(value) ? value : null);
+const num = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+
+function record({ model, provider = '', generationId = '', kind = 'chat', usage = null, durationMs = 0, ok = true, userId = undefined, projectId = undefined, feature = undefined }) {
+  try {
+    const context = aiContext.get();
+    const input = num(usage?.prompt_tokens ?? usage?.promptTokens ?? usage?.input_tokens);
+    const output = num(usage?.completion_tokens ?? usage?.completionTokens ?? usage?.output_tokens);
+    OpenRouterCall.create({
+      userId: idOrNull(userId ?? context.userId), projectId: idOrNull(projectId ?? context.projectId), feature: String(feature ?? context.feature ?? '').slice(0, 120),
+      model: String(model || '').slice(0, 160), provider: String(provider || '').slice(0, 80), generationId: String(generationId || '').slice(0, 80), kind,
+      inputTokens: input, outputTokens: output, totalTokens: num(usage?.total_tokens ?? usage?.totalTokens) || input + output,
+      cost: num(usage?.cost), durationMs: Math.max(0, Math.round(num(durationMs))), ok
+    }).catch((error) => logger.warn(`OpenRouter call was not logged: ${error.message}`));
+  } catch (error) { logger.warn(`OpenRouter call was not logged: ${error.message}`); }
+}
+
+/** Records a raw OpenRouter answer body (chat, /images or /audio): its model, id, provider and usage, whatever the endpoint. */
+function recordResponse(data, { model = '', kind = 'chat', startedAt = 0, ...rest } = {}) {
+  record({
+    model: data?.model || model, provider: data?.provider || '', generationId: data?.id || '', kind,
+    usage: data?.usage || null, durationMs: startedAt ? Date.now() - startedAt : 0, ...rest
+  });
+}
+
+// What the user was doing, in words an admin understands, from the API route the AI was called for.
+const ROUTE_FEATURES = [
+  [/^\/ai\/(generate|stream-generate)\b/, 'Website generation'],
+  [/^\/ai\/modify\b/, 'Website edit'],
+  [/^\/ai\/jobs\b/, 'Website generation'],
+  [/^\/ai\/enhance-prompt\b/, 'Prompt enhance'],
+  [/^\/ai\/(screenshot|recreate-screenshot)\b/, 'Screenshot to UI'],
+  [/^\/ai\/github-import\b/, 'GitHub import'],
+  [/^\/ai\/figma-import\b/, 'Figma import'],
+  [/^\/ai\/slide-deck\b/, 'Slide deck'],
+  [/^\/ai\/(whisper|transcribe)\b/, 'Voice input'],
+  [/^\/prompt\b/, 'Prompt engine'],
+  [/^\/agent\b/, 'AI agent'],
+  [/^\/site-ai\b/, 'Website assistant'],
+  [/^\/template-sites\/[^/]+\/images\/[^/]+\/enhance/, 'Photo enhance'],
+  [/^\/template-sites\b.*\/transcribe/, 'Voice input'],
+  [/^\/template-sites\b/, 'Template Studio'],
+  [/^\/template-jobs\b/, 'Template Studio'],
+  [/^\/projects\b/, 'Project'],
+  [/^\/admin\b/, 'Admin']
+];
+// The job types of the website generator and of Template Studio.
+const JOB_FEATURES = {
+  generate: 'Website generation', modify: 'Website edit', clone: 'Website clone', screenshot: 'Screenshot to website',
+  'site-customize': 'Template Studio: build site', 'page-regenerate': 'Template Studio: edit page'
+};
+
+function featureForRoute(path = '') {
+  const clean = String(path || '').split('?')[0].replace(/^\/api/, '');
+  const hit = ROUTE_FEATURES.find(([pattern]) => pattern.test(clean));
+  if (hit) return hit[1];
+  return clean.replace(/[0-9a-f]{24}|[0-9a-f-]{36}|\d+/gi, ':id').slice(0, 80) || 'Other';
+}
+const featureForJob = (type) => JOB_FEATURES[type] || (type ? `Job: ${type}` : '');
+
+module.exports = { record, recordResponse, featureForRoute, featureForJob };

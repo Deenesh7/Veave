@@ -13,7 +13,7 @@ const wrap = (fn, status = 200) => async (req, res, next) => {
 };
 
 // Groups
-exports.listGroups = wrap((req) => groupService.listGroups(req.user));
+exports.listGroups = wrap((req) => (req.query.include === 'subgroups' ? groupService.listGroupsWithSubgroups(req.user) : groupService.listGroups(req.user)));
 exports.createGroup = wrap((req) => groupService.createGroup(req.user, req.body || {}), 201);
 exports.getGroup = wrap((req) => groupService.getGroup(req.user, req.params.groupId));
 exports.updateGroup = wrap((req) => groupService.updateGroup(req.user, req.params.groupId, req.body || {}));

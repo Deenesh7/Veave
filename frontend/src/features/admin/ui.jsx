@@ -87,7 +87,7 @@ export function Stat({ label, value, hint, icon: Icon, tone = 'green' }) {
         <p className={`text-xs font-medium uppercase tracking-wide ${muted}`}>{label}</p>
         {Icon ? <span className={`rounded-lg p-1.5 ${TONES[tone]}`}><Icon className="h-4 w-4" /></span> : null}
       </div>
-      <p className={`mt-2 font-serif text-3xl ${ink}`}>{value}</p>
+      <p className={`mt-2 font-sans text-3xl font-semibold tabular-nums tracking-tight ${ink}`}>{value}</p>
       {hint ? <p className={`mt-1 text-xs ${muted}`}>{hint}</p> : null}
     </div>
   );

@@ -38,6 +38,19 @@ function webhookSignatureValid(rawBody, signature) {
 const paise = (payment) => Math.round(Number(payment.amount) * 100);
 
 /**
+ * Whether what the customer paid covers the order. It may be MORE than the order by the gateway's own fee: with "customer pays the fee"
+ * on, a ₹5,999 order is charged as ₹6,126.43 (order + fee + tax) and the order itself is still marked paid in full. Less than the order is
+ * never accepted, and neither is more than the order plus the fee Razorpay reports.
+ */
+function amountCoversOrder(entity, payment) {
+  const expected = paise(payment);
+  const paid = Number(entity.amount);
+  if (paid === expected) return true;
+  if (!(paid > expected)) return false;
+  return paid - expected <= Number(entity.fee || 0) + 1;
+}
+
+/**
  * Asks Razorpay about the payment itself. Rejects a payment that belongs to another order, has another amount or has failed;
  * captures one that was only authorised. A gateway outage is NOT a rejection: the signature already proves the payment, so it passes.
  */
@@ -50,7 +63,7 @@ async function confirmWithGateway(payment, razorpayPaymentId) {
     return { ok: true };
   }
   if (entity.order_id !== payment.razorpayOrderId) return { ok: false, message: 'This payment belongs to a different order.' };
-  if (Number(entity.amount) !== paise(payment) || String(entity.currency || 'INR') !== payment.currency) return { ok: false, message: 'The paid amount does not match the order.' };
+  if (!amountCoversOrder(entity, payment) || String(entity.currency || 'INR') !== payment.currency) return { ok: false, message: 'The paid amount does not match the order.' };
   if (entity.status === 'failed') return { ok: false, message: 'The payment failed. You were not charged.' };
   if (entity.status === 'authorized') {
     try { await rzp.payments.capture(razorpayPaymentId, paise(payment), payment.currency); } catch (error) {
@@ -143,7 +156,7 @@ async function reconcile() {
     for (const row of open) {
       try {
         const list = await rzp.orders.fetchPayments(row.razorpayOrderId);
-        const captured = (list.items || []).find((item) => item.status === 'captured' && Number(item.amount) === paise(row) && item.currency === row.currency);
+        const captured = (list.items || []).find((item) => item.status === 'captured' && amountCoversOrder(item, row) && item.currency === row.currency);
         if (!captured) continue;
         await settle(row, { razorpayPaymentId: captured.id, source: 'reconcile' });
         recovered += 1;
@@ -162,4 +175,4 @@ function startReconciler({ everyMs = 5 * 60 * 1000 } = {}) {
   timer.unref();
 }
 
-module.exports = { checkoutSignatureValid, webhookSignatureValid, confirmWithGateway, markPaid, fulfill, settle, reconcile, startReconciler, applyToUser };
+module.exports = { amountCoversOrder, checkoutSignatureValid, webhookSignatureValid, confirmWithGateway, markPaid, fulfill, settle, reconcile, startReconciler, applyToUser };

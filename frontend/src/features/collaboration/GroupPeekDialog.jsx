@@ -63,7 +63,7 @@ export default function GroupPeekDialog({ open, onClose, group, kind }) {
   const [picked, setPicked] = useState(null);
   const [next, setNext] = useState(null);
   const [openMembers, setOpenMembers] = useState(null);
-  const canManage = (member) => (support || (isOwner && member.role !== 'admin')) && kind === 'members' && member.role !== 'owner' && member.userId !== myId;
+  const canManage = (member) => isOwner && kind === 'members' && member.role !== 'owner' && member.userId !== myId;
   const adminCount = (rows || []).filter((row) => row.role === 'admin' && row.status !== 'pending').length;
   const applyRole = async () => {
     try { await svc.setMemberRole(group.id, picked.userId, next); } catch (err) { throw new Error(apiErrorMessage(err, 'Could not change the role.')); }
@@ -197,13 +197,13 @@ export default function GroupPeekDialog({ open, onClose, group, kind }) {
         <div className="grid gap-2">
           {[['member', 'Staff', 'Can open shared projects'], ['editor', 'Editor', 'Can edit shared projects'], ['admin', 'Admin', `Manages the whole group (${adminCount}/3 admin seats used, owner not counted)`]].map(([value, label, hint]) => {
             const current = picked?.role === value;
-            const locked = value === 'admin' && !support;
+            const locked = value === 'admin' && !isOwner;
             const full = value === 'admin' && !current && adminCount >= 3;
             return (
               <button key={value} type="button" disabled={current || full || locked} onClick={() => setNext(value)}
                 className={`rounded-xl border p-3 text-left transition ${current ? 'border-zinc-900 bg-zinc-50' : 'border-[#E2E5E8] hover:border-zinc-300'} disabled:cursor-not-allowed ${full || locked ? 'opacity-50' : ''}`}>
                 <span className="block text-sm font-semibold text-[#111827]">{label}{current ? ' (current)' : ''}</span>
-                <span className="block text-[11px] text-zinc-500">{locked ? 'Only a support admin can assign group admins' : full ? 'Admin limit reached (3 admins besides the owner)' : hint}</span>
+                <span className="block text-[11px] text-zinc-500">{locked ? 'Only the group owner can assign group admins' : full ? 'Admin limit reached (3 admins besides the owner)' : hint}</span>
               </button>
             );
           })}

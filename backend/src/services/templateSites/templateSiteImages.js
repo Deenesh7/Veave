@@ -1,10 +1,11 @@
 /**
- * The pictures of a generated website: for each picture in the website plan, one real, AI-made photograph, stored in the site as
- * public/images/gen-<key>.jpg. Every picture is saved the moment it exists (so an interrupted run keeps what it paid for), billed once,
+ * The pictures of a generated website: for each picture in the website plan, a real photograph found on the web (checked by a vision
+ * model), or else one made by the image model, stored in the site as public/images/gen-<key>.jpg. Every picture is saved the moment it exists (so an interrupted run keeps what it paid for), billed once,
  * and never blocks the website: a picture that cannot be made (no credits, provider error) leaves its page on a neutral photo slot.
  */
 const AIUsage = require('../../models/AIUsage');
 const imageGen = require('./templateImageGenerator');
+const photoSearch = require('./templatePhotoSearch');
 const billing = require('../billing/usageService');
 const logger = require('../../utils/logger');
 
@@ -24,21 +25,47 @@ async function generateSiteImages({ userId, projectId, plan, deps = {}, signal, 
   const enabled = imageGen.isEnabled(deps);
   const credits = imageGen.creditsPerImage();
   const charge = !deps.skipCreditCheck;
+  // A real photograph is looked for first; only when none fits is one generated. Tests that stub the image model also stub (or skip) this.
+  const searchPhoto = deps.searchPhoto !== undefined ? deps.searchPhoto : (deps.requestImage !== undefined ? null : photoSearch.findPhoto);
+  const taken = { sha256: new Set(), hashes: [] };
   let stop = null;
   for (const entry of images) {
     if (entry.status === 'ready') continue;
     signal?.throwIfAborted();
-    if (!enabled) { entry.status = 'skipped'; entry.error = 'Picture generation is not available.'; continue; }
+    if (searchPhoto) {
+      let found = null;
+      try {
+        found = await require('../../utils/aiContext').run({ userId, projectId, feature: 'Site pictures' }, () => searchPhoto({ plan, entry, taken, signal, deps }));
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error;
+        logger.warn(`Photo search for picture ${entry.key} failed: ${error.message}`);
+      }
+      if (found) {
+        try {
+          const file = { path: `public${pathFor(entry.key)}`, content: found.buffer.toString('base64'), language: 'binary', encoding: 'base64' };
+          await persist({ file, entry, made: found });
+          entry.status = 'ready'; entry.path = pathFor(entry.key); entry.error = null; entry.width = found.width; entry.height = found.height;
+          entry.origin = 'web'; entry.credit = found.credit;
+          await progress?.(images);
+          continue;
+        } catch (error) {
+          if (signal?.aborted || error?.name === 'AbortError') throw error;
+          logger.warn(`The photo found for ${entry.key} could not be saved; it will be generated instead: ${error.message}`);
+        }
+      }
+    }
+    if (!enabled) { entry.status = 'skipped'; entry.error = 'No suitable photo was found and picture generation is not available.'; continue; }
     if (stop) { entry.status = 'skipped'; entry.error = stop; continue; }
     if (charge) {
       try { await billing.assertCanSpendCredits(userId, credits, { projectId }); }
       catch (error) { stop = error.message; entry.status = 'skipped'; entry.error = stop; notes.push(`Pictures were skipped: ${stop}`); continue; }
     }
     try {
-      const made = await imageGen.generateImage({ plan, subject: entry.subject, aspect: entry.aspect, signal, deps });
+      // Logged (model, tokens, cost) where the request goes out, for this user and project, charged or not.
+      const made = await require('../../utils/aiContext').run({ userId, projectId, feature: 'Site pictures' }, () => imageGen.generateImage({ plan, subject: entry.subject, aspect: entry.aspect, signal, deps }));
       const file = { path: `public${pathFor(entry.key)}`, content: made.buffer.toString('base64'), language: 'binary', encoding: 'base64' };
       await persist({ file, entry, made });
-      entry.status = 'ready'; entry.path = pathFor(entry.key); entry.error = null; entry.width = made.width; entry.height = made.height;
+      entry.status = 'ready'; entry.path = pathFor(entry.key); entry.error = null; entry.width = made.width; entry.height = made.height; entry.origin = 'generated';
       if (charge) {
         try {
           await AIUsage.create({ userId, projectId, model: made.model, provider: 'openrouter', inputTokens: made.usage.promptTokens, outputTokens: made.usage.completionTokens, totalTokens: 0, cost: made.usage.cost, usageSource: 'reported' });

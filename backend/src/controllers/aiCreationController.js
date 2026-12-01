@@ -1224,8 +1224,11 @@ exports.recreateScreenshot = async (req, res, next) => {
     if (!code && process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key') {
       try {
         const targetModel = openrouterService.resolveModel(model) || openrouterService.model;
+        const startedAt = Date.now();
         const completion = await axios.post('https://openrouter.ai/api/v1/chat/completions', {
           model: targetModel,
+          usage: { include: true },
+          ...(userId ? { user: String(userId) } : {}),
           messages: [
             {
               role: 'system',
@@ -1258,6 +1261,7 @@ exports.recreateScreenshot = async (req, res, next) => {
           timeout: 120000
         });
 
+        require('../services/ai/openrouterCallLog').recordResponse(completion.data, { model: targetModel, startedAt, userId, feature: 'Screenshot to UI' });
         const rawContent = completion.data?.choices?.[0]?.message?.content || '';
         const cleanCode = cleanSourceCode(rawContent);
         if (cleanCode) {

@@ -45,6 +45,11 @@ export function WebsiteFrame({
         iframeRef.current.contentWindow.postMessage({
           type: 'request-dom-tree'
         }, '*');
+
+        // And the component registry (pages, sections, components and their source files)
+        iframeRef.current.contentWindow.postMessage({
+          type: 'request-component-registry'
+        }, '*');
       }
     } catch (e) {}
   }, [isVisualEdit]);
@@ -86,6 +91,10 @@ export function WebsiteFrame({
           if (onTextEdited) {
             onTextEdited(e.data.newText, e.data.oldText);
           }
+        }
+      } else if (e.data.type === 'veave-component-registry') {
+        if (iframeRef.current && e.source === iframeRef.current.contentWindow && e.data.registry) {
+          useVisualEditorStore.getState().setComponentRegistry(e.data.registry);
         }
       } else if (e.data.type === 'dom-tree-ready') {
         setIsIframeLoaded(true);

@@ -23,6 +23,11 @@ export const agentService = {
           sourceFile: selectedElement.sourceFile,
           sourceComponent: selectedElement.sourceComponent,
           sourceLine: selectedElement.sourceLine,
+          sourceExact: selectedElement.sourceExact,
+          componentId: selectedElement.componentId,
+          componentName: selectedElement.componentName,
+          componentFile: selectedElement.componentFile,
+          componentTrail: selectedElement.componentTrail,
           className: selectedElement.className
         } : null
       }),

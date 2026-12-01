@@ -63,6 +63,15 @@ function samesOrganisation(organisation, given) {
   return found.some((word) => [...wanted].some((other) => other === word || (Math.min(word.length, other.length) >= 6 && word[0] === other[0] && distance(word, other) <= Math.floor(Math.max(word.length, other.length) * 0.5))));
 }
 
+// Words that describe a KIND of organisation, not one in particular: "a dental clinic" is not something to look up.
+const KIND_WORDS = new Set(['dental', 'clinic', 'clinics', 'nursing', 'pharmacy', 'engineering', 'arts', 'law', 'business', 'management', 'technology', 'public', 'private', 'international', 'primary', 'secondary', 'high', 'kids', 'local', 'small', 'company', 'restaurant', 'hotel', 'store', 'shop', 'agency', 'firm', 'studio', 'startup', 'bakery', 'cafe', 'salon', 'church', 'temple', 'real', 'estate', 'portfolio', 'blog', 'personal', 'new', 'some', 'kind', 'type', 'other']);
+/** Does the subject name ONE real organisation ("Saveetha Medical College"), rather than a kind of one ("a medical college")? */
+const namesOrganisation = (subject) => words(subject).some((word) => !KIND_WORDS.has(word));
+/** Research is also run, without being asked, when a page is rewritten for a named organisation (WEB_RESEARCH_AUTO=off turns that off). */
+const autoEnabled = () => String(process.env.WEB_RESEARCH_AUTO || 'on').toLowerCase() !== 'off';
+/** The research request for a page rewritten for a named organisation. */
+const autoRequest = (subject, pageName) => `Find the facts about ${subject} that its "${pageName || 'main'}" web page needs: what it is, where it is (city, address), what it offers (programmes, courses, departments, services or products, with their details), facilities, admissions or how to get started, and contact details (phone, email), as stated on its official website.`;
+
 const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
 const cleanUrl = (url) => String(url || '').replace(/[?&]utm_[a-z]+=[^&#]*/gi, '').replace(/[?&]$/, '');
 const text = (value, max = 200) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -83,25 +92,31 @@ function normalise(parsed, annotations = []) {
   return { items, sources };
 }
 
-function blockFor({ items, sources, notes, organisation = '', website = '' }, instruction) {
-  if (!items.length) return unavailableBlock(notes || 'the search found nothing reliable');
+function blockFor({ items, sources, notes, organisation = '', website = '' }, instruction, { auto = false } = {}) {
+  if (!items.length) return auto ? autoUnavailableBlock(notes || 'the search found nothing reliable') : unavailableBlock(notes || 'the search found nothing reliable');
+  if (auto) {
+    const lines = items.map((item) => `- ${item.name}${Object.keys(item.facts).length ? ` | ${Object.entries(item.facts).map(([key, value]) => `${key}: ${value}`).join(' | ')}` : ''}${item.source ? ` | source: ${item.source}` : ''}`).join('\n').slice(0, 7000);
+    return `WEB RESEARCH (found online just now about ${organisation || 'the organisation the page is for'}${website ? ` (${website})` : ''}, with the page each fact came from):\n${lines}\n${notes ? `Not found: ${text(notes, 240)}\n` : ''}Always write the organisation's correct name${organisation ? ` (${organisation})` : ''}, never a misspelling. USE THESE REAL FACTS to write the page's content (headings, descriptions, the programmes / services / departments it offers, the location and contact details) instead of general wording or placeholders. Show only facts listed here, exactly as written; anything not listed is described in general, truthful words without invented figures, names or dates.`;
+  }
   const lines = items.map((item) => `- ${item.name}${Object.keys(item.facts).length ? ` | ${Object.entries(item.facts).map(([key, value]) => `${key}: ${value}`).join(' | ')}` : ''}${item.source ? ` | source: ${item.source}` : ''}`).join('\n').slice(0, 7000);
   return `WEB RESEARCH (the owner asked to search the web; this was found online just now, with the page each fact came from)${organisation ? ` about ${organisation}${website ? ` (${website})` : ''}` : ''}:\n${lines}\n${notes ? `Not found: ${text(notes, 240)}\n` : ''}The owner may have misspelt the name: always write the organisation's correct name${organisation ? ` (${organisation})` : ''}, never the misspelling.
 USE THESE FACTS for what the owner asked (${text(ownerPart(instruction), 160)}): there are ${items.length} items, and the page lists EVERY one of them (one entry or card per item, never grouped, merged or summarised into general ones), with the facts shown exactly as written here (keep the currency and the unit). Add nothing that is not listed here: where a fact is missing for an item, write "Contact admissions for the current figure" instead of a number. Say where the figures come from in one short line on the page (the site names: ${sources.map((entry) => hostOf(entry.url)).filter(Boolean).slice(0, 3).join(', ') || 'the sources above'}) and that they should be confirmed with the organisation.`;
 }
 
 const unavailableBlock = (reason) => `WEB RESEARCH: the owner asked to search the web, but ${text(reason, 200)}. Write the page from what is certainly known and never invent a fee, a date, a duration or any other figure: where a figure is needed write "Contact admissions for the current figure". Do not claim that anything was found online.`;
+const autoUnavailableBlock = (reason) => `WEB RESEARCH: nothing could be found online about the organisation (${text(reason, 200)}). Write complete, general, truthful content for it without invented figures, names or dates.`;
 
 /**
  * @returns {Promise<{ found: boolean, items: object[], sources: object[], block: string, usage: object|null, error?: string }>}
  */
-async function research({ instruction, siteName = '', brand = '', pageName = '', signal, deps = {} } = {}) {
+async function research({ instruction, siteName = '', brand = '', pageName = '', signal, deps = {}, auto = false } = {}) {
   const request = ownerPart(instruction);
-  const key = crypto.createHash('sha1').update(`${siteName}|${brand}|${request}`).digest('hex');
+  const noneBlock = auto ? autoUnavailableBlock : unavailableBlock;
+  const key = crypto.createHash('sha1').update(`${auto ? 'auto|' : ''}${siteName}|${brand}|${request}`).digest('hex');
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS && !deps.noCache) return { ...hit.value, usage: null, cached: true };
   const ask = deps.askWebResearch || (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key' ? defaultAsk() : null);
-  if (!ask) return { found: false, items: [], sources: [], block: unavailableBlock('no search is available right now'), usage: null, error: 'No model is configured.' };
+  if (!ask) return { found: false, items: [], sources: [], block: noneBlock('no search is available right now'), usage: null, error: 'No model is configured.' };
   const startedAt = Date.now();
   logger.info(`Web research for the ${pageName || 'page'}: searching the web (${siteName || brand || 'website'}).`);
   try {
@@ -114,18 +129,18 @@ async function research({ instruction, siteName = '', brand = '', pageName = '',
     // not used: a wrong fee on a college's website is worse than none.
     if (items.length && !samesOrganisation(organisation, `${request} ${brand}`)) {
       logger.warn(`Web research for the ${pageName || 'page'}: the results were about a different organisation (${organisation || 'not identified'}) and were not used.`);
-      const refused = { found: false, items: [], sources: [], block: unavailableBlock(`the search matched a different organisation (${organisation || 'not identified'}), so nothing from it can be used`), usage: answer.usage || null, error: `Different organisation: ${organisation || 'not identified'}` };
+      const refused = { found: false, items: [], sources: [], block: noneBlock(`the search matched a different organisation (${organisation || 'not identified'}), so nothing from it can be used`), usage: answer.usage || null, error: `Different organisation: ${organisation || 'not identified'}` };
       cache.set(key, { at: Date.now(), value: refused });
       return refused;
     }
     logger.info(`Web research for the ${pageName || 'page'}: ${items.length} item(s) from ${sources.length} source(s) in ${Math.round((Date.now() - startedAt) / 1000)}s${organisation ? ` (${organisation})` : ''}.`);
-    const value = { found: items.length > 0, items, sources, organisation, block: blockFor({ items, sources, notes: parsed.notes, organisation, website: text(parsed.official_website, 120) }, instruction), usage: answer.usage || null };
+    const value = { found: items.length > 0, auto, items, sources, organisation, block: blockFor({ items, sources, notes: parsed.notes, organisation, website: text(parsed.official_website, 120) }, instruction, { auto }), usage: answer.usage || null };
     cache.set(key, { at: Date.now(), value });
     return value;
   } catch (error) {
     if (signal?.aborted) throw error;
     logger.warn(`Web research was skipped: ${error.message}`);
-    return { found: false, items: [], sources: [], block: unavailableBlock('the search could not be completed'), usage: null, error: error.message };
+    return { found: false, items: [], sources: [], block: noneBlock('the search could not be completed'), usage: null, error: error.message };
   }
 }
 
@@ -149,4 +164,4 @@ function coverage(items, pageText) {
 /** A short, storable account of what research did (for the job record). */
 const summarize = (result) => result && ({ organisation: result.organisation || null, found: result.found, items: result.items.length, sources: result.sources.map((entry) => entry.url), error: result.error || null, cached: Boolean(result.cached) });
 
-module.exports = { enabled, coverage, research, summarize, normalise, blockFor, unavailableBlock, ownerPart, samesOrganisation, SYSTEM };
+module.exports = { enabled, autoEnabled, namesOrganisation, autoRequest, coverage, research, summarize, normalise, blockFor, unavailableBlock, ownerPart, samesOrganisation, SYSTEM };

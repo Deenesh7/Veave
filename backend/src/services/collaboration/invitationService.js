@@ -4,7 +4,7 @@ const GroupInvitation = require('../../models/GroupInvitation');
 const User = require('../../models/User');
 const { AppError, NotFoundError, ValidationError, ForbiddenError, ConflictError } = require('../../utils/errors');
 const { withTransaction, notify, audit, sid } = require('./support');
-const { requireMember, ADMIN_ROLES, userId, publicUser } = require('./groupService');
+const { requireMember, ADMIN_ROLES, MAX_ADMINS, userId, publicUser } = require('./groupService');
 const mail = require('../mail/mailService');
 const Project = require('../../models/Project');
 const ProjectSharing = require('../../models/ProjectSharing');
@@ -51,8 +51,12 @@ async function invite(user, groupId, { email, userId: targetUserId, role = 'memb
   const isAdmin = ADMIN_ROLES.includes(membership.role);
   if (!isAdmin && !group.settings?.membersCanInvite) throw new ForbiddenError('Only group admins can invite people.', 'GROUP_ADMIN_REQUIRED');
   if (!['admin', 'editor', 'member'].includes(role)) throw new ValidationError('Role must be "admin", "editor" or "member".');
-  if (role === 'admin') throw new ForbiddenError('Invite them as editor or staff. A support admin can then make them a group admin.', 'SUPPORT_ADMIN_REQUIRED');
   if (!SCOPES.includes(scope)) throw new ValidationError('Scope must be "group", "project" or "both".');
+  if (role === 'admin' && scope !== 'project') {
+    if (membership.role !== 'owner') throw new ForbiddenError('Only the group owner can invite someone as a group admin.', 'OWNER_REQUIRED');
+    const admins = await GroupMembership.countDocuments({ groupId, status: 'active', role: 'admin' });
+    if (admins >= MAX_ADMINS) throw new ConflictError(`A group can have at most ${MAX_ADMINS} admins (the owner is not counted).`, 'ADMIN_LIMIT');
+  }
   let project = null;
   if (scope !== 'group') {
     if (!projectId) throw new ValidationError('Choose the project to invite them to.');
@@ -187,6 +191,10 @@ async function accept(user, invitationId) {
         // The invited role is applied automatically; an existing member is updated to it (never demoted owner/admin).
         const existing = await GroupMembership.findOne({ groupId: claimed.groupId, userId: user._id }).session(session || null);
         const keep = existing && existing.status === 'active' && ['owner', 'admin'].includes(existing.role);
+        if (!keep && claimed.role === 'admin') {
+          const admins = await GroupMembership.countDocuments({ groupId: claimed.groupId, status: 'active', role: 'admin' }).session(session || null);
+          if (admins >= MAX_ADMINS) throw new ConflictError(`This group already has the maximum of ${MAX_ADMINS} admins.`, 'ADMIN_LIMIT');
+        }
         await GroupMembership.findOneAndUpdate(
           { groupId: claimed.groupId, userId: user._id },
           { $set: { ...(keep ? {} : { role: claimed.role }), status: keep ? 'active' : (needsApproval ? 'pending' : 'active'), invitedBy: claimed.inviterId, ...(needsApproval ? {} : { joinedAt: existing?.joinedAt || new Date() }) } },

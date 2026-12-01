@@ -215,6 +215,7 @@ export function VisualEditor({ project, onBack }) {
         type: 'text',
         oldText: selectedElement.text,
         newText,
+        sourceFile: selectedElement.sourceExact ? selectedElement.sourceFile : undefined,
       });
     }
     useVisualEditorStore.getState().updateElementText(newText);
@@ -272,6 +273,15 @@ export function VisualEditor({ project, onBack }) {
 
   const handleSelectParent = () => {
     postToIframe({ type: 'select-parent-element' });
+  };
+
+  // Select a whole component / section by its stable ID, or the component around the current selection.
+  const handleSelectComponent = (componentId) => {
+    if (componentId) postToIframe({ type: 'select-component', componentId });
+  };
+
+  const handleSelectParentComponent = () => {
+    postToIframe({ type: 'select-parent-component' });
   };
 
   const handleSelectAncestor = (item) => {
@@ -477,6 +487,12 @@ export function VisualEditor({ project, onBack }) {
         const newT = edit.newVal || edit.newText;
         if (oldT && newT && oldT !== newT) {
           let replaced = false;
+          // The element's own file (known exactly from the component identity) first, then any file with the text.
+          const owner = edit.sourceFile && updatedFiles.find((f) => f.path === edit.sourceFile && f.content && f.content.includes(oldT));
+          if (owner) {
+            replaced = true;
+            updatedFiles = updatedFiles.map((f) => (f.path === owner.path ? { ...f, content: f.content.replace(oldT, newT) } : f));
+          }
           updatedFiles = updatedFiles.map((f) => {
             if (!replaced && f.content && f.content.includes(oldT)) {
               replaced = true;
@@ -684,6 +700,7 @@ export function VisualEditor({ project, onBack }) {
               onDuplicateElement={handleDuplicateElement}
               onSelectParent={handleSelectParent}
               onSelectAncestor={handleSelectAncestor}
+              onSelectComponent={handleSelectComponent}
             />
           </>
         )}
@@ -693,6 +710,7 @@ export function VisualEditor({ project, onBack }) {
       {activeMode === 'editor' && (
         <ElementSelector
           onSelectParent={handleSelectParent}
+          onSelectParentComponent={handleSelectParentComponent}
           onDeleteSelected={handleDeleteElement}
           onDuplicateSelected={handleDuplicateElement}
           onUndo={handleUndoTrigger}

@@ -108,7 +108,7 @@ async function resolveTargetsHybrid({ prompt, files, conversation = null, select
   if (selected) {
     const text = typeof selected.text === 'string' ? selected.text.trim().toLowerCase() : '';
     const inFile = d.units.filter((u) => u.path === selected.sourceFile && u.kind === 'component');
-    const owner = (text && inFile.find((u) => (u.meta.ui || []).some((t) => t.toLowerCase().includes(text)))) || inFile.find((u) => u.name === String(selected.sourceComponent || '').replace(/[<>/]/g, '')) || inFile[0] || null;
+    const owner = (text && inFile.find((u) => (u.meta.ui || []).some((t) => t.toLowerCase().includes(text)))) || inFile.find((u) => u.name === String(selected.sourceComponent || '').replace(/[<>/\s]/g, '')) || inFile[0] || null;
     if (owner) primary = [owner];
     else primary = [d.units.find((u) => u.path === selected.sourceFile && u.kind === 'file')].filter(Boolean);
     selectionWhy = `selected element -> ${selected.sourceFile}`;

@@ -3,7 +3,7 @@ const User = require('../../models/User');
 const ledger = require('./creditLedgerService');
 const settings = require('./settingsService');
 const audit = require('./auditService');
-const { ValidationError, NotFoundError, ConflictError } = require('../../utils/errors');
+const { ValidationError, NotFoundError, ConflictError, ForbiddenError } = require('../../utils/errors');
 
 const isId = (value) => /^[a-f0-9]{24}$/i.test(String(value || ''));
 const ACTIONS = { add: 'CREDIT_ALLOCATION', deduct: 'CREDIT_DEDUCTION', refund: 'CREDIT_REFUND', set: 'CREDIT_ADJUSTMENT' };
@@ -20,8 +20,9 @@ async function needConfirmation(size, confirmed, what) {
 async function adjust(admin, { userId, action, amount, reason, confirm = false, idempotencyKey = null }, req) {
   if (!isId(userId)) throw new ValidationError('Choose a user.');
   if (!ACTIONS[action]) throw new ValidationError('Action must be add, deduct, refund or set.');
-  const user = await User.findById(userId).select('name email credits subscription').lean();
+  const user = await User.findById(userId).select('name email role credits subscription').lean();
   if (!user) throw new NotFoundError('User');
+  if (user.role === 'ADMIN' && !admin.isRootAdmin) throw new ForbiddenError('Only the root administrator can change the credits of an administrator account.', 'ROOT_ADMIN_REQUIRED');
   const current = ledger.balanceOf(user);
   const value = Number(amount);
   if (!Number.isInteger(value) || value < 0 || (action !== 'set' && value === 0)) throw new ValidationError('Enter a whole number of credits.');

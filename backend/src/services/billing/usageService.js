@@ -66,6 +66,7 @@ async function planFor(userId) {
 // Throws PlanLimitError when the account may not start something that creates a project or stores more data.
 async function assertCanCreate(userId, { newProject = true } = {}) {
   if (!userId) return; // guests have no plan
+  if (await hasUnlimitedCredits(userId)) return; // unlimited accounts (and the people the root invites) have no project or storage cap
   const [{ name, limits }, usage] = await Promise.all([planFor(userId), getProjectUsage(userId)]);
   if (newProject && usage.projectCount >= limits.maxProjects) {
     throw new PlanLimitError(`${name} allows ${limits.maxProjects} projects and you have ${usage.projectCount}. Delete a project or upgrade your plan to create more.`);
@@ -95,30 +96,46 @@ async function projectCredits(projectId) {
 
 const unlimitedPlanNames = () => Object.keys(PLAN_LIMITS).filter(isUnlimitedPlan);
 
+// The root administrator (the platform owner), while not suspended. Support admins are not unlimited by role: they need the Post Paid Plan.
+const ROOT_ADMIN_FILTERS = [{ role: 'ADMIN', status: { $ne: 'suspended' }, isRootAdmin: true }];
+const isRootAdmin = (user) => !!user && user.role === 'ADMIN' && user.status !== 'suspended' && user.isRootAdmin === true;
+
 /**
- * True when nothing about credits or the monthly token allowance may stop (or be charged to) this account:
- *  - the account itself is on an unlimited plan (Post Paid Plan) or is marked credits-exempt;
- *  - the project being worked in belongs to an account on an unlimited plan (its shared collaborators work on that account's terms);
- *  - the account was invited into, or is a member of, a group owned by (or joined through an invitation from) an unlimited account.
+ * True when no limit may stop (or be charged to) this account: no credits, no monthly token allowance, no project count and no storage cap:
+ *  - the account itself is on an unlimited plan (Post Paid Plan), is marked credits-exempt, or is the root;
+ *  - the project being worked in belongs to such an account (its shared collaborators work on that account's terms);
+ *  - the account was invited by, or is in a group (or a sub-group of a group) owned by, an unlimited account or the root;
+ *  - a project was shared with the account directly by such an account (a "single project" invitation).
  */
 async function hasUnlimitedCredits(userId, { projectId = null } = {}) {
-  if (!userId) return false;
+  if (!userId || !mongoose.isValidObjectId(userId)) return false;
   const unlimited = unlimitedPlanNames();
-  const user = await User.findById(userId).select('plan creditsExempt').lean();
+  const user = await User.findById(userId).select('plan creditsExempt role status isRootAdmin adminRole').lean();
   if (!user) return false;
-  if (user.creditsExempt || unlimited.includes(user.plan)) return true;
+  if (user.creditsExempt || unlimited.includes(user.plan) || isRootAdmin(user)) return true;
+  const sponsorFilter = { $or: [{ plan: { $in: unlimited } }, ...ROOT_ADMIN_FILTERS] };
   if (projectId && mongoose.isValidObjectId(projectId)) {
     const project = await Project.findById(projectId).select('userId').lean();
-    if (project?.userId && String(project.userId) !== String(userId) && await User.exists({ _id: project.userId, $or: [{ plan: { $in: unlimited } }, { creditsExempt: true }] })) return true;
+    if (project?.userId && String(project.userId) !== String(userId) && await User.exists({ _id: project.userId, $or: [...sponsorFilter.$or, { creditsExempt: true }] })) return true;
   }
   const GroupMembership = require('../../models/GroupMembership');
   const Group = require('../../models/Group');
-  const memberships = await GroupMembership.find({ userId: toObjectId(userId), status: 'active' }).select('groupId invitedBy').lean();
-  if (!memberships.length) return false;
-  const inviters = memberships.map((row) => row.invitedBy).filter(Boolean);
-  const groups = await Group.find({ _id: { $in: memberships.map((row) => row.groupId) } }).select('ownerId').lean();
-  const sponsors = [...new Set([...inviters, ...groups.map((group) => group.ownerId)].map(String))];
-  return Boolean(sponsors.length && await User.exists({ _id: { $in: sponsors }, plan: { $in: unlimited } }));
+  const ProjectSharing = require('../../models/ProjectSharing');
+  const [memberships, directShares] = await Promise.all([
+    GroupMembership.find({ userId: toObjectId(userId), status: 'active' }).select('groupId invitedBy').lean(),
+    ProjectSharing.find({ targetType: 'user', userId: toObjectId(userId) }).select('grantedBy').lean()
+  ]);
+  if (!memberships.length && !directShares.length) return false;
+  const groups = memberships.length ? await Group.find({ _id: { $in: memberships.map((row) => row.groupId) } }).select('ownerId parentId').lean() : [];
+  const parentIds = groups.map((group) => group.parentId).filter(Boolean);
+  const parents = parentIds.length ? await Group.find({ _id: { $in: parentIds } }).select('ownerId').lean() : [];
+  const sponsors = [...new Set([
+    ...memberships.map((row) => row.invitedBy),
+    ...groups.map((group) => group.ownerId),
+    ...parents.map((group) => group.ownerId),
+    ...directShares.map((share) => share.grantedBy)
+  ].filter(Boolean).map(String))];
+  return Boolean(sponsors.length && await User.exists({ _id: { $in: sponsors }, ...sponsorFilter }));
 }
 
 // Throws PlanLimitError when the account has no credits left or has used its monthly token allowance.

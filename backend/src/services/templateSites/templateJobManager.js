@@ -99,6 +99,22 @@ function briefFromPlan(plan, subject = '') {
 }
 
 // A brief that carries the studio's page context was saved from one page's instruction, not written as a description of the website.
+// "<verb> this page for X" / "<verb> this into X": the whole page is turned to a new subject (typos in the verb are fine).
+const PAGE_FOR = /^\s*([a-z]+)\s+(?:this|the|my|our)(?:\s+(?:page|site|website|web site|content))?\s+(?:for|into|as|about)\s+/i;
+const NOT_A_REWRITE = /^(?:translate|fix|check|test|optimi[sz]e|debug|review|explain|show|preview|publish|save|share)$/i;
+/** What a page is being rewritten for ("rewirte this page for saveetha medical college" -> "saveetha medical college"), or null. */
+function rewriteSubject(owner) {
+  const engine = require('../ai/intentUnderstandingService');
+  const text = String(owner || '').trim();
+  const read = engine.heuristicIntent(text);
+  if (engine.changesSubject(read)) return read.subject;
+  const subject = engine.namedSubject(text);
+  if (!subject) return null;
+  if (intent.mayChangeCategory(text)) return subject;
+  const lead = PAGE_FOR.exec(text);
+  return lead && !NOT_A_REWRITE.test(lead[1]) && text.split(/\s+/).length <= 14 ? subject : null;
+}
+
 const briefIsInstruction = (brief) => /\n\n(?:PAGE CONTEXT|PAGE CONTENT|SECTION(?: \d+)? CONTENT|\(The owner)/.test(String(brief || ''));
 const usableBrief = (site, plan) => (plan?.identity && briefIsInstruction(site.brief) ? briefFromPlan(plan) : cleanBrief(site.brief));
 
@@ -190,7 +206,7 @@ class TemplateJobManager {
 
   /* ------------------------------------------------ starting ------------------------------------------------ */
 
-  async startRegenerate({ user, siteId, pageId, instruction, attachments = [], focusSection = '', idempotencyKey = null, rewrite = false }) {
+  async startRegenerate({ user, siteId, pageId, instruction, attachments = [], focusSection = '', focusSource = null, idempotencyKey = null, rewrite = false }) {
     const text = String(instruction ?? '').trim();
     if (!text) throw new ValidationError('Describe the change you want for this page.');
     if (text.length > 4000) throw new ValidationError('The instruction must be 4000 characters or fewer.');
@@ -211,7 +227,7 @@ class TemplateJobManager {
     try {
       job = await TemplateGenerationJob.create({
         jobId: `tjob_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`, siteId: site._id, pageId: page._id, userId,
-        type: 'page-regenerate', operation: 'regenerate-page', baseVersionId: base._id, snapshotVersionId: base._id, rewrite: Boolean(rewrite), instruction: text, focusSection: String(focusSection || '').replace(/\s+/g, ' ').trim().slice(0, 120), attachments: photos.map((photo) => photo.path), attachmentPlacements: photos.map(({ path, placement, note }) => ({ path, placement, note })), status: 'queued', progress: PROGRESS.queued, stepName: 'Queued', idempotencyKey: key, activeKey: `page:${page._id}`
+        type: 'page-regenerate', operation: 'regenerate-page', baseVersionId: base._id, snapshotVersionId: base._id, rewrite: Boolean(rewrite), instruction: text, focusSection: String(focusSection || '').replace(/\s+/g, ' ').trim().slice(0, 120), focusSource: require('./templatePageService').cleanSource(focusSource), attachments: photos.map((photo) => photo.path), attachmentPlacements: photos.map(({ path, placement, note }) => ({ path, placement, note })), status: 'queued', progress: PROGRESS.queued, stepName: 'Queued', idempotencyKey: key, activeKey: `page:${page._id}`
       });
     } catch (error) {
       if (error?.code === 11000) {
@@ -382,9 +398,12 @@ class TemplateJobManager {
     heartbeat.unref?.();
     timer.unref?.();
     try {
-      if (claimed.pendingCommit) await this.finishCommit(claimed);
-      else if (claimed.type === 'site-customize') await this.runCustomize(claimed, controller.signal);
-      else await require('../../utils/modelScope').run(process.env.TEMPLATE_EDIT_MODEL, () => this.runRegenerate(claimed, controller.signal)); // the page and section editors use their own model
+      // Every OpenRouter call made while this job runs is recorded against the job's user.
+      await require('../../utils/aiContext').run({ userId: claimed.userId, projectId: claimed.projectId || null, feature: require('../ai/openrouterCallLog').featureForJob(claimed.type) }, async () => {
+        if (claimed.pendingCommit) await this.finishCommit(claimed);
+        else if (claimed.type === 'site-customize') await this.runCustomize(claimed, controller.signal);
+        else await require('../../utils/modelScope').run(process.env.TEMPLATE_EDIT_MODEL, () => this.runRegenerate(claimed, controller.signal)); // the page and section editors use their own model
+      });
     } catch (error) {
       await this.fail(claimed, error, { timedOut, leaseLost });
     } finally {
@@ -871,15 +890,22 @@ class TemplateJobManager {
    * numbered and every other section locked), with a note of the card the owner opened. Changes the job in memory only.
    */
   placeNamedSection(job, files, page) {
-    const lead = /^In the section "([^"]+)":\s*/.exec(String(job.instruction || ''));
+    const instruction = String(job.instruction || '');
+    // With the clicked section's place in the code, a numbered lead from the panel is checked too ("In section 03 ("X"): ..."), and
+    // corrected when the code says it is another section.
+    const named = /^In the section "([^"]+)":\s*/.exec(instruction);
+    const numbered = job.focusSource ? /^In section (\d{1,3}) \("([^"]*)"\):\s*/.exec(instruction) : null;
+    const lead = named || numbered;
     if (!lead) return;
+    const name = named ? named[1] : numbered[2];
     let found = null;
-    try { found = require('./templatePageService').resolveSection(files, page, lead[1]); } catch { found = null; }
+    try { found = require('./templatePageService').resolveSection(files, page, name, job.focusSource || null); } catch { found = null; }
     if (!found) return;
+    if (numbered && Number(numbered[1]) === found.number) return;
     const note = found.record ? `\n\n(The owner opened this section on the card "${found.record}", one of the ${found.records.length || 'several'} records of ${found.dataPath} that it shows${found.records.length ? `: ${found.records.map((item) => `"${item}"`).join(', ')}` : ''}. "All", "every" or "each" means all of those records.)` : '';
     job.instruction = `In section ${String(found.number).padStart(2, '0')} ("${found.name}"): ${job.instruction.slice(lead[0].length)}${note}`.slice(0, 6000);
     job.focusSection = found.name;
-    logger.info(`Template job ${job.jobId}: the section "${lead[1]}" is section ${found.number} "${found.name}" of the ${page.name} page${found.record ? ` (a card of ${found.dataPath})` : ''}.`);
+    logger.info(`Template job ${job.jobId}: the section "${name}" is section ${found.number} "${found.name}" of the ${page.name} page${found.record ? ` (a card of ${found.dataPath})` : ''}${job.focusSource ? ` (placed by its code location ${job.focusSource.file}:${job.focusSource.line})` : ''}.`);
   }
 
   /** Pictures the owner's instruction asks for, made by the image model and saved to the site. Returns them as attachments ([] when none). */
@@ -887,20 +913,28 @@ class TemplateJobManager {
     const pictures = require('./templatePagePictures');
     const owner = require('./templateValidationService').ownerWords(job.instruction);
     // Wanted pictures are planned even when picture generation is off or fails: what cannot be made becomes a placeholder below.
-    if (!pictures.wantsPictures(owner, photos)) return [];
+    // "Rewrite this page for Saveetha Medical College" asks for no picture, but every picture on the page shows the old subject: new ones
+    // are made for it (not when the owner gave photos, ticked sections, or asked only for fewer pictures).
+    let rewriteFor = '';
+    if (!pictures.wantsPictures(owner, photos)) {
+      const subject = !photos.length && !job.focusSection ? rewriteSubject(owner) : null;
+      if (!subject || /\b(?:remove|delete|without|no)\s+(?:the\s+|all\s+|any\s+)?(?:images?|photos?|pictures?)\b/i.test(owner)) return [];
+      rewriteFor = subject;
+    }
     let sections = [];
     try { sections = require('./templatePageService').extractSections((files.find((file) => file.path === page.componentPath) || {}).content || '').map((item) => item.name); } catch { /* sections are optional */ }
     const brand = generator.brandOf(files);
     // A section drawn once per record (department cards): the picture planner is told the records, so "all the cards" is one picture each.
     const named = require('./templateValidationService').namedSections(job.instruction)[0];
     let section = null;
-    try { section = named ? require('./templatePageService').resolveSection(files, page, named) : null; } catch { section = null; }
-    const planned = await pictures.planPictures({ ownerWords: owner, page, sections, website: brand || site.name, records: section?.records || [], recordsPath: section?.dataPath || '', focus: section?.name || '', deps: this.deps, signal });
+    try { section = named ? require('./templatePageService').resolveSection(files, page, named, job.focusSource || null) : null; } catch { section = null; }
+    const planned = await pictures.planPictures({ ownerWords: owner, page, sections, website: brand || site.name, records: section?.records || [], recordsPath: section?.dataPath || '', focus: section?.name || '', rewriteFor, deps: this.deps, signal });
     await this.noteExtraTokens(job, Number(planned.usage?.total_tokens ?? planned.usage?.totalTokens ?? 0) || 0);
     if (!planned.pictures.length) return [];
     await this.progress(job.jobId, 'processing', `Creating the pictures for this page (${planned.pictures.length})`);
-    const identity = site.plan?.identity || { category: brand || site.name, name: brand || site.name };
-    const outcome = await siteImages.generateSiteImages({ userId: job.userId, projectId: site.projectId, plan: { identity, images: pictures.entriesFor(planned.pictures, page, job.jobId) }, deps: this.deps, signal, persist: ({ file }) => this.persistPicture(job, file) });
+    // A page rewritten for a new subject gets pictures of THAT subject, not of what the site was before.
+    const identity = rewriteFor ? { category: rewriteFor, name: rewriteFor } : (site.plan?.identity || { category: brand || site.name, name: brand || site.name });
+    const outcome = await siteImages.generateSiteImages({ userId: job.userId, projectId: site.projectId, plan: { identity, images: pictures.entriesFor(planned.pictures, page, job.jobId).map((entry) => (rewriteFor ? { ...entry, replacesOld: true } : entry)) }, deps: this.deps, signal, persist: ({ file }) => this.persistPicture(job, file) });
     logger.info(`Template job ${job.jobId}: ${outcome.ready} of ${planned.pictures.length} picture(s) made for the ${page.name} page${outcome.notes.length ? ` (${outcome.notes.join('; ')})` : ''}.`);
     // A picture that could not be made (nothing came back, no credits, generation off) is not dropped: a neutral placeholder takes its place,
     // in the shape that was asked for, so the page still has the picture where the owner wanted it and the owner can swap a real one in later.

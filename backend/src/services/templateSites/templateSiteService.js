@@ -124,7 +124,7 @@ async function createSite({ user, templateId, templateVersion = null, name, desc
     created.site = await TemplateSite.create({
       userId, name: siteName, category: template.category || '', templateId: template.id, templateVersion: template.version,
       projectId: created.project._id, description: String(description || '').slice(0, 500),
-      thumbnailUrl: `/api/templates/${encodeURIComponent(template.id)}/preview?version=${encodeURIComponent(template.version)}`,
+      thumbnailUrl: templateService.previewUrlOf(template),
       theme, typography: theme?.typography || null, revision: 1, idempotencyKey: key
     });
     const byPath = new Map(files.map((file) => [file.path, file]));

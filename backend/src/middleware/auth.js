@@ -46,6 +46,7 @@ const auth = async (req, res, next) => {
       }
       assertNotSuspended(req.user);
       touchActive(req.user);
+      require('../utils/aiContext').enter({ userId: req.user._id });
       next();
     } catch (err) {
       if (err instanceof ForbiddenError) throw err;
@@ -88,6 +89,7 @@ const optionalAuth = async (req, res, next) => {
     }
     assertNotSuspended(req.user);
     touchActive(req.user);
+    require('../utils/aiContext').enter({ userId: req.user._id });
     return next();
   } catch (error) {
     return next(error);

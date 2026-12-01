@@ -31,7 +31,9 @@ function loadRuntimeAssets() {
       // own packages; otherwise every generated site that uses GSAP or Framer Motion fails to render here.
       gsap: fs.readFileSync(resolveFrom('gsap/dist/gsap.min.js')),
       scrollTrigger: fs.readFileSync(resolveFrom('gsap/dist/ScrollTrigger.min.js')),
-      framerMotion: fs.readFileSync(resolveFrom('framer-motion/dist/framer-motion.js'))
+      framerMotion: fs.readFileSync(resolveFrom('framer-motion/dist/framer-motion.js')),
+      // Optional: without it the preview falls back to its built-in icon shapes instead of failing.
+      lucide: (() => { try { return fs.readFileSync(resolveFrom('lucide-react/dist/umd/lucide-react.min.js')); } catch { return null; } })()
     };
   }
   return runtimeAssets;
@@ -197,6 +199,9 @@ async function routeLocalPreviewDependencies(context, previewHtml = '') {
       await route.fulfill({ status: 200, contentType: 'application/javascript', body: assets.scrollTrigger });
     } else if (url.hostname === 'unpkg.com' && /^\/framer-motion@[^/]+\/dist\/framer-motion(?:\.dev)?\.js$/i.test(url.pathname)) {
       await route.fulfill({ status: 200, contentType: 'application/javascript', body: assets.framerMotion });
+    } else if (url.hostname === 'unpkg.com' && /^\/lucide-react@[^/]+\/dist\/umd\/lucide-react(?:\.min)?\.js$/i.test(url.pathname)) {
+      if (assets.lucide) await route.fulfill({ status: 200, contentType: 'application/javascript', body: assets.lucide });
+      else await route.abort('blockedbyclient');
     } else if (url.hostname === 'unpkg.com' && /\/babel(?:\.min)?\.js$/i.test(url.pathname)) {
       await route.fulfill({ status: 200, contentType: 'application/javascript', body: assets.babel });
     } else if (url.hostname === 'cdn.tailwindcss.com') {

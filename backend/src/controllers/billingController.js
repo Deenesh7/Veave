@@ -113,14 +113,16 @@ exports.getOverview = async (req, res, next) => {
         storage: {
           usedBytes: storageBytes,
           limitBytes: limits.storageBytes,
-          percentage: limits.storageBytes > 0
+          unlimited,
+          percentage: unlimited ? 0 : limits.storageBytes > 0
             ? Math.min(100, Math.round((storageBytes / limits.storageBytes) * 100))
             : 0,
         },
         projects: {
           count: projectCount,
           limit: limits.maxProjects,
-          percentage: limits.maxProjects > 0
+          unlimited,
+          percentage: unlimited ? 0 : limits.maxProjects > 0
             ? Math.min(100, Math.round((projectCount / limits.maxProjects) * 100))
             : 0,
         },
@@ -497,7 +499,7 @@ exports.webhook = async (req, res) => {
       return res.status(200).json({ success: true });
     }
     if (event.event === 'payment.captured' || event.event === 'order.paid') {
-      const matches = entity && Number(entity.amount) === Math.round(Number(payment.amount) * 100) && String(entity.currency || 'INR') === payment.currency;
+      const matches = entity && require('../services/billing/paymentService').amountCoversOrder(entity, payment) && String(entity.currency || 'INR') === payment.currency;
       if (!matches) {
         logger.error(`Webhook for order ${orderId} reported a different amount/currency than the order; not delivered.`);
         return res.status(200).json({ success: true, ignored: true });

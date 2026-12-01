@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { create } from 'zustand';
-import { Bell, CreditCard, LayoutDashboard, LayoutTemplate, LineChart, Users, UsersRound, WalletCards } from 'lucide-react';
+import { Bell, Cpu, CreditCard, LayoutDashboard, LayoutTemplate, LineChart, Users, UsersRound, WalletCards } from 'lucide-react';
 import { adminService } from '../../services/adminService';
 import { useAuthStore } from '../../store/authStore';
 import { Spinner } from '../../components/ui/Spinner';
@@ -16,13 +16,16 @@ export const NAV = [
   { to: '/admin/users', label: 'Users', icon: Users },
   { to: '/admin/templates', label: 'Templates', icon: LayoutTemplate, full: true },
   { to: '/admin/credits', label: 'Credit Management', icon: WalletCards },
+  { to: '/admin/ai-usage', label: 'AI Usage', icon: Cpu, full: true },
   { to: '/admin/plans', label: 'Subscriptions & Plans', icon: CreditCard, full: true },
   { to: '/admin/analytics', label: 'Analytics', icon: LineChart, full: true },
   { to: '/admin/notifications', label: 'Notifications', icon: Bell, badge: true },
-  { to: '/admin/admins', label: 'Admin Management', icon: UsersRound, full: true }
+  { to: '/admin/admins', label: 'Admin Management', icon: UsersRound, full: true, root: true }
 ];
 export const isSupportAdmin = (user) => user?.role === 'ADMIN' && user?.isRootAdmin !== true && user?.isRoot !== true && user?.adminRole === 'support';
-export const navFor = (user) => NAV.filter((item) => !(item.full && isSupportAdmin(user)));
+const isRootUser = (user) => user?.isRootAdmin === true || user?.isRoot === true;
+// `root: true` areas (administrators and support admins) are for the root administrator only.
+export const navFor = (user) => NAV.filter((item) => !(item.full && isSupportAdmin(user)) && !(item.root && !isRootUser(user)));
 
 // Unread notification count, shared with the main sidebar (the admin pages now live inside the same app shell).
 export const useAdminUnread = create((set) => ({ unread: 0, setUnread: (unread) => set({ unread }) }));
@@ -63,6 +66,7 @@ export default function AdminLayout() {
 
   // A Support admin who opens a full-admin page (typed address, old bookmark) goes back to the dashboard.
   if (isSupportAdmin(state.admin) && NAV.some((item) => item.full && pathname.startsWith(item.to))) return <Navigate to="/admin" replace />;
+  if (!isRootUser(state.admin) && NAV.some((item) => item.root && pathname.startsWith(item.to))) return <Navigate to="/admin" replace />;
   const refreshUnread = () => adminService.unreadCount().then(({ unread }) => setUnread(unread)).catch(() => {});
   return (
     <AdminContext.Provider value={{ admin: state.admin, unread: state.unread, refreshUnread }}>

@@ -7,7 +7,7 @@ import { PrimaryButton, GhostButton, Spinner, ink, muted, line } from './ui';
 import VoiceInputButton from './VoiceInputButton';
 import { sectionEditScript } from './sectionEditScripts';
 import { sectionOutline } from './sectionOutline';
-import { pagePhotos, matchSection, parseYouTubeUrl } from './panelLogic';
+import { pagePhotos, matchSection, parseYouTubeUrl, cleanSource, pageAnchorLine } from './panelLogic';
 import { useImageSrc } from './imageUtils';
 import { IMAGE_BUTTON_SCRIPT, YOUTUBE_STILL_SCRIPT } from './previewScripts';
 import ImageChangeModal from './ImageChangeModal';
@@ -46,6 +46,9 @@ export default function SectionEditModal({ payload, onClose }) {
   const { activeSiteId, activePageId, pageSections, job, regenerate, cancelJob, busy, flash, previewKey, images, selection, uploads, uploadFiles, toggleImage, clearSelection } = store;
   const running = job && !['completed', 'failed', 'cancelled'].includes(job.status);
   const sections = Array.isArray(pageSections[activePageId]) ? pageSections[activePageId] : [];
+  // Where this section is in the page's own file (from the preview's component identity): it is matched by that line first.
+  const pagePath = (store.pages || []).find((item) => item.id === activePageId)?.componentPath || '';
+  const anchorLine = pageAnchorLine(payload.source, pagePath);
   const [edits, setEdits] = useState([]);
   const [prompt, setPrompt] = useState('');
   const [saving, setSaving] = useState(false);
@@ -74,13 +77,13 @@ export default function SectionEditModal({ payload, onClose }) {
   const match = useMemo(() => {
     const key = `${payload.domId || ''}|${payload.name || ''}|${payload.index ?? ''}`;
     if (known.current?.key !== key) known.current = null; // another section was opened
-    const found = matchSection(sections, { domId: payload.domId || '', name: payload.name || '', index: Number.isInteger(payload.index) ? payload.index : -1, html: payload.html || '' });
+    const found = matchSection(sections, { domId: payload.domId || '', name: payload.name || '', index: Number.isInteger(payload.index) ? payload.index : -1, html: payload.html || '', anchorLine });
     // The preview and the server name a section differently: when both count the same number of blocks, the position tells which it is.
     const byPosition = found < 0 && Number.isInteger(payload.index) && payload.index >= 0 && payload.total > 0 && payload.total === sections.length ? payload.index : -1;
     const at = found >= 0 ? found : byPosition;
     if (at >= 0) known.current = { key, number: at + 1, item: sections[at] };
     return known.current;
-  }, [payload, sections]);
+  }, [payload, sections, anchorLine]);
   const title = match?.item?.name || payload.name || 'This section';
 
   // The sandboxed section frame cannot start YouTube, so the pop-up plays it itself, behind the (see-through) frame.
@@ -91,7 +94,7 @@ export default function SectionEditModal({ payload, onClose }) {
     const onMessage = (event) => {
       if (!frame.current || event.source !== frame.current.contentWindow) return;
       const data = event.data || {};
-      if (data.type === 'sec-edit-change') setEdits(Array.isArray(data.edits) ? data.edits.map((item) => ({ old: String(item.old || ''), next: String(item.next || '') })) : []);
+      if (data.type === 'sec-edit-change') setEdits(Array.isArray(data.edits) ? data.edits.map((item) => ({ old: String(item.old || ''), next: String(item.next || ''), source: cleanSource(item.source) })) : []);
       if (data.type === 'sec-edit-height') setHeight(Math.max(120, Math.min(Number(data.height) || 160, 4000)));
       if (data.type === 'sec-edit-ready') setReady(true);
       if (data.type === 'studio-image-edit') setImageEdit({ src: String(data.src || ''), alt: String(data.alt || ''), width: Number(data.width) || 0, height: Number(data.height) || 0 });
@@ -178,7 +181,7 @@ export default function SectionEditModal({ payload, onClose }) {
     const state = useTemplateStudioStore.getState();
     let list = Array.isArray(state.pageSections[state.activePageId]) ? state.pageSections[state.activePageId] : [];
     if (!list.length) { await state.loadSections?.(state.activePageId); const next = useTemplateStudioStore.getState(); list = Array.isArray(next.pageSections[next.activePageId]) ? next.pageSections[next.activePageId] : []; }
-    const found = matchSection(list, { domId: payload.domId || '', name: payload.name || '', index: Number.isInteger(payload.index) ? payload.index : -1, html: payload.html || '' });
+    const found = matchSection(list, { domId: payload.domId || '', name: payload.name || '', index: Number.isInteger(payload.index) ? payload.index : -1, html: payload.html || '', anchorLine });
     const at = found >= 0 ? found : (Number.isInteger(payload.index) && payload.index >= 0 && payload.total > 0 && payload.total === list.length ? payload.index : -1);
     if (at >= 0) return list[at];
     // The names in the preview and in the code do not agree: the section is found by the texts it shows.
@@ -255,7 +258,7 @@ export default function SectionEditModal({ payload, onClose }) {
     const failed = [];
     const saved = [];
     for (const item of changed) {
-      try { await templateSiteService.editText(activeSiteId, activePageId, { oldText: item.old, newText: item.next }); saved.push(item); }
+      try { await templateSiteService.editText(activeSiteId, activePageId, { oldText: item.old, newText: item.next, ...(item.source ? { source: item.source } : {}) }); saved.push(item); }
       catch (error) { failed.push({ text: item.old, reason: apiMessage(error, 'The text could not be saved.') }); }
     }
     if (saved.length) { useTemplateStudioStore.setState((state) => ({ previewKey: state.previewKey + 1 })); useTemplateStudioStore.getState().loadRevisions?.(activePageId); }
@@ -274,7 +277,7 @@ export default function SectionEditModal({ payload, onClose }) {
       const photoEntries = chosenPhotos.map((image) => (image.kind === 'video'
         ? { path: image.path, placement: 'background', note: `Play this video as the background of the section "${String(title).replace(/"/g, "'")}" (only that section)` }
         : { path: image.path, placement: 'section', note: `For the section "${String(title).replace(/"/g, "'")}"` }));
-      started = await regenerate(instruction, photoEntries, title);
+      started = await regenerate(instruction, photoEntries, title, null, payload.source || null);
       if (started) { clearSelection?.(); setApplying(true); setUpdated(false); }
     }
     setSaving(false);

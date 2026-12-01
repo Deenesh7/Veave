@@ -47,7 +47,7 @@ export function StudioLivePreview({
 
   // Tell the workspace which element is selected (or that the selection was cleared) so the prompt can mention it.
   const selectionKey = selectedElement
-    ? (selectedElement.elementId || `${selectedElement.selector}|${selectedElement.text}`)
+    ? `${selectedElement.elementId || `${selectedElement.selector}|${selectedElement.text}`}|${selectedElement.selectionScope || 'element'}`
     : null;
   useEffect(() => {
     onElementSelected?.(selectionKey ? selectedElement : null);
@@ -109,6 +109,8 @@ export function StudioLivePreview({
         if (onTextUpdate && oldText && newText) {
           onTextUpdate(oldText, newText);
         }
+      } else if (e.data?.type === 'veave-component-registry') {
+        if (e.data.registry) useVisualEditorStore.getState().setComponentRegistry(e.data.registry);
       } else if (inspectionEnabled && e.data?.type === 'visual-element-selected') {
         setSelectedElement(e.data.element);
       } else if (e.data?.type === 'clear-inspect-selection') {

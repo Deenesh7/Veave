@@ -3,6 +3,7 @@ import { useVisualEditorStore } from './visualEditorStore';
 
 export function ElementSelector({
   onSelectParent,
+  onSelectParentComponent,
   onDeleteSelected,
   onDuplicateSelected,
   onUndo,
@@ -31,6 +32,12 @@ export function ElementSelector({
         return;
       }
 
+      // Shift+Escape -> Select the parent React component (never a DOM parent inside the same component)
+      if (e.key === 'Escape' && e.shiftKey && onSelectParentComponent && selectedElement) {
+        onSelectParentComponent();
+        return;
+      }
+
       // Escape -> Select parent element or deselect
       if (e.key === 'Escape') {
         if (onSelectParent && selectedElement) {
@@ -55,7 +62,7 @@ export function ElementSelector({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedElement, onSelectParent, onDeleteSelected, onDuplicateSelected, onUndo, onRedo, setSelectedElement]);
+  }, [selectedElement, onSelectParent, onSelectParentComponent, onDeleteSelected, onDuplicateSelected, onUndo, onRedo, setSelectedElement]);
 
   return null;
 }

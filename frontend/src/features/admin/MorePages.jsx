@@ -1,10 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Download, Trash2 } from 'lucide-react';
+import { Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { adminService, adminError } from '../../services/adminService';
 import { toast } from '../../store/toastStore';
 import { Async, Badge, Btn, Card, ConfirmDialog, EmptyState, Field, Input, Modal, Page, Pagination, Select, Stat, StatusBadge, Table, TableSkeleton, Td, Th, useAsync, ago, dateOnly, dateTime, fmt } from './ui';
-import { BarChart, LineChart, RankedBars } from './charts';
 import { useAdmin } from './AdminLayout';
 
 /* ------------------------------ Subscriptions & plans ------------------------------ */
@@ -23,7 +22,7 @@ export function PlansPage() {
             <div className="grid gap-4 lg:grid-cols-3">
               {plans.map((plan) => (
                 <Card key={plan.name} title={<span className="flex items-center gap-2">{plan.name}{plan.customised ? <Badge tone="amber">Customised</Badge> : null}</span>}>
-                  <p className="font-serif text-3xl">{plan.price ? `₹${fmt(plan.price)}` : 'Free'}<span className="text-sm text-[#7A7366]">{plan.price ? ' / month' : ''}</span></p>
+                  <p className="font-sans text-3xl font-semibold tabular-nums">{plan.price ? `₹${fmt(plan.price)}` : 'Free'}<span className="text-sm text-[#7A7366]">{plan.price ? ' / month' : ''}</span></p>
                   <dl className="mt-3 space-y-1.5 text-sm">
                     {[['Credits per cycle', fmt(plan.credits)], ['Monthly credits', fmt(plan.monthlyCredits)], ['Yearly credits', fmt(plan.yearlyCredits)], ['Monthly tokens', fmt(plan.monthlyTokens)], ['Projects', fmt(plan.maxProjects)], ['Storage', `${fmt(plan.storageGB)} GB`]].map(([label, value]) => <div key={label} className="flex justify-between"><dt className="text-[#7A7366]">{label}</dt><dd className="font-medium">{value}</dd></div>)}
                   </dl>
@@ -85,48 +84,7 @@ function PlanTransactions() {
 
 /* ------------------------------ Analytics ------------------------------ */
 
-export function AnalyticsPage() {
-  const [range, setRange] = useState({ days: '30', from: '', to: '' });
-  const params = range.from || range.to ? { from: range.from, to: range.to } : { days: range.days };
-  const state = useAsync(() => adminService.analytics(params), [range.days, range.from, range.to]);
-  const [exporting, setExporting] = useState('');
-  const exportReport = async (report) => {
-    setExporting(report);
-    try { await adminService.download(adminService.analyticsExportUrl({ ...params, report }), `${report}.csv`); }
-    catch (error) { toast.error(adminError(error, 'The export failed.')); } finally { setExporting(''); }
-  };
-  return (
-    <Page title="Analytics" subtitle="Credits, generation activity and subscriptions for the period you choose."
-      actions={<><Select value={range.from || range.to ? 'custom' : range.days} onChange={(event) => setRange(event.target.value === 'custom' ? { ...range, from: new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10), to: new Date().toISOString().slice(0, 10) } : { days: event.target.value, from: '', to: '' })} className="w-auto" aria-label="Period"><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last year</option><option value="custom">Custom range</option></Select>
-        {range.from || range.to ? <><Input type="date" value={range.from} onChange={(event) => setRange({ ...range, from: event.target.value })} className="w-auto" aria-label="From" /><Input type="date" value={range.to} onChange={(event) => setRange({ ...range, to: event.target.value })} className="w-auto" aria-label="To" /></> : null}</>}>
-      <Async state={state} errorFallback={(error) => adminError(error)} skeleton={<div className="grid grid-cols-2 gap-3 lg:grid-cols-5">{Array.from({ length: 5 }, (_, i) => <div key={i} className="h-24 animate-pulse rounded-xl bg-[#EFEBE1]" />)}</div>}>
-        {(data) => (
-          <>
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-              <Stat label="Distributed" value={fmt(data.credits.distributed)} hint="In this period" />
-              <Stat label="Consumed" value={fmt(data.credits.consumed)} tone="red" hint="In this period" />
-              <Stat label="Remaining with users" value={fmt(data.credits.remaining)} tone="blue" hint="Right now" />
-              <Stat label="Average per user" value={fmt(data.credits.averageConsumptionPerUser)} tone="amber" hint="Credits consumed" />
-              <Stat label="Accounts" value={fmt(data.credits.users)} tone="purple" />
-            </div>
-            <div className="grid gap-4 lg:grid-cols-2">
-              <Card title="User growth" action={<Btn size="sm" onClick={() => exportReport('growth')} busy={exporting === 'growth'}><Download className="h-3.5 w-3.5" />CSV</Btn>}><LineChart data={data.userGrowth} series={[{ key: 'total', label: 'Total users', color: '#2F4A35' }, { key: 'users', label: 'New users', color: '#C08A2B' }]} /></Card>
-              <Card title="Daily credit consumption" action={<Btn size="sm" onClick={() => exportReport('consumption')} busy={exporting === 'consumption'}><Download className="h-3.5 w-3.5" />CSV</Btn>}><LineChart data={data.dailyCredits} series={[{ key: 'credits', label: 'Credits used', color: '#A4493A' }]} /></Card>
-              <Card title="Monthly credit consumption"><BarChart data={data.monthlyCredits} xKey="month" yKey="credits" color="#A4493A" /></Card>
-              <Card title="Daily website generations" action={<Btn size="sm" onClick={() => exportReport('generations')} busy={exporting === 'generations'}><Download className="h-3.5 w-3.5" />CSV</Btn>}><LineChart data={data.generations} series={[{ key: 'websites', label: 'Websites created', color: '#2F4A35' }, { key: 'completed', label: 'Jobs completed', color: '#2F4E78' }, { key: 'failed', label: 'Jobs failed', color: '#A4493A' }]} /></Card>
-              <Card title="Monthly website generations"><BarChart data={data.monthlyGenerations} xKey="month" yKey="websites" color="#2F4A35" /></Card>
-              <Card title="Subscription distribution" action={<Btn size="sm" onClick={() => exportReport('subscriptions')} busy={exporting === 'subscriptions'}><Download className="h-3.5 w-3.5" />CSV</Btn>}><RankedBars rows={data.subscriptions} labelKey="plan" valueKey="users" suffix=" users" color="#2F4E78" /></Card>
-              <Card title="Most popular templates" action={<Btn size="sm" onClick={() => exportReport('templates')} busy={exporting === 'templates'}><Download className="h-3.5 w-3.5" />CSV</Btn>}><RankedBars rows={data.popularTemplates} labelKey="name" valueKey="websites" suffix=" sites" /></Card>
-              <Card title="Most active users" action={<Btn size="sm" onClick={() => exportReport('users')} busy={exporting === 'users'}><Download className="h-3.5 w-3.5" />CSV</Btn>} pad={false}>
-                {data.mostActiveUsers.length ? <div className="px-3 pb-3"><Table><thead><tr><Th>User</Th><Th>Plan</Th><Th className="text-right">Credits used</Th></tr></thead><tbody>{data.mostActiveUsers.map((user) => <tr key={user.userId}><Td><Link className="font-medium text-[#2F4A35] hover:underline" to={`/admin/users/${user.userId}`}>{user.name || user.email}</Link></Td><Td>{user.plan}</Td><Td className="text-right tabular-nums">{fmt(user.credits)}</Td></tr>)}</tbody></Table></div> : <EmptyState title="No usage in this period" />}
-              </Card>
-            </div>
-          </>
-        )}
-      </Async>
-    </Page>
-  );
-}
+export { default as AnalyticsPage } from './AnalyticsPage';
 
 /* ------------------------------ Notifications ------------------------------ */
 

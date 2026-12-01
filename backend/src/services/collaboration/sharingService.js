@@ -5,7 +5,7 @@ const Group = require('../../models/Group');
 const GroupMembership = require('../../models/GroupMembership');
 const User = require('../../models/User');
 const { AppError, NotFoundError, ValidationError, ForbiddenError, ConflictError } = require('../../utils/errors');
-const { notify, audit, sid, isSupportAdmin } = require('./support');
+const { notify, audit, sid } = require('./support');
 const access = require('./projectAccess');
 const { requireMember, ADMIN_ROLES, userId } = require('./groupService');
 
@@ -200,17 +200,10 @@ async function createGroupProject(user, groupId, { name, description = '', permi
 
 /**
  * Makes a member of the group an admin of one of the group's projects (or takes that role away).
- * Who may: the group's owner and admins, or a support admin. The person must be an active member of the group and not the project's owner.
+ * Who may: the group's owner and admins. The person must be an active member of the group and not the project's owner.
  */
 async function setProjectAdmin(user, groupId, projectId, targetUserId, enable) {
-  let group;
-  if (isSupportAdmin(user)) {
-    if (!mongoose.isValidObjectId(groupId)) throw new NotFoundError('Group');
-    group = await Group.findById(groupId);
-    if (!group) throw new NotFoundError('Group');
-  } else {
-    ({ group } = await requireMember(user, groupId, { roles: ADMIN_ROLES }));
-  }
+  const { group } = await requireMember(user, groupId, { roles: ADMIN_ROLES });
   if (!mongoose.isValidObjectId(projectId) || !mongoose.isValidObjectId(targetUserId)) throw new NotFoundError('Project');
   const shared = await ProjectSharing.exists({ projectId, groupId, targetType: 'group' });
   const project = shared && await Project.findOne({ _id: projectId, status: 'active' }).select('name userId').lean();

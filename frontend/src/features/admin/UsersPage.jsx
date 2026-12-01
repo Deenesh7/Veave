@@ -134,9 +134,26 @@ export function UserDetailPage() {
 
 const Row = ({ label, children }) => <div className="flex justify-between gap-4 border-b border-[#EFEBE1] py-2 text-sm last:border-0"><dt className="text-[#7A7366]">{label}</dt><dd className="text-right font-medium text-[#2B2823]">{children}</dd></div>;
 
+function AiUsageCard({ id }) {
+  const state = useAsync(() => adminService.userAiUsage(id, { days: 0 }), [id]);
+  return (
+    <Card title="AI usage (all time)">
+      <Async state={state} errorFallback={(error) => adminError(error)} skeleton={<TableSkeleton rows={4} />}>
+        {({ totals, models }) => (
+          <dl>
+            <Row label="Credits used">{fmt(totals.creditsUsed)}</Row><Row label="OpenRouter cost">${totals.costUsd.toFixed(totals.costUsd >= 1 ? 2 : 4)}</Row><Row label="Requests">{fmt(totals.requests)}</Row><Row label="Tokens">{fmt(totals.totalTokens)}</Row>
+            {models.slice(0, 3).map((row) => <Row key={row.model} label={row.model}>${row.costUsd.toFixed(row.costUsd >= 1 ? 2 : 4)} · {fmt(row.requests)} requests</Row>)}
+          </dl>
+        )}
+      </Async>
+    </Card>
+  );
+}
+
 function Overview({ user, stats }) {
   return (
     <div className="grid gap-4 lg:grid-cols-2">
+      <AiUsageCard id={user.id} />
       <Card title="Account"><dl><Row label="Role">{user.role}</Row><Row label="Status">{user.status}</Row><Row label="Registered">{dateTime(user.createdAt)}</Row><Row label="Last sign-in">{dateTime(user.lastLoginAt)}</Row><Row label="Last active">{ago(user.lastActiveAt)}</Row></dl></Card>
       <Card title="Credits & subscription"><dl><Row label="Credit balance">{fmt(user.balance)}</Row><Row label="Plan">{user.plan}</Row><Row label="Subscription status">{user.subscription.status}</Row><Row label="Billing cycle">{user.subscription.billingCycle}</Row><Row label="Plan allowance">{user.subscription.creditsAllocated ?? '—'}</Row><Row label="Bonus credits">{fmt(user.subscription.bonusCredits)}</Row><Row label="Renews">{user.subscription.renewsAt ? dateOnly(user.subscription.renewsAt) : '—'}</Row></dl></Card>
       <Card title="Usage"><dl><Row label="Template websites">{fmt(stats.websites)}</Row><Row label="Projects">{fmt(stats.projects)}</Row><Row label="Credit transactions">{fmt(stats.transactions)}</Row><Row label="Admin notes">{fmt(stats.notes)}</Row><Row label="Last generation">{stats.lastJob ? `${stats.lastJob.status} · ${ago(stats.lastJob.createdAt)}` : '—'}</Row></dl></Card>

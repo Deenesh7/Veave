@@ -88,7 +88,8 @@ export default function LivePreview({ template, pages = [], theme, onTheme }) {
         </div>
         {/* The site's pages as a tab strip: one line that scrolls sideways instead of wrapping; below tablet it takes its own row. */}
         <div className="order-last col-span-3 min-w-0 md:order-none md:col-span-1" role="group" aria-label="Preview page">
-          <div className="flex items-center gap-1 overflow-x-auto md:justify-center [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {/* Auto margins centre the tabs when they fit; unlike justify-center they never push the first tab out of reach when the strip overflows. */}
+          <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] md:[&>button:first-child]:ml-auto md:[&>button:last-child]:mr-auto [&::-webkit-scrollbar]:hidden">
             {pages.map((page) => (
               <button key={page.path} type="button" onClick={() => goTo(page.path)} aria-pressed={pageRoute === page.path} aria-current={pageRoute === page.path ? 'page' : undefined}
                 className={`h-7 shrink-0 whitespace-nowrap rounded-full px-3 text-xs font-medium transition ${pageRoute === page.path ? 'bg-[#5E7B5F] text-white shadow-sm' : `${muted} hover:bg-[#EFEBE1] hover:text-[#2B2823]`}`}>{page.title}</button>

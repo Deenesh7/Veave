@@ -64,11 +64,16 @@ router.put('/plans/:name', adminSensitiveLimiter, requireRootAdmin, c.updatePlan
 
 router.get('/audit-logs', requireFullAdmin, c.auditLogs);
 
+router.get('/ai-usage/summary', requireFullAdmin, c.aiUsageSummary);
+router.get('/ai-usage/users', requireFullAdmin, c.aiUsageUsers);
+router.get('/ai-usage/log', requireFullAdmin, c.aiUsageLog);
+router.get('/users/:id/ai-usage', requireFullAdmin, c.userAiUsage);
+
 router.get('/notifications', c.notifications);
 router.get('/notifications/unread-count', c.unreadCount);
 router.post('/notifications/read', c.markRead);
 
-router.get('/admins', requireFullAdmin, c.listAdmins);
+router.get('/admins', requireRootAdmin, c.listAdmins);
 router.post('/admins', adminSensitiveLimiter, requireRootAdmin, requireStepUp, c.addAdmin);
 router.delete('/admins/:id', adminSensitiveLimiter, requireRootAdmin, requireStepUp, c.removeAdmin);
 router.patch('/admins/:id/type', adminSensitiveLimiter, requireRootAdmin, requireStepUp, c.setAdminType);

@@ -379,13 +379,52 @@ function extractSections(source, { withRanges = false } = {}) {
 
   found.sort((a, b) => a.index - b.index);
   const seen = new Map();
+  const lineAt = (offset) => text.slice(0, offset).split('\n').length;
   return found.slice(0, 60).map((item, order) => {
     const name = String(item.name || `Section ${order + 1}`).replace(/\s+/g, ' ').trim().slice(0, 120);
     const base = (item.domId || name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'section';
     const count = (seen.get(base) || 0) + 1;
     seen.set(base, count);
-    return { id: count === 1 ? base : `${base}-${count}`, name, kind: item.kind, domId: item.domId, order, ...(withRanges ? { index: item.index, end: item.end } : {}) };
+    // The lines the section's own JSX covers in the page file: the preview's component identity reports a clicked element by its line.
+    const end = item.end ?? jsxElementEnd(text, item.index);
+    return { id: count === 1 ? base : `${base}-${count}`, name, kind: item.kind, domId: item.domId, order, line: lineAt(item.index), endLine: end ? lineAt(end) : lineAt(item.index), ...(withRanges ? { index: item.index, end: item.end } : {}) };
   });
+}
+
+/**
+ * A location the preview reported for a clicked element (component identity: the file and line of its JSX, and the chain of components
+ * around it with the place each one is used). Only well-formed values are kept.
+ */
+function cleanSource(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const file = (value) => (typeof value === 'string' && /^[\w@./ -]{1,300}$/.test(value) && !value.includes('..') ? value.replace(/^\/+/, '') : null);
+  const line = (value) => (Number.isInteger(Number(value)) && Number(value) > 0 && Number(value) < 1e6 ? Number(value) : null);
+  const out = { file: file(raw.file), line: line(raw.line) };
+  if (!out.file || !out.line) return null;
+  const trail = Array.isArray(raw.trail) ? raw.trail.slice(-16).map((item) => ({ name: String(item?.name || '').slice(0, 80), file: file(item?.file), usageFile: file(item?.usageFile), usageLine: line(item?.usageLine) })) : [];
+  return { ...out, component: String(raw.component || '').slice(0, 80) || null, trail };
+}
+
+/** The line in the page's own component file where the clicked element is: its own line there, or where its component is used there. */
+function pageAnchor(source, componentPath) {
+  const clean = cleanSource(source);
+  const path = String(componentPath || '').replace(/^\/+/, '');
+  if (!clean || !path) return null;
+  if (clean.file === path) return clean.line;
+  for (let i = clean.trail.length - 1; i >= 0; i -= 1) if (clean.trail[i].usageFile === path && clean.trail[i].usageLine) return clean.trail[i].usageLine;
+  return null;
+}
+
+/** The section of the page that holds the clicked element, by its position in the page's source (not by its heading), or null. */
+function sectionAtSource(files, page, source) {
+  const line = pageAnchor(source, page?.componentPath);
+  if (!line) return null;
+  const text = String((files || []).find((file) => file.path === page.componentPath)?.content || '');
+  const list = extractSections(text);
+  // The innermost section whose lines hold the anchor (an outer section can contain nested ones).
+  const holding = list.filter((item) => item.line <= line && line <= item.endLine).sort((a, b) => (a.endLine - a.line) - (b.endLine - b.line));
+  const item = holding[0];
+  return item ? { number: item.order + 1, name: item.name, id: item.id, record: null, dataPath: null, records: [] } : null;
 }
 
 /**
@@ -415,7 +454,15 @@ function sectionBlocks(source) {
  * { number, name, record, dataPath, records } (record: the card that was named; records: the names of all the records the section
  * shows, when it shows one element per record), or null when the name cannot be placed.
  */
-function resolveSection(files, page, name) {
+function resolveSection(files, page, name, source = null) {
+  // The exact place of the clicked element in the code decides; the name is the fallback (and adds the card that was opened when it agrees).
+  const placed = source ? sectionAtSource(files, page, source) : null;
+  const named = name ? resolveSectionByName(files, page, name) : null;
+  if (placed) return named && named.number === placed.number ? named : placed;
+  return named;
+}
+
+function resolveSectionByName(files, page, name) {
   const norm = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const byPath = new Map((files || []).map((file) => [file.path, file]));
   const source = String(byPath.get(page.componentPath)?.content || '');
@@ -517,4 +564,4 @@ async function describeSections(site, page) {
   return (await describeSectionItems(site, page)).map((item) => item.name);
 }
 
-module.exports = { resolveSection, extractHeadings, extractSections, sectionBlocks, jsxElementEnd, describeSectionItems, describeSections, listPagesFor, healSampleRoutes, addPage, renamePage, deletePage, reorderPages, MAX_PAGES, assertNoRunningJob, changeFiles, undoFiles, bumpSite, reindex };
+module.exports = { resolveSection, sectionAtSource, pageAnchor, cleanSource, extractHeadings, extractSections, sectionBlocks, jsxElementEnd, describeSectionItems, describeSections, listPagesFor, healSampleRoutes, addPage, renamePage, deletePage, reorderPages, MAX_PAGES, assertNoRunningJob, changeFiles, undoFiles, bumpSite, reindex };
