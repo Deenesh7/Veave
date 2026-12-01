@@ -52,7 +52,7 @@ function defaultAsk() {
 }
 
 /** What pictures to make: [{ subject, section, aspect, alt }] (empty when none are wanted or the plan cannot be made). */
-async function planPictures({ ownerWords, page, sections = [], website = '', records = [], recordsPath = '', focus = '', rewriteFor = '', existing = [], wanted: wantedByIntent, deps = {}, signal }) {
+async function planPictures({ ownerWords, page, sections = [], website = '', records = [], recordsPath = '', focus = '', rewriteFor = '', existing = [], wanted: wantedByIntent, action = '', unnamed = false, deps = {}, signal }) {
   const ask = deps.askPicturePlan || (process.env.OPENROUTER_API_KEY ? defaultAsk() : null);
   if (!ask) return { pictures: [], usage: null };
   const max = rewriteFor ? rewritePictures() : maxPictures();
@@ -93,12 +93,44 @@ async function planPictures({ ownerWords, page, sections = [], website = '', rec
       replaces: existing[Number(item?.replaces) - 1] || null,
       background: item?.background === true || existing[Number(item?.replaces) - 1]?.kind === 'video'
     })).map((item) => (item.background ? { ...item, aspect: '16:9', section: item.section || item.replaces?.section || '' } : item)).filter((item) => item.subject.length >= 8);
-    return { pictures, usage };
+    return { pictures: action === 'replace' || rewriteFor ? asReplacements(pictures, { existing, unnamed: unnamed || Boolean(rewriteFor), ownerWords, website, max }) : pictures, usage };
   } catch (error) {
     if (signal?.aborted) throw error;
     logger.warn(`The pictures for the ${page.name} page could not be planned: ${error.message}`);
     return { pictures: [], usage: null };
   }
+}
+
+// The template's own art and neutral slots: pictures that do not show the website's subject yet.
+const PLACEHOLDER = /(?:\.svg$|placeholder|\/slot-|\/(?:item|card|hero|about|feature|team|gallery)-?\d*\.[a-z]+$)/i;
+
+/**
+ * "Change this image" REPLACES pictures; it never adds one somewhere new. Every planned picture takes the place of a picture the page shows
+ * (the one it names, otherwise the next placeholder, otherwise the next picture); one that has nothing left to replace is dropped. When the
+ * owner named no particular picture, every placeholder picture of the page is replaced (they show nothing of the website yet).
+ */
+function asReplacements(pictures, { existing, unnamed, ownerWords, website, max }) {
+  if (!existing.length) return pictures;
+  const taken = new Set(pictures.map((item) => item.replaces).filter(Boolean));
+  const order = [...existing.filter((item) => PLACEHOLDER.test(item.src)), ...existing.filter((item) => !PLACEHOLDER.test(item.src))];
+  const nextFree = () => { const item = order.find((candidate) => !taken.has(candidate)); if (item) taken.add(item); return item || null; };
+  const out = [];
+  for (const picture of pictures) {
+    const replaces = picture.replaces || nextFree();
+    if (!replaces) continue;
+    out.push({ ...picture, replaces, background: picture.background || replaces.kind === 'video', aspect: replaces.kind === 'computed' ? '4:3' : picture.aspect });
+  }
+  if (unnamed) {
+    // The owner's own words name the subject (the reading added after them is not part of the name).
+    const named = require('../ai/intentUnderstandingService').namedSubject(String(ownerWords || '').split('\n')[0]) || website || 'the website';
+    for (const item of order.filter((candidate) => PLACEHOLDER.test(candidate.src) && !taken.has(candidate))) {
+      if (out.length >= max) break;
+      taken.add(item);
+      const about = /^the card "/.test(item.alt || '') ? item.alt.replace(/^the card "|"$/g, '') : '';
+      out.push({ subject: about ? `${about} at ${named}: a real, natural scene that shows it` : `${named}: a distinct, real-looking scene (picture ${out.length + 1}, each from a different place and angle)`, section: item.section || '', record: item.record || '', recordsPath: item.recordsPath || '', aspect: item.kind === 'video' ? '16:9' : '4:3', alt: about ? `${about} at ${named}` : named, replaces: item, background: item.kind === 'video' });
+    }
+  }
+  return out;
 }
 
 /**
@@ -150,6 +182,7 @@ const asAttachments = (entries) => entries.filter((entry) => entry.status === 'r
   path: entry.path, name: entry.alt || entry.subject, kind: 'image', mime: entry.placeholder ? 'image/svg+xml' : 'image/jpeg', width: entry.width || 0, height: entry.height || 0, alt: entry.alt, caption: entry.subject, tags: [],
   placement: entry.section ? `section:${entry.section}` : (entry.background ? 'background' : ''), record: entry.record || '', recordsPath: entry.recordsPath || '',
   replaces: entry.replaces?.src || '', replacesKind: entry.replaces?.kind || '',
+  ...(entry.replaces?.kind === 'computed' ? { replacesExpression: entry.replaces.expression, replacesIndexVar: entry.replaces.indexVar, replacesN: entry.replaces.n, replacesOffset: entry.replaces.offset } : {}),
   note: `${entry.placeholder
     ? `PLACEHOLDER: the real picture (${entry.subject}) could not be made, so this neutral placeholder stands in for it. Use it exactly where that picture was asked for${entry.record ? `, as the picture field (image) of the record "${entry.record}" of ${entry.recordsPath || 'its data file'}` : (entry.section ? `, in the "${entry.section}" section` : '')}, with alt="${String(entry.alt || '').replace(/"/g, "'")}". Keep the layout exactly as it would be with the real picture.`
     : entry.record

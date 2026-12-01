@@ -176,6 +176,7 @@ function structuredParts(raw, { intent, operations }) {
     wants_pictures: typeof raw.wants_pictures === 'boolean' ? raw.wants_pictures : pictureOps,
     pictures_only: typeof raw.pictures_only === 'boolean' ? raw.pictures_only : (pictureOps && !otherOps && intent === 'image_replacement'),
     language: str(raw.language, 20) || 'en',
+    picture_action: ['replace', 'add', 'remove'].includes(str(raw.picture_action, 10)) ? str(raw.picture_action, 10) : '',
     quantity: Number.isInteger(Number(raw.quantity)) && Number(raw.quantity) > 0 && Number(raw.quantity) <= 100 ? Number(raw.quantity) : null,
     ...(typeof raw.ai_feature === 'boolean' ? { ai_feature: raw.ai_feature } : {})
   };
@@ -325,6 +326,7 @@ Answer ONE JSON object, nothing else:
  "quantity": the number of items asked for ("add 10 images", "three more cards"), or null,
  "ai_feature": true when the owner wants the WEBSITE to use AI for its visitors (an AI chat box, AI-written answers to visitors' questions); false otherwise,
  "wants_pictures": true when the owner asks for new or different pictures: to add, replace, swap, change or generate them (in any spelling or language); false when pictures are only removed, kept, resized or restyled,
+ "picture_action": "replace" when the owner wants pictures the page already shows to be changed or swapped ("change this image", "better photos"), "add" when new pictures go where there is none now, "remove" when pictures are taken away, "" when pictures are not concerned,
  "pictures_only": true when new pictures are the WHOLE request (nothing else on the page should change),
  "web_research": true only when the owner asks to find real information online,
  "subject": "" or what the page or website should now be ABOUT, only when the instruction names it (for example "Saveetha Medical College"); never a style, a device or a part of the page,

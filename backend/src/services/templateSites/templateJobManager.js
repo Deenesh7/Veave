@@ -139,7 +139,56 @@ function pageMedia(source, files = []) {
       if (name && src && !out.some((item) => item.record === name && item.recordsPath === path)) out.push({ kind: 'card', src, alt: name.slice(0, 120), section: '', record: name, recordsPath: path });
     }
   }
+  // Pictures the page COMPUTES: '/images/item-' + (index + 1) + '.svg' or `/images/item-${index + 1}.svg` (one per card). Each picture the
+  // site really has for that pattern is listed, with the expression, so it can be replaced by code (templateRecordPictures).
+  for (const set of computedPictureSets(text, files)) for (const picture of set.pictures) out.push(picture);
   return out.slice(0, 16);
+}
+
+/**
+ * The titles of the records a computed picture belongs to, in order: the list the code maps over just before the expression
+ * (`collection.items.map((item, index) => ...)`), read from the data file the page imports it from. [] when it cannot be found.
+ */
+function listTitles(text, at, files) {
+  const before = text.slice(Math.max(0, at - 400), at);
+  const list = [...before.matchAll(/([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.map\(/g)].pop()?.[1];
+  if (!list) return [];
+  const [root, ...keys] = list.split('.');
+  const from = new RegExp(`import\\s*\\{[^}]*\\b${root}\\b[^}]*\\}\\s*from\\s*["'](\\.{1,2}\\/data\\/[\\w-]+)`).exec(text)?.[1];
+  const data = from && String(files.find((file) => file.path === `src/data/${from.split('/').pop()}.js`)?.content || '');
+  if (!data) return [];
+  // The object exported as `root`, then each key down to the array.
+  let at2 = data.search(new RegExp(`export\\s+const\\s+${root}\\s*=`));
+  if (at2 < 0) return [];
+  // Keys may be written plain (items:) or quoted like JSON ("items":).
+  for (const key of keys) { const next = data.slice(at2).search(new RegExp(`(?:\\b${key}|["']${key}["'])\\s*:`)); if (next < 0) return []; at2 += next; }
+  const open = data.indexOf('[', at2);
+  if (open < 0) return [];
+  let depth = 0; let end = open;
+  for (; end < data.length; end += 1) { if (data[end] === '[') depth += 1; else if (data[end] === ']') { depth -= 1; if (!depth) break; } }
+  return [...data.slice(open, end).matchAll(/\{[^{}]*?["']?\b(?:title|name|label|heading)["']?\s*:\s*["'`]([^"'`]+)["'`]/g)].map((hit) => hit[1]).slice(0, 24);
+}
+
+/** The picture paths built in code in a page file, with the site's files they resolve to: [{ expression, pictures: [{ kind, src, n, ... }] }]. */
+function computedPictureSets(text, files = []) {
+  const sets = [];
+  const patterns = [
+    // '/images/item-' + (index + 1) + '.svg'   or   '/images/item-' + index + '.jpg'
+    /(["'])(\/(?:images|assets)\/[\w/.-]*?)\1\s*\+\s*\(?\s*([A-Za-z_$][\w$]*)\s*(?:\+\s*(\d+))?\s*\)?\s*\+\s*(["'])(\.[a-z0-9]+)\5/gi,
+    // `/images/item-${index + 1}.svg`
+    /`(\/(?:images|assets)\/[\w/.-]*?)\$\{\s*([A-Za-z_$][\w$]*)\s*(?:\+\s*(\d+))?\s*\}(\.[a-z0-9]+)`/gi
+  ];
+  for (const [i, pattern] of patterns.entries()) {
+    for (const match of text.matchAll(pattern)) {
+      const [expression, prefix, indexVar, offset, suffix] = i === 0 ? [match[0], match[2], match[3], match[4], match[6]] : [match[0], match[1], match[2], match[3], match[4]];
+      const start = Number(offset || 0);
+      const found = files.map((file) => new RegExp(`^public${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\d+)${suffix.replace('.', '\\.')}$`).exec(file.path)).filter(Boolean).map((hit) => Number(hit[1])).sort((a, b) => a - b);
+      if (!found.length || sets.some((set) => set.expression === expression)) continue;
+      const titles = listTitles(text, match.index, files);
+      sets.push({ expression, pictures: found.slice(0, 12).map((n) => ({ kind: 'computed', src: `${prefix}${n}${suffix}`, alt: titles[n - start] ? `the card "${titles[n - start]}"` : `card picture ${n}`, section: '', expression, indexVar, offset: start, n })) });
+    }
+  }
+  return sets;
 }
 
 const briefIsInstruction = (brief) => /\n\n(?:PAGE CONTEXT|PAGE CONTENT|SECTION(?: \d+)? CONTENT|\(The owner)/.test(String(brief || ''));
@@ -1076,7 +1125,7 @@ class TemplateJobManager {
     const named = require('./templateValidationService').namedSections(job.instruction)[0];
     let section = null;
     try { section = named ? require('./templatePageService').resolveSection(files, page, named, job.focusSource || null) : null; } catch { section = null; }
-    const planned = await pictures.planPictures({ ownerWords: read?.normalized_instruction ? `${owner}\n(Meaning: ${read.normalized_instruction})` : owner, wanted: read ? Boolean(read.wants_pictures || rewriteFor) : undefined, page, sections, website: brand || site.name, records: section?.records || [], recordsPath: section?.dataPath || '', focus: section?.name || '', rewriteFor, existing, deps: this.deps, signal });
+    const planned = await pictures.planPictures({ ownerWords: read?.normalized_instruction ? `${owner}\n(Meaning: ${read.normalized_instruction})` : owner, wanted: read ? Boolean(read.wants_pictures || rewriteFor) : undefined, action: read?.picture_action || '', unnamed: Boolean(read && !job.focusSource), page, sections, website: brand || site.name, records: section?.records || [], recordsPath: section?.dataPath || '', focus: section?.name || '', rewriteFor, existing, deps: this.deps, signal });
     await this.noteExtraTokens(job, Number(planned.usage?.total_tokens ?? planned.usage?.totalTokens ?? 0) || 0);
     if (!planned.pictures.length) return [];
     await this.progress(job.jobId, 'processing', `Creating the pictures for this page (${planned.pictures.length})`);
@@ -1416,4 +1465,4 @@ module.exports = new TemplateJobManager();
 module.exports.TemplateJobManager = TemplateJobManager;
 module.exports.INSTANCE_ID = INSTANCE_ID;
 module.exports.FROM = FROM;
-module.exports.__test = { briefIsInstruction, siteContextFor, briefFromPlan, repeatSignature };
+module.exports.__test = { briefIsInstruction, siteContextFor, briefFromPlan, repeatSignature, pageMedia, computedPictureSets };

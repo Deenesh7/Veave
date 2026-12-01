@@ -89,7 +89,22 @@ function placeReplacedPictures(files, page, pictures) {
     .map((base) => next.find((file) => withoutExt(file.path) === base && /^src\/data\//.test(file.path)))
     .filter((file) => file && !sharedWith(next, file.path, page.componentPath).length).map((file) => file.path);
   const candidates = [page.componentPath, ...ownData];
-  for (const picture of pictures.filter((item) => item.replaces && item.replacesKind !== 'video')) {
+  // Pictures the page computes per card ('/images/item-' + (index + 1) + '.svg'): the expression becomes a lookup in the new pictures
+  // (card N gets its own), falling back to the old path for a card that has none.
+  const computed = new Map();
+  for (const picture of pictures.filter((item) => item.replacesKind === 'computed' && item.replacesExpression && item.replacesIndexVar)) {
+    computed.set(picture.replacesExpression, [...(computed.get(picture.replacesExpression) || []), picture]);
+  }
+  for (const [expression, group] of computed) {
+    const file = next.find((item) => item.path === page.componentPath);
+    if (!file || !String(file.content).includes(expression)) { missing.push(...group); continue; }
+    const list = [];
+    for (const picture of group) list[Number(picture.replacesN) - Number(picture.replacesOffset || 0)] = picture.path;
+    const lookup = `([${Array.from(list, (item) => (item ? JSON.stringify(item) : 'null')).join(', ')}][${group[0].replacesIndexVar}] || ${expression})`;
+    next = next.map((item) => (item.path === page.componentPath ? { ...item, content: item.content.split(expression).join(lookup) } : item));
+    placed.push(...group.map((picture) => picture.path));
+  }
+  for (const picture of pictures.filter((item) => item.replaces && !['video', 'computed'].includes(item.replacesKind))) {
     const quoted = new RegExp(`(["'\`])${picture.replaces.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\1`, 'g');
     const where = candidates.find((candidate) => quoted.test(String(next.find((file) => file.path === candidate)?.content || '')));
     if (!where) { missing.push(picture); continue; }
