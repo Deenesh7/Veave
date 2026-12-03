@@ -7,7 +7,7 @@ import { validatePhotoFile, isVideoFile, matchSection, wholeSectionNote, parseYo
 import { useImageSrc } from './imageUtils';
 
 // The address the website names for a picture: the preview serves the site's files under /api/preview-assets/<token>/…, the code names them as /…
-const pathInCode = (src) => {
+export const pathInCode = (src) => {
   const match = /\/api\/preview-assets\/[a-f0-9]+(\/[^?#]*)/i.exec(src || '');
   if (match) { try { return decodeURI(match[1]); } catch { return match[1]; } }
   return String(src || '').split(/[?#]/)[0];

@@ -51,7 +51,8 @@ function judge(asset, { page, section, type, siteName = '', officialUrl = '', re
     if (type === 'none') reasons.push('this section does not call for a picture');
   }
   // Evidence-based relevance: subject, institution, photograph or illustration, source, identity. Not the search keywords.
-  if (type !== 'none') {
+  // A picture the owner approved was reviewed by a person: its relevance is not judged again (its size, shape and repeats still are).
+  if (type !== 'none' && !asset.userApproved) {
     assessment = relevance.assess(asset, { type, section, page, siteName, officialUrl });
     if (assessment.verdict === 'rejected') {
       for (const reason of assessment.reasons) if (!reasons.includes(reason)) reasons.push(reason);

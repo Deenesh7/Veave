@@ -252,7 +252,7 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
   const wantsFacts = webResearch.enabled(deps) && (readByModel ? Boolean(intentResult.intent.web_research) : (Boolean(intentResult?.intent.web_research) || require('../ai/intentUnderstandingService').asksForWebResearch(text)));
   if (wantsFacts) {
     onState('generating', 'Searching the web for the facts');
-    research = await timed('web research', () => webResearch.research({ instruction: text, siteName: siteContext?.name || '', brand: brandOf(files), pageName: page.name, signal, deps }));
+    research = await timed('web research', () => webResearch.research({ instruction: text, siteName: siteContext?.name || '', brand: brandOf(files), pageName: page.name, page, existing: existingSectionsOf(files, page), intent: intentResult?.intent || null, signal, deps, onStep: (step) => onState('generating', step) }));
     usage = sumUsage(usage, research.usage);
     logger.info(`Web research for the ${page.name} page: ${research.found ? `${research.items.length} item(s) from ${research.sources.length} page(s)` : `nothing found${research.error ? ` (${research.error})` : ''}`}`);
     try { onResearch(webResearch.summarize(research)); } catch { /* recording is optional */ }
@@ -265,7 +265,7 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
     const organisation = subject || (siteContext?.mode === 'website' ? known : '');
     if (rewriting && organisation && webResearch.namesOrganisation(organisation)) {
       onState('generating', `Searching the web for ${organisation}`);
-      research = await timed('web research', () => webResearch.research({ instruction: webResearch.autoRequest(organisation, page.name), siteName: siteContext?.name || '', brand: brandOf(files), pageName: page.name, signal, deps, auto: true }));
+      research = await timed('web research', () => webResearch.research({ instruction: webResearch.autoRequest(organisation, page.name), siteName: siteContext?.name || '', brand: brandOf(files), pageName: page.name, page, existing: existingSectionsOf(files, page), intent: intentResult?.intent || null, signal, deps, auto: true, organisation, onStep: (step) => onState('generating', step) }));
       usage = sumUsage(usage, research.usage);
       logger.info(`Web research for the ${page.name} page (${organisation}): ${research.found ? `${research.items.length} item(s) from ${research.sources.length} page(s)` : `nothing found${research.error ? ` (${research.error})` : ''}`}`);
       try { onResearch(webResearch.summarize(research)); } catch { /* recording is optional */ }
@@ -307,6 +307,17 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
   const conversion = changeKind === 'conversion';
   const conversionBlock = (() => { if (!conversion) return ''; try { return contentAudit.conversionBlock({ plan: siteContext.plan, page, files, scope, template }); } catch (error) { logger.warn(`The conversion brief for the ${page.name} page was not made: ${error.message}`); return ''; } })();
   if (siteContext?.plan) logger.info(`Change kind for the ${page.name} page: ${changeKind}`);
+  // What the research really found (typed records) and the sections/layouts planned from it. The content gate judges every candidate page
+  // against them: no stand-in content, no figure or name that is not researched, the planned sections built with their layouts.
+  const knowledge = research?.knowledge || null;
+  const architecture = research?.architecture || null;
+  const contentGate = require('./templateContentGate');
+  const contentHealer = require('./templateContentHealer');
+  const gateOn = Boolean(knowledge || policy?.transform || siteContext?.mode === 'website') && !ticked;
+  const researchGiven = [research?.block || '', research?.contact ? JSON.stringify(research.contact) : '', validation.ownerWords(text)].join('\n');
+  const gateProblems = (files, changed = null) => (gateOn ? contentGate.problems({ kb: knowledge, architecture, candidate: files, baseline, page, scope, extraCorpus: researchGiven }) : []);
+  // The facts the page may state: the owner's brief and what the research found (a researched figure is not "a fact nobody provided").
+  const briefWithResearch = [siteContext?.brief || '', research?.block || ''].filter(Boolean).join('\n');
   const promptFor = (repair, current = files) => buildPageMessages({
     template, page, otherPages, instruction: text, ownedFiles: scope.ownedList.map((path) => current.find((file) => file.path === path)).filter(Boolean), sharedFiles, siteWide,
     entityBlock: entity?.block || '', researchBlock: research?.block || '', sectionFiles: scope.sectionFiles || [], attachments, repair, siteContext, intent: intentResult?.intent || null, policy, usageBlock, workList, conversionBlock
@@ -359,7 +370,7 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
   // What the reviewer reads as "the page" for a rewrite: the page's own files and what this change touched. Shared records it displays
   // (another page's data, the departments of the site) are judged file by file against the template, not by the reviewer.
   const reviewedPaths = (changed = []) => [...new Set([...(scope.ownOnly || [page.componentPath]), ...changed.filter((path) => scope.owned.has(path))])];
-  const review = (args) => (deps.reviewIntent || require('./templateIntentReview').reviewIntent)({ instruction: text, focus: focusNames.join(', '), lockedSections: lockedNames, workList, deps, signal, intent: policy ? intentResult.intent : null, research: research && !research.auto ? { found: research.found, organisation: research.organisation || '', sources: research.sources.map((entry) => entry.url), items: research.items.length } : null, primary: [page.componentPath, ...(scope.ownOnly || [])], wording: policy?.rewrite ? validation.wordingOf(args.candidate, reviewedPaths(args.changedPaths), 9000) : '', site: policy?.rewrite ? websiteLine(siteContext) : '', refinement: Boolean(policy?.refinement), keptShare: policy && !policy.refinement ? keptShare(args) : null, ...args });
+  const review = (args) => (deps.reviewIntent || require('./templateIntentReview').reviewIntent)({ instruction: text, pageShare: ['multiple_pages', 'entire_website'].includes(intentResult?.intent?.scope) || intentResult?.intent?.intent === 'website_wide_change' ? page.name : null, focus: focusNames.join(', '), lockedSections: lockedNames, workList, deps, signal, intent: policy ? intentResult.intent : null, research: research && !research.auto ? { found: research.found, organisation: research.organisation || '', sources: research.sources.map((entry) => entry.url), items: research.items.length } : null, primary: [page.componentPath, ...(scope.ownOnly || [])], wording: policy?.rewrite ? validation.wordingOf(args.candidate, reviewedPaths(args.changedPaths), 9000) : '', site: policy?.rewrite ? websiteLine(siteContext) : '', refinement: Boolean(policy?.refinement), keptShare: policy && !policy.refinement ? keptShare(args) : null, ...args });
   let verdict = { met: null };
   let lastSignature = '';
   let repeats = 0;
@@ -418,7 +429,8 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
     }
     candidate = working;
     problems = validation.checkCandidate({ baseline, candidate, scope, page, pages, template, changedPaths, attachments, instruction: text, siteWide, rewrite: siteContext?.mode === 'website', policy, originalFiles: originals })
-      .concat(validation.imageProblems(failed, (entity?.assets || []).filter((asset) => !working.some((file) => textOfFile(file).includes(asset.url)))));
+      .concat(validation.imageProblems(failed, (entity?.assets || []).filter((asset) => !working.some((file) => textOfFile(file).includes(asset.url)))))
+      .concat(gateProblems(candidate));
     // A picture link that cannot be downloaded, still there after a repair: like the incremental editor (which drops unsaveable images),
     // the picture becomes the neutral photo placeholder instead of failing the page, and the owner is told which link was dead.
     if (round >= 1 && failed.length && problems.length && problems.every((item) => item.stage === 'asset' && /could not be downloaded/.test(item.message))) {
@@ -465,7 +477,7 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
     // Right content for THIS website: only once the page is otherwise sound (it is the costly check), and only when the site has a plan.
     // A section the owner ticked or opened is changed in place: the relevance review of the whole page is skipped (it only matters when the page's subject changes).
     if (siteContext?.plan && !problems.length && !/ticked only the section/.test(text)) {
-      const reviewed = await timed('content review', () => semantic.semanticProblems({ plan: siteContext.plan, page, files: candidate, scope, brief: siteContext.brief, deps, signal, baseline, conversion }));
+      const reviewed = await timed('content review', () => semantic.semanticProblems({ plan: siteContext.plan, page, files: candidate, scope, brief: briefWithResearch, deps, signal, baseline, conversion }));
       usage = sumUsage(usage, reviewed.usage);
       problems = problems.concat(reviewed.problems);
     }
@@ -476,9 +488,9 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
       const fixed = contentAudit.rewordLeaks(candidate, problems, siteContext.plan);
       if (fixed.changes.length) {
         const fixedChanged = store.diffFiles(baseline, fixed.files).changed.map((item) => item.path);
-        let again = validation.checkCandidate({ baseline, candidate: fixed.files, scope, page, pages, template, changedPaths: fixedChanged, attachments, instruction: text, siteWide, rewrite: siteContext?.mode === 'website', policy, originalFiles: originals });
+        let again = validation.checkCandidate({ baseline, candidate: fixed.files, scope, page, pages, template, changedPaths: fixedChanged, attachments, instruction: text, siteWide, rewrite: siteContext?.mode === 'website', policy, originalFiles: originals }).concat(gateProblems(fixed.files));
         if (!again.length) {
-          const reviewedAgain = await timed('content review', () => semantic.semanticProblems({ plan: siteContext.plan, page, files: fixed.files, scope, brief: siteContext.brief, deps, signal, baseline, conversion }));
+          const reviewedAgain = await timed('content review', () => semantic.semanticProblems({ plan: siteContext.plan, page, files: fixed.files, scope, brief: briefWithResearch, deps, signal, baseline, conversion }));
           usage = sumUsage(usage, reviewedAgain.usage);
           again = reviewedAgain.problems;
         }
@@ -491,6 +503,26 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
         }
       }
     }
+    // Meaning, not wording: a model reads the new text beside the research facts and flags stand-in or unsupported lines (they are then healed below).
+    if (gateOn && knowledge && !problems.some((item) => !contentHealer.isSoft(item))) {
+      const flagged = await timed('stand-in review', () => contentGate.reviewStandIns({ candidate, baseline, page, scope, ask: deps.askContentJudge, facts: researchGiven, signal }));
+      problems = problems.concat(flagged);
+    }
+    // Self-healing: what code can fix safely (an unused value, a stand-in or unresearched line, a picture frame without a picture) is fixed
+    // here, without another model call. Every check runs again on the healed files; the healing is kept only when it brought no new problem.
+    for (let pass = 0; pass < 2 && problems.some((item) => item.heal); pass += 1) {
+      const healed = contentHealer.heal({ files: candidate, paths: [...scope.owned], problems });
+      if (!healed.changes.length) break;
+      const healedChanged = store.diffFiles(baseline, healed.files).changed.map((item) => item.path);
+      const next = validation.checkCandidate({ baseline, candidate: healed.files, scope, page, pages, template, changedPaths: healedChanged, attachments, instruction: text, siteWide, rewrite: siteContext?.mode === 'website', policy, originalFiles: originals }).concat(gateProblems(healed.files));
+      const was = new Set(problems.map((item) => item.message));
+      if (next.some((item) => item.stage === 'code' && !was.has(item.message)) || !(next.length < problems.length || next.every((item) => was.has(item.message)))) { logger.info(`The ${page.name} page: self-healing was not kept (it would bring new problems).`); break; }
+      logger.info(`The ${page.name} page: self-healed ${healed.changes.length} problem(s) without the model: ${[...new Set(healed.changes.map((item) => item.what))].join('; ')}`);
+      notices.push(`Fixed automatically: ${[...new Set(healed.changes.map((item) => item.what))].join('; ')}.`);
+      candidate = healed.files;
+      changedPaths = healedChanged;
+      problems = next;
+    }
     if (reviewOn && !problems.length && changedPaths.some((path) => scope.owned.has(path))) {
       onState('validating', 'Checking the change against your request');
       const judged = await timed('intent review', () => review({ baseline, candidate, changedPaths }));
@@ -501,7 +533,12 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
     if (!changedPaths.some((path) => scope.owned.has(path))) problems.push(validation.issue('website', 'The instruction produced no change to the page.', { path: page.componentPath, route: page.route, cause: 'The model returned the page unchanged.', action: 'Apply the user instruction to the page for real.' }));
     if (!problems.length) break;
     // Remarks from the relevance reviewer are advice, not a reason to throw the page away: one correction is tried, then the page is kept and flagged for review.
-    if (problems.every((item) => item.stage === 'semantic-review') && (round >= 1 || round === repairRounds)) { reviewNotes = problems; break; }
+    // Polish (pictures, unused code, layout markers) never fails a page: after one repair it is kept as it is and the owner is told.
+    if (problems.every((item) => item.stage === 'semantic-review' || contentHealer.isSoft(item)) && (round >= 1 || round === repairRounds)) {
+      for (const item of problems.filter((entry) => contentHealer.isSoft(entry))) notices.push(`Kept as it is (not a reason to stop): ${String(item.message).slice(0, 220)}`);
+      reviewNotes = problems.filter((item) => !contentHealer.isSoft(item));
+      break;
+    }
     const restart = problems.some((item) => item.stage === 'preserve');
     // The same deterministic problem after a repair: the repair did not touch the code that causes it. The next repair is told so (with the
     // file and text), and after the third identical answer the loop stops instead of paying for repairs that keep failing the same way.
@@ -681,7 +718,7 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
     });
     for (const original of candidate) if (!finalFiles.some((file) => file.path === original.path)) finalFiles = [...finalFiles, original];
     const finalChanged = store.diffFiles(baseline, finalFiles).changed.map((item) => item.path);
-    const finalProblems = validation.checkCandidate({ baseline, candidate: finalFiles, scope, page, pages, template, changedPaths: finalChanged, attachments, instruction: text, siteWide, rewrite: siteContext?.mode === 'website', policy, originalFiles: originals });
+    const finalProblems = validation.checkCandidate({ baseline, candidate: finalFiles, scope, page, pages, template, changedPaths: finalChanged, attachments, instruction: text, siteWide, rewrite: siteContext?.mode === 'website', policy, originalFiles: originals }).concat(gateProblems(finalFiles));
     if (finalProblems.length) throw new PageGenerationError(`The validated version of the ${page.name} page failed the final checks: ${finalProblems[0].message}`, { code: 'FINAL_CHECK_FAILED', issues: finalProblems, report });
     changedPaths = finalChanged;
     // The build's own repairs can undo or alter the change: what is left must still be a change, and still what was asked.
@@ -696,7 +733,24 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
   }
 
   const diff = store.diffFiles(baseline, finalFiles);
-  return { workList, intent: intentEngine.summarize(intentResult, policy), research: require('./templateWebResearch').summarize(research), files: finalFiles, changed: diff.changed, previous: diff.previous, changedPaths: diff.changed.map((item) => item.path), report, usage, attempts, dropped, reviewNotes, autoCorrected, notices, entity: entity ? { found: [...new Set(entity.assets.map((asset) => asset.entity))], missing: entity.missing.map((item) => item.name) } : null };
+  // The page's wording measured against the research it was written from (invented figures and names, filler, repeats). Reported, never hidden.
+  let contentValidation = null;
+  if (research?.contentPlan && research.researchObject) {
+    try {
+      const isHome = page.route === '/' || /^home$/i.test(page.name || '');
+      contentValidation = require('../ai/research/contentValidation').validateContent(finalFiles, { plan: research.contentPlan, research: research.researchObject, organisation: research.organisation || research.researchObject.organization?.name || '', pages: [{ name: page.name, route: isHome ? '/' : page.route, componentPath: page.componentPath }], checkOrganisation: isHome, checkSources: false });
+      for (const issue of contentValidation.issues.slice(0, 8)) logger.warn(`[CONTENT_VALIDATION] ${page.name}: ${issue.severity} ${issue.kind}: ${issue.message}`);
+    } catch (error) { logger.warn(`Content validation of the ${page.name} page could not run: ${error.message}`); }
+  }
+  // The final report of the page: research, content, interface and meaning, each as a check with its result (stored on the job).
+  let knowledgeReport = null;
+  if (knowledge || gateOn) {
+    try {
+      knowledgeReport = { ...(knowledge ? { stats: knowledge.stats, conflicts: knowledge.conflicts.slice(0, 10), dropped: knowledge.dropped.slice(0, 10) } : {}), architecture: architecture ? { sections: architecture.sections.map((spec) => ({ category: spec.category, layout: spec.layout, records: spec.records.length, imageFree: spec.imageFree })), omitted: architecture.dropped } : null, validation: contentGate.finalReport({ kb: knowledge, architecture, candidate: finalFiles, baseline, page, scope, extraCorpus: researchGiven }) };
+      logger.info(`[CONTENT_GATE] ${page.name}: ${knowledgeReport.validation.ok ? 'passed' : `open issues: ${knowledgeReport.validation.issues.slice(0, 3).join(' | ')}`} (${(architecture?.sections || []).length} planned section(s), ${knowledge?.stats?.records || 0} record(s))`);
+    } catch (error) { logger.warn(`The content report of the ${page.name} page could not be made: ${error.message}`); }
+  }
+  return { knowledge: knowledgeReport, contentValidation, workList, intent: intentEngine.summarize(intentResult, policy), research: require('./templateWebResearch').summarize(research), files: finalFiles, changed: diff.changed, previous: diff.previous, changedPaths: diff.changed.map((item) => item.path), report, usage, attempts, dropped, reviewNotes, autoCorrected, notices, entity: entity ? { found: [...new Set(entity.assets.map((asset) => asset.entity))], missing: entity.missing.map((item) => item.name) } : null };
 }
 
 // The build machine reports many small stages, some in parallel ("manifest", "install", "syntax"...): the owner sees a few plain steps
@@ -787,6 +841,14 @@ function repeatedPictures(candidate, baseline, paths) {
   const before = photoCounts(baseline, paths);
   return [...photoCounts(candidate, paths)].filter(([src, count]) => count > 1 && count > (before.get(src) || 0)).map(([src, count]) => ({ src, count }));
 }
+/** The sections the page shows now, with their wording (what the planner decides to retain, update, replace or remove). */
+function existingSectionsOf(files, page) {
+  try {
+    const source = (files.find((file) => file.path === page.componentPath) || {}).content || '';
+    return require('./templatePageService').sectionBlocks(source).map((block) => ({ name: block.name, text: require('./templateContentAudit').visibleText(block.source).slice(0, 300) }));
+  } catch { return []; }
+}
+
 /** Keeps the first use of each repeated photograph and puts the neutral placeholder in the other places. */
 function dedupePictures(candidate, baseline, paths) {
   const repeated = new Set(repeatedPictures(candidate, baseline, paths).map((item) => item.src));

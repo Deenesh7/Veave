@@ -9,6 +9,7 @@
 const sharp = require('sharp');
 const { REVIEW, VIEWPORTS } = require('./layoutCatalog');
 const visualQuality = require('./visualQuality');
+const layoutAlignment = require('./layoutAlignment');
 
 /* Runs inside the page. Everything it returns is plain data. */
 const PAGE_MEASURE = async () => {
@@ -174,7 +175,66 @@ const PAGE_MEASURE = async () => {
     const lastRow = rects.filter((r) => Math.abs(r.top - lastTop) <= 6).length;
     cells.push({ heading: holder ? label(holder) : '', className: classOf(parent), count: kids.length, empty, tracks, firstRow, lastRow, rows: new Set(rects.map((r) => Math.round(r.top / 6))).size, grid: isGrid });
   }
-  return { balance, cells, scrollBlocked, clip, viewport: { width: vw, height: vh }, docHeight, scrollWidth: document.documentElement.scrollWidth, sections, emptyBlocks, paragraphs, images, rows, fontSizes: [...sizes].sort((a, b) => a - b), h1Count: root.querySelectorAll('h1').length, overflowers };
+  // ALIGNMENT: where each section's content really starts and ends, where headings start, whether pictures keep their proportions and
+  // are cropped sensibly, and whether neighbouring content blocks overlap. Evaluated by layoutAlignment.evaluateAlignment.
+  const align = (() => {
+    const out = { sections: [], headings: [], images: [], overlaps: [] };
+    sectionEls.forEach((el, index) => {
+      if (el.matches('header, nav, footer')) return;
+      const e = extentOf(el);
+      if (e.left === null || e.chars + e.images === 0) return;
+      const r = rectOf(el);
+      out.sections.push({ index, heading: label(el), left: Math.round(e.left), right: Math.round(e.right), width: Math.round(e.right - e.left), boxWidth: Math.round(r.width), height: Math.round(r.height), paddingTop: px(getComputedStyle(el).paddingTop), paddingBottom: px(getComputedStyle(el).paddingBottom) });
+    });
+    for (const h of root.querySelectorAll('h1, h2, h3')) {
+      if (out.headings.length >= 40) break;
+      if (!shown(h) || !h.textContent.trim()) continue;
+      const holder = sectionEls.findIndex((el) => el.contains(h));
+      if (holder < 0 || sectionEls[holder].matches('header, nav, footer')) continue;
+      const style = getComputedStyle(h); const r = h.getBoundingClientRect();
+      out.headings.push({ text: h.textContent.trim().slice(0, 50), level: Number(h.tagName[1]), left: Math.round(r.left), right: Math.round(r.right), align: style.textAlign, section: holder, width: Math.round(r.width) });
+    }
+    for (const img of root.querySelectorAll('img')) {
+      if (out.images.length >= 60) break;
+      if (!shown(img) || !img.naturalWidth) continue;
+      const r = img.getBoundingClientRect(); const style = getComputedStyle(img);
+      if (r.width < 90 || r.height < 60) continue;
+      const holder = sectionEls.findIndex((el) => el.contains(img));
+      out.images.push({ src: img.currentSrc || img.src, alt: (img.getAttribute('alt') || '').slice(0, 80), width: Math.round(r.width), height: Math.round(r.height), naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight, fit: style.objectFit, position: style.objectPosition, section: holder, heading: holder >= 0 ? label(sectionEls[holder]) : '' });
+    }
+    // Overlap of neighbouring content blocks (text, buttons, pictures). Absolutely positioned decoration and overlays are intended to overlap.
+    for (const [index, el] of sectionEls.entries()) {
+      if (out.overlaps.length >= 8 || el.matches('header, nav, footer')) continue;
+      const blocks = [];
+      for (const node of el.querySelectorAll('h1,h2,h3,h4,p,a,button,img,li,blockquote')) {
+        if (blocks.length >= 70) break;
+        if (!shown(node)) continue;
+        if (node.closest('[class*="absolute"], [class*="fixed"], [class*="sticky"]') && node.closest('[class*="absolute"], [class*="fixed"], [class*="sticky"]') !== el) continue;
+        let positioned = false;
+        for (let up = node; up && up !== el; up = up.parentElement) { const pos = getComputedStyle(up).position; if (pos === 'absolute' || pos === 'fixed') { positioned = true; break; } }
+        if (positioned) continue;
+        const r = node.getBoundingClientRect();
+        if (r.width < 8 || r.height < 8) continue;
+        blocks.push({ node, r });
+      }
+      for (let i = 0; i < blocks.length && out.overlaps.length < 8; i += 1) {
+        for (let j = i + 1; j < blocks.length; j += 1) {
+          const a = blocks[i]; const b = blocks[j];
+          if (a.node.contains(b.node) || b.node.contains(a.node)) continue;
+          const w = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+          const h = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+          if (w <= 4 || h <= 4) continue;
+          const share = (w * h) / Math.min(a.r.width * a.r.height, b.r.width * b.r.height);
+          if (share < 0.15) continue;
+          const name = (n) => `${n.tagName.toLowerCase()}${n.textContent.trim() ? ` "${n.textContent.trim().replace(/\s+/g, ' ').slice(0, 30)}"` : ''}`;
+          out.overlaps.push({ section: index, heading: label(el), a: name(a.node), b: name(b.node), share: Math.round(share * 100), area: Math.round(w * h) });
+          break;
+        }
+      }
+    }
+    return out;
+  })();
+  return { align, balance, cells, scrollBlocked, clip, viewport: { width: vw, height: vh }, docHeight, scrollWidth: document.documentElement.scrollWidth, sections, emptyBlocks, paragraphs, images, rows, fontSizes: [...sizes].sort((a, b) => a - b), h1Count: root.querySelectorAll('h1').length, overflowers };
 };
 
 /* ------------------------------------------------------------------ evaluation (pure) ------------------------------------------------------------------ */
@@ -311,6 +371,7 @@ function evaluateLayout(measure, viewport = 'desktop', { pageName = '', route = 
   }
   // Visual quality: balance inside sections, grids, pictures.
   for (const found of visualQuality.evaluateQuality(measure, viewport, { pageName, route })) issues.push(found);
+  for (const found of layoutAlignment.evaluateAlignment(measure.align, viewport, { pageName, route, vw: measure.viewport?.width })) issues.push(found);
   return { issues, density };
 }
 

@@ -8,6 +8,7 @@ const { buildContext } = require('../ai/contextManager');
 const { validateActions } = require('../ai/actionValidator');
 const incrementalEditor = require('../ai/incrementalEditor');
 const jobManager = require('../ai/jobManager');
+const { researchForPrompt } = require('../ai/research/promptResearch');
 const { scaffoldReactProject } = require('../project/reactScaffolder');
 const fileManager = require('../project/fileManager');
 const { AppError, NotFoundError, AIError } = require('../../utils/errors');
@@ -16,6 +17,12 @@ const { hydrateFiles } = require('../storage/s3BlobStorage');
 const projectAccess = require('../collaboration/projectAccess');
 
 class AgentService {
+  /** The instruction as the model sees it: when it needs real facts or pictures, the browser research is appended. */
+  async _withResearch(userMessage, project, signal, onStatus) {
+    const found = await researchForPrompt({ prompt: userMessage, projectName: project?.name || '', signal, onStep: onStatus });
+    return found ? `${userMessage}\n\n${found.block}` : userMessage;
+  }
+
   async processMessage(userId, projectId, userMessage, imageBase64 = null, signal, selectedElement = null) {
     signal?.throwIfAborted();
     // Collaborators with edit rights can run the AI on a shared project; viewers and outsiders cannot.
@@ -32,7 +39,7 @@ class AgentService {
 
     conversation.messages.push({ role: 'user', content: userMessage });
 
-    const messages = buildContext(project, conversation, userMessage, { selectedElement });
+    const messages = buildContext(project, conversation, await this._withResearch(userMessage, project, signal), { selectedElement });
     
     const { content, usage } = await openRouterService.generateCompletion(messages);
     
@@ -67,7 +74,7 @@ class AgentService {
     return { message: parsed.message, actions, files: updatedFiles };
   }
 
-  async processStreamingMessage(userId, projectId, userMessage, imageBase64, onChunk, signal, selectedElement = null) {
+  async processStreamingMessage(userId, projectId, userMessage, imageBase64, onChunk, signal, selectedElement = null, onStatus = () => {}) {
     signal?.throwIfAborted();
     // Collaborators with edit rights can run the AI on a shared project; viewers and outsiders cannot.
     await projectAccess.requireProjectAccess(projectId, userId, 'editor');
@@ -83,7 +90,7 @@ class AgentService {
 
     conversation.messages.push({ role: 'user', content: userMessage });
 
-    const messages = buildContext(project, conversation, userMessage, { selectedElement });
+    const messages = buildContext(project, conversation, await this._withResearch(userMessage, project, signal, onStatus), { selectedElement });
     
     const fullContent = await openRouterService.streamCompletion(messages, {}, onChunk);
     

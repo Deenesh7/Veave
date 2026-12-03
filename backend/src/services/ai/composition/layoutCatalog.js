@@ -71,7 +71,7 @@ const REVIEW = {
   minUnbalancedChars: 350,  // short text is allowed to sit on one side
   minUnbalancedHeight: 300,
   minPictureWidth: 140,     // smaller pictures (logos, avatars) are exempt from duplicate checks
-  blocking: ['layout-gap', 'layout-empty', 'layout-overflow-x', 'layout-no-scroll', 'layout-empty-cell', 'layout-image-broken', 'layout-image-duplicate']
+  blocking: ['layout-gap', 'layout-empty', 'layout-overflow-x', 'layout-no-scroll', 'layout-empty-cell', 'layout-image-broken', 'layout-image-duplicate', 'layout-image-distorted', 'layout-overlap']
 };
 
 const VIEWPORTS = { desktop: { name: 'desktop', width: 1440, height: 900 }, tablet: { name: 'tablet', width: 820, height: 1180 }, mobile: { name: 'mobile', width: 390, height: 844 } };

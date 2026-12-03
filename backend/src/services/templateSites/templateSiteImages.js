@@ -25,8 +25,8 @@ async function generateSiteImages({ userId, projectId, plan, deps = {}, signal, 
   const enabled = imageGen.isEnabled(deps);
   const credits = imageGen.creditsPerImage();
   const charge = !deps.skipCreditCheck;
-  // A real photograph is looked for first; only when none fits is one generated. Tests that stub the image model also stub (or skip) this.
-  const searchPhoto = deps.searchPhoto !== undefined ? deps.searchPhoto : (deps.requestImage !== undefined ? null : photoSearch.findPhoto);
+  // A real photograph is looked for first (the browser research's own photographs of the organisation, then the photo search); only when none fits is one generated. Tests that stub the image model also stub (or skip) this.
+  const searchPhoto = deps.searchPhoto !== undefined ? deps.searchPhoto : (deps.requestImage !== undefined ? null : require('./templateBrowserResearch').findPhoto);
   // Every picture the site already has (and every one made in this run) is known, so no new picture repeats one of them.
   const known = await knownPictures(siteFiles, images);
   const taken = { sha256: new Set(known.map((item) => item.sha256).filter(Boolean)), hashes: known.map((item) => item.hash).filter(Boolean) };
@@ -83,6 +83,12 @@ async function generateSiteImages({ userId, projectId, plan, deps = {}, signal, 
       }
       if (entry.status === 'ready') { await progress?.(images, entry); return; }
     }
+    // A real organisation's website shows its real photographs: when none fits a slot, a neutral placeholder stays (an AI picture of "a campus"
+    // would be presented as the organisation's own). TEMPLATE_AI_IMAGES_FOR_ORGS=true allows generated pictures there as before.
+    if (String(process.env.TEMPLATE_AI_IMAGES_FOR_ORGS || 'false').toLowerCase() !== 'true' && deps.requestImage === undefined && require('./templateBrowserResearch').realOrganisationOf(plan, deps)) {
+      entry.status = 'missing'; entry.error = entry.diagnostics?.reason || 'No real photograph of the organisation fits this picture (generated pictures are not used for a real organisation).';
+      await progress?.(images, entry); return;
+    }
     if (!enabled) { entry.status = 'skipped'; entry.error = 'No suitable photo was found and picture generation is not available.'; return; }
     if (stop) { entry.status = 'skipped'; entry.error = stop; return; }
     try {
@@ -127,7 +133,7 @@ async function generateSiteImages({ userId, projectId, plan, deps = {}, signal, 
   await runQueue(images, work, deps.imageConcurrency || QUEUE_CONCURRENCY(), signal);
   await progress?.(images);
   const count = (state) => images.filter((entry) => entry.status === state).length;
-  return { images, ready: count('ready'), failed: count('failed'), skipped: count('skipped'), notes };
+  return { images, ready: count('ready'), failed: count('failed'), skipped: count('skipped'), missing: count('missing'), notes };
 }
 
 const QUEUE_CONCURRENCY = () => Math.max(1, Math.min(6, Number.parseInt(process.env.IMAGE_QUEUE_CONCURRENCY, 10) || 3));

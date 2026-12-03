@@ -454,6 +454,31 @@ export const useTemplateStudioStore = create((set, get) => ({
     } catch (error) { get().flash('error', apiMessage(error, 'We couldn\'t stop it just now. If it is almost done it may finish on its own. Please check again in a moment.')); }
   },
 
+  // Image Research Preview of the running website generation. The decision is saved on the job; the poll shows the result.
+  imageReviewError: null,
+  decideImages: async (body) => {
+    const job = get().job;
+    if (!job) return { ok: false };
+    set({ imageReviewError: null });
+    try {
+      await templateSiteService.decideImages(job.id, body);
+      const res = await templateSiteService.getJob(job.id);
+      if (res.data?.job) set({ job: res.data.job });
+      return { ok: true };
+    } catch (error) { set({ imageReviewError: apiMessage(error, 'That could not be done. Try again.') }); return { ok: false }; }
+  },
+  uploadReviewImage: async (file, section) => {
+    const job = get().job;
+    if (!job || !file) return { ok: false };
+    set({ imageReviewError: null });
+    try {
+      await templateSiteService.uploadReviewImage(job.id, file, section);
+      const res = await templateSiteService.getJob(job.id);
+      if (res.data?.job) set({ job: res.data.job });
+      return { ok: true };
+    } catch (error) { set({ imageReviewError: apiMessage(error, 'The picture could not be uploaded.') }); return { ok: false }; }
+  },
+
   stopPolling: () => { pollRun += 1; },
 
   /** Follows a job until it ends. Survives short network errors; stops for good when the job is gone or no longer yours. */

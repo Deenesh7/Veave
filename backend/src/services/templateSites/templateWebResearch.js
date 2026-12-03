@@ -16,7 +16,7 @@ const enabled = (deps = {}) => (deps.webResearch !== undefined ? Boolean(deps.we
 const SYSTEM = `You research facts on the web for the owner of a website, then report them.
 
 Search the web for what the owner's request needs (for example the programmes a college offers, with their duration and fees). Report ONLY what the pages you found state.
-FIRST decide which organisation the request is about. The owner may misspell its name ("Savitam" for "Saveetha") and the website name may be an abbreviation ("SMC"): use the BRAND ON THE WEBSITE ITSELF and the name in the request to find the exact organisation, with its city or country. Several organisations share an abbreviation (there are many colleges called SMC): never mix them up, never report another organisation's facts, and say which organisation you researched.
+FIRST decide which organisation the request is about. The owner may misspell its name ("Riversde" for "Riverside") and the website name may be an abbreviation ("SMC"): use the BRAND ON THE WEBSITE ITSELF and the name in the request to find the exact organisation, with its city or country. Several organisations share an abbreviation (there are many colleges called SMC): never mix them up, never report another organisation's facts, and say which organisation you researched.
 
 Answer JSON only:
 {"organisation":"the exact full name of the organisation researched","official_website":"its own website address","topic":"what was researched","items":[{"name":"the thing (a programme, a service, a product ...)","facts":{"duration":"as stated","fee":"as stated, with the currency and the period (per year, total)","level":"...","anything else the request asks for":"..."},"source":"the address of the page that states it"}],"notes":"one short sentence: what could not be found"}
@@ -59,7 +59,7 @@ function samesOrganisation(organisation, given) {
   if (!found.length) return false;
   const wanted = new Set(words(given));
   const { distance } = require('../ai/intentUnderstandingService');
-  // A misspelling ("Savitam" for "Saveetha") is corrected by the research, so a close word counts: same first letter, within half its length.
+  // A misspelling ("Riversde" for "Riverside") is corrected by the research, so a close word counts: same first letter, within half its length.
   return found.some((word) => [...wanted].some((other) => other === word || (Math.min(word.length, other.length) >= 6 && word[0] === other[0] && distance(word, other) <= Math.floor(Math.max(word.length, other.length) * 0.5))));
 }
 
@@ -96,25 +96,36 @@ function blockFor({ items, sources, notes, organisation = '', website = '' }, in
   if (!items.length) return auto ? autoUnavailableBlock(notes || 'the search found nothing reliable') : unavailableBlock(notes || 'the search found nothing reliable');
   if (auto) {
     const lines = items.map((item) => `- ${item.name}${Object.keys(item.facts).length ? ` | ${Object.entries(item.facts).map(([key, value]) => `${key}: ${value}`).join(' | ')}` : ''}${item.source ? ` | source: ${item.source}` : ''}`).join('\n').slice(0, 7000);
-    return `WEB RESEARCH (found online just now about ${organisation || 'the organisation the page is for'}${website ? ` (${website})` : ''}, with the page each fact came from):\n${lines}\n${notes ? `Not found: ${text(notes, 240)}\n` : ''}Always write the organisation's correct name${organisation ? ` (${organisation})` : ''}, never a misspelling. USE THESE REAL FACTS to write the page's content (headings, descriptions, the programmes / services / departments it offers, the location and contact details) instead of general wording or placeholders. Show only facts listed here, exactly as written; anything not listed is described in general, truthful words without invented figures, names or dates.`;
+    return `WEB RESEARCH (found online just now about ${organisation || 'the organisation the page is for'}${website ? ` (${website})` : ''}, with the page each fact came from):\n${lines}\n${notes ? `Not found: ${text(notes, 240)}\n` : ''}Always write the organisation's correct name${organisation ? ` (${organisation})` : ''}, never a misspelling. USE THESE REAL FACTS to write the page's content (headings, descriptions, the programmes / services / departments it offers, the location and contact details) instead of general wording or placeholders. Show only facts listed here, exactly as written; anything not listed is left out or described in general, truthful words without invented figures, names or dates; never a stand-in entry, milestone or award.`;
   }
   const lines = items.map((item) => `- ${item.name}${Object.keys(item.facts).length ? ` | ${Object.entries(item.facts).map(([key, value]) => `${key}: ${value}`).join(' | ')}` : ''}${item.source ? ` | source: ${item.source}` : ''}`).join('\n').slice(0, 7000);
   return `WEB RESEARCH (the owner asked to search the web; this was found online just now, with the page each fact came from)${organisation ? ` about ${organisation}${website ? ` (${website})` : ''}` : ''}:\n${lines}\n${notes ? `Not found: ${text(notes, 240)}\n` : ''}The owner may have misspelt the name: always write the organisation's correct name${organisation ? ` (${organisation})` : ''}, never the misspelling.
-USE THESE FACTS for what the owner asked (${text(ownerPart(instruction), 160)}): there are ${items.length} items, and the page lists EVERY one of them (one entry or card per item, never grouped, merged or summarised into general ones), with the facts shown exactly as written here (keep the currency and the unit). Add nothing that is not listed here: where a fact is missing for an item, write "Contact admissions for the current figure" instead of a number. Say where the figures come from in one short line on the page (the site names: ${sources.map((entry) => hostOf(entry.url)).filter(Boolean).slice(0, 3).join(', ') || 'the sources above'}) and that they should be confirmed with the organisation.`;
+USE THESE FACTS for what the owner asked (${text(ownerPart(instruction), 160)}): there are ${items.length} items, and the page lists EVERY one of them (one entry or card per item, never grouped, merged or summarised into general ones), with the facts shown exactly as written here (keep the currency and the unit). Add nothing that is not listed here: where a fact is missing for an item, leave that fact out (show nothing in its place: no stand-in text, no "contact us for the figure"). Say where the figures come from in one short line on the page (the site names: ${sources.map((entry) => hostOf(entry.url)).filter(Boolean).slice(0, 3).join(', ') || 'the sources above'}) and that they should be confirmed with the organisation.`;
 }
 
-const unavailableBlock = (reason) => `WEB RESEARCH: the owner asked to search the web, but ${text(reason, 200)}. Write the page from what is certainly known and never invent a fee, a date, a duration or any other figure: where a figure is needed write "Contact admissions for the current figure". Do not claim that anything was found online.`;
+const unavailableBlock = (reason) => `WEB RESEARCH: the owner asked to search the web, but ${text(reason, 200)}. Write the page from what is certainly known and never invent a fee, a date, a duration or any other figure: leave a figure that is not known out (no stand-in text). Do not claim that anything was found online.`;
 const autoUnavailableBlock = (reason) => `WEB RESEARCH: nothing could be found online about the organisation (${text(reason, 200)}). Write complete, general, truthful content for it without invented figures, names or dates.`;
 
 /**
  * @returns {Promise<{ found: boolean, items: object[], sources: object[], block: string, usage: object|null, error?: string }>}
  */
-async function research({ instruction, siteName = '', brand = '', pageName = '', signal, deps = {}, auto = false } = {}) {
+async function research({ instruction, siteName = '', brand = '', pageName = '', page = null, existing = [], intent = null, signal, deps = {}, auto = false, organisation: named = '', onStep } = {}) {
   const request = ownerPart(instruction);
   const noneBlock = auto ? autoUnavailableBlock : unavailableBlock;
   const key = crypto.createHash('sha1').update(`${auto ? 'auto|' : ''}${siteName}|${brand}|${request}`).digest('hex');
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS && !deps.noCache) return { ...hit.value, usage: null, cached: true };
+  // The browser research first: a real Chromium searches, opens the organisation's pages and reads them (nothing here depends on the
+  // model's built-in web search). When it is off or finds nothing, the model's web search below runs as before.
+  if (!deps.askWebResearch) {
+    const browser = require('./templateBrowserResearch');
+    const subject = named || brand || siteName;
+    const browsed = subject ? await browser.research({ organisation: subject, instruction, request, pageName, page, existing, intent, signal, deps: { ...deps, auto }, normalise, blockFor, samesOrganisation, brand: `${brand} ${siteName}`, onStep }) : null;
+    if (browsed) {
+      cache.set(key, { at: Date.now(), value: browsed });
+      return browsed;
+    }
+  }
   const ask = deps.askWebResearch || (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key' ? defaultAsk() : null);
   if (!ask) return { found: false, items: [], sources: [], block: noneBlock('no search is available right now'), usage: null, error: 'No model is configured.' };
   const startedAt = Date.now();
@@ -162,6 +173,6 @@ function coverage(items, pageText) {
 }
 
 /** A short, storable account of what research did (for the job record). */
-const summarize = (result) => result && ({ organisation: result.organisation || null, found: result.found, items: result.items.length, sources: result.sources.map((entry) => entry.url), error: result.error || null, cached: Boolean(result.cached) });
+const summarize = (result) => result && ({ depth: result.depth || null, knowledge: result.knowledge ? require('../ai/research/knowledgeBase').summarizeKnowledge(result.knowledge) : null, architecture: result.architecture ? { sections: result.architecture.sections.map((spec) => ({ category: spec.category, layout: spec.layout, records: spec.records.length, imageFree: spec.imageFree })), omitted: result.architecture.dropped } : null, organisation: result.organisation || null, found: result.found, items: result.items.length, sources: result.sources.map((entry) => entry.url), error: result.error || null, cached: Boolean(result.cached) });
 
 module.exports = { enabled, autoEnabled, namesOrganisation, autoRequest, coverage, research, summarize, normalise, blockFor, unavailableBlock, ownerPart, samesOrganisation, SYSTEM };

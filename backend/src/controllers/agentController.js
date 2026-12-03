@@ -38,7 +38,7 @@ exports.sendMessage = async (req, res, next) => {
       res.write(`data: ${JSON.stringify({ type: 'chunk', content: chunk })}\n\n`);
     };
 
-    const result = await agentService.processStreamingMessage(userId, projectId, message, imageBase64, onChunk, abortController.signal, selectedElement);
+    const result = await agentService.processStreamingMessage(userId, projectId, message, imageBase64, onChunk, abortController.signal, selectedElement, (text) => { if (!abortController.signal.aborted && !res.writableEnded) res.write(`data: ${JSON.stringify({ type: 'status', message: text, research: true })}\n\n`); });
 
     if (!abortController.signal.aborted) {
       res.write(`data: ${JSON.stringify({ type: 'complete', result })}\n\n`);

@@ -229,7 +229,7 @@ function buildExternalAssetShim(assets, assetBase) {
           if (v && r !== v) nativeSetAttribute.call(el, attr, r);
         });
         var srcset = el.getAttribute('srcset');
-        if (srcset) nativeSetAttribute.call(el, 'srcset', fixSrcset(srcset));
+        if (srcset) { var fixedSet = fixSrcset(srcset); if (fixedSet !== srcset) nativeSetAttribute.call(el, 'srcset', fixedSet); }
         var style = el.getAttribute('style');
         if (style && style.indexOf('url(') !== -1) nativeSetAttribute.call(el, 'style', fixStyle(style));
       }
@@ -292,7 +292,7 @@ function buildPreviewAssetShim(assets) {
           if (v && r !== v) nativeSetAttribute.call(el, attr, r);
         });
         var srcset = el.getAttribute('srcset');
-        if (srcset && srcset.indexOf('assets/') !== -1) nativeSetAttribute.call(el, 'srcset', fixSrcset(srcset));
+        if (srcset && srcset.indexOf('assets/') !== -1) { var fixedSet2 = fixSrcset(srcset); if (fixedSet2 !== srcset) nativeSetAttribute.call(el, 'srcset', fixedSet2); }
         var style = el.getAttribute('style');
         if (style && style.indexOf('assets/') !== -1) nativeSetAttribute.call(el, 'style', fixStyle(style));
       }

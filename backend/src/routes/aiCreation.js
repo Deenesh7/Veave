@@ -40,6 +40,9 @@ router.get('/jobs/:jobId', aiCreationController.getJobStatus);
 router.post('/jobs/:jobId/plan/scrape', aiCreationController.scrapeMorePlanPages);
 router.post('/jobs/:jobId/decision', aiCreationController.decidePlan);
 router.post('/jobs/:jobId/cancel', aiCreationController.cancelJob);
+router.get('/jobs/:jobId/images/:imageId/preview', aiCreationController.previewReviewImage);
+router.post('/jobs/:jobId/images/decision', aiCreationController.decideImages);
+router.post('/jobs/:jobId/images/upload', aiLimiter, upload.single('image'), aiCreationController.uploadReviewImage);
 
 // Stateful Conversation & Generation History Endpoints
 router.get('/conversations/:id', aiCreationController.getConversation);

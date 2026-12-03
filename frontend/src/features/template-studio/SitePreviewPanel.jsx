@@ -8,9 +8,9 @@ import { templateSiteService, apiMessage } from '../../services/templateSiteServ
 import { ASSET_BASE_PLACEHOLDER } from '../../services/previewService';
 import ThemePanel from './ThemePanel';
 import { THEME_LISTENER, TEXT_EDIT_SCRIPT, FOCUS_SCRIPT, IMAGE_BUTTON_SCRIPT, YOUTUBE_LIVE_SCRIPT } from './previewScripts';
-import ImageChangeModal from './ImageChangeModal';
+import ImageChangeModal, { pathInCode } from './ImageChangeModal';
 import { cleanSource } from './panelLogic';
-import { PanelHeader, EmptyState, ErrorNote, IconButton, Spinner, Skeleton, GhostButton, PrimaryButton, ink, muted, line } from './ui';
+import { ConfirmModal, PanelHeader, EmptyState, ErrorNote, IconButton, Spinner, Skeleton, GhostButton, PrimaryButton, ink, muted, line } from './ui';
 
 
 // The assistant a generated website can call: window.VEAVE_AI.ask(question, { topic }) -> Promise<string>. Published websites get the same helper.
@@ -39,6 +39,8 @@ export default function SitePreviewPanel({ className = '' }) {
   const setTextMode = (next) => setTextModeState((value) => { const resolved = typeof next === 'function' ? next(value) : next; writeUi({ textMode: resolved }); return resolved; }); // click text in the page to edit it in the Content column (off: links work as in the real site)
   const textModeRef = useRef(readUi().textMode !== false);
   const [imageEdit, setImageEdit] = useState(null); // the picture opened with its image button: { src, alt, width, height }
+  const [imageRemove, setImageRemove] = useState(null); // the picture whose delete button was pressed: { src, alt }
+  const [removeBusy, setRemoveBusy] = useState(false);
   const [sectionEdit, setSectionEdit] = useState(null); // the section opened with its pen: { name, domId, html, head, ... }
   const scrollRef = useRef(0); // where the visitor was in the page, kept across reloads (a saved change reloads the preview)
   const focusRef = useRef([]);
@@ -209,6 +211,7 @@ export default function SitePreviewPanel({ className = '' }) {
       if (event.data?.type === 'studio-section-html') window.dispatchEvent(new CustomEvent('studio-section-html', { detail: { key: event.data.key, html: String(event.data.html || ''), head: String(event.data.head || ''), htmlClass: String(event.data.htmlClass || ''), bodyClass: String(event.data.bodyClass || '') } }));
       if (event.data?.type === 'studio-nav-section') window.dispatchEvent(new CustomEvent('studio-nav-section', { detail: { domId: String(event.data.domId || ''), name: String(event.data.name || '') } }));
       if (event.data?.type === 'studio-image-edit' && revisionPreview?.status !== 'ready') setImageEdit({ src: String(event.data.src || ''), alt: String(event.data.alt || ''), width: Number(event.data.width) || 0, height: Number(event.data.height) || 0, section: event.data.section && event.data.section.name ? event.data.section : null });
+      if (event.data?.type === 'studio-image-remove' && revisionPreview?.status !== 'ready') setImageRemove({ src: String(event.data.src || ''), alt: String(event.data.alt || '') });
       if (event.data?.type === 'studio-text-deselected') useTemplateStudioStore.getState().setSelectedText(null);
       if (event.data?.type === 'studio-section-edit' && revisionPreview?.status !== 'ready') setSectionEdit({ name: String(event.data.name || ''), domId: String(event.data.domId || ''), index: event.data.index, total: Number(event.data.total) || 0, html: String(event.data.html || ''), head: String(event.data.head || ''), htmlClass: String(event.data.htmlClass || ''), bodyClass: String(event.data.bodyClass || ''), source: cleanSource(event.data.source) });
       if (event.data?.type === 'studio-text-selected' && revisionPreview?.status !== 'ready') useTemplateStudioStore.getState().setSelectedText({ id: event.data.id, text: String(event.data.text || ''), tag: String(event.data.tag || ''), source: cleanSource(event.data.source) });
@@ -326,6 +329,22 @@ export default function SitePreviewPanel({ className = '' }) {
         ) : null}
       </div>
       {imageEdit ? <ImageChangeModal key={imageEdit.src} target={imageEdit} onClose={() => setImageEdit(null)} /> : null}
+      <ConfirmModal open={Boolean(imageRemove)} danger busy={removeBusy} title="Delete this image?" confirmLabel="Delete"
+        message="The image is removed from this page's code and deleted from your library. No AI is used. You can undo it from the page history."
+        onClose={() => { if (!removeBusy) setImageRemove(null); }}
+        onConfirm={async () => {
+          const store = useTemplateStudioStore.getState();
+          setRemoveBusy(true);
+          try {
+            await templateSiteService.removePicture(store.activeSiteId, pathInCode(imageRemove.src));
+            useTemplateStudioStore.setState((state) => ({ previewKey: state.previewKey + 1 }));
+            store.loadImages();
+            store.flash('success', 'The image was deleted from the page and the library.');
+            setImageRemove(null);
+          } catch (failure) {
+            store.flash('error', apiMessage(failure, 'The image could not be deleted.'));
+          } finally { setRemoveBusy(false); }
+        }} />
       {sectionEdit ? <SectionEditModal key={`${sectionEdit.domId}:${sectionEdit.index}:${sectionEdit.name}`} payload={sectionEdit} onClose={() => setSectionEdit(null)} /> : null}
     </section>
   );

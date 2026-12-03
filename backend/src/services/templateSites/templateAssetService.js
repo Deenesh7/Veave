@@ -236,4 +236,66 @@ async function swapImageReference({ user, siteId, fromPath, imageId }) {
   return { photo: uploads.present(await TemplateAsset.findById(asset._id).lean()), replaced: true, pages: touched };
 }
 
-module.exports = { swapImageReference, swapReferences, reapStale, findAsset, readAssetFile, listAssets, updateAsset, removeAsset, replaceAsset, textFiles, usageOf };
+const escapeRe = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The source with every use of `from` taken out: the <img> tag, the CSS url(), or else the quoted address itself (it becomes empty). */
+function stripPicture(content, from) {
+  const re = escapeRe(from);
+  return content
+    .replace(new RegExp(`<img\\b[^<>]*?${re}[^<>]*?>`, 'g'), '')
+    .replace(new RegExp(`,\\s*url\\((['"]?)${re}\\1\\)`, 'g'), '')
+    .replace(new RegExp(`url\\((['"]?)${re}\\1\\)\\s*,\\s*`, 'g'), '')
+    .replace(new RegExp(`url\\((['"]?)${re}\\1\\)`, 'g'), 'none')
+    .replace(new RegExp(`(["'\`])${re}\\1`, 'g'), '$1$1');
+}
+
+/**
+ * Removes one picture from the website without the AI: every place that shows `fromPath` loses it (each changed page gets a revision),
+ * and when it is a library picture and nothing else in the code names it any more, its file and library entry are deleted too.
+ */
+async function removePictureEverywhere({ user, siteId, fromPath }) {
+  const site = await getSite(user, siteId);
+  const from = String(fromPath || '').trim();
+  if (!from || from.length > 600 || /[\r\n<>"'`]/.test(from)) throw new ValidationError('That picture could not be identified.');
+  await assertNoRunningJob(site._id);
+  await adoptLegacyUploads(site._id);
+  const own = await TemplateAsset.find({ siteId: site._id, source: 'upload' }).lean();
+  const asset = own.find((item) => uploads.toPublic(item.projectPath) === from) || null;
+  const twin = asset?.enhancement?.enhancedAssetId ? await TemplateAsset.findOne({ _id: asset.enhancement.enhancedAssetId, siteId: site._id, source: 'enhanced' }).lean() : null;
+  const paths = [from, ...(twin ? [uploads.toPublic(twin.projectPath)] : [])];
+  if (!(await textFiles(site)).some((file) => paths.some((value) => file.content.includes(value))) && !asset) throw new ValidationError('This picture is not written in the site\'s code (it may be drawn by the page itself), so it cannot be removed here.');
+  await require('./templateVersionService').snapshotBefore(site, user, 'Before removing a picture', { operation: 'replace-image' });
+
+  const pages = await TemplatePage.find({ siteId: site._id });
+  let deleteFile = false;
+  const change = await changeFiles(site, (files) => {
+    let next = files.map((file) => (isSource(file) && paths.some((value) => file.content.includes(value)) ? { ...file, content: paths.reduce((text, value) => stripPicture(text, value), file.content) } : file));
+    deleteFile = Boolean(asset) && !next.some((file) => isSource(file) && paths.some((value) => file.content.includes(value)));
+    if (deleteFile) {
+      const gone = new Set([asset.projectPath, ...(twin ? [twin.projectPath] : [])]);
+      next = next.filter((file) => !gone.has(file.path));
+    }
+    return { files: next };
+  });
+  const touched = [];
+  try {
+    for (const page of pages) {
+      const mine = change.changed.filter((file) => file.path === page.componentPath);
+      if (!mine.length) continue;
+      const previous = change.previous.filter((file) => file.path === page.componentPath);
+      await recordPageRevision({ site, page, userId: idOf(user), kind: 'replace-image', instruction: 'Removed a picture', changed: mine, previous, jobId: `remove_${crypto.randomBytes(6).toString('hex')}` });
+      touched.push(String(page._id));
+    }
+  } catch (error) {
+    await undoFiles(site, change);
+    throw error;
+  }
+  if (asset) {
+    if (deleteFile) await TemplateAsset.deleteMany({ _id: { $in: [asset._id, ...(twin ? [twin._id] : [])] } });
+    else await TemplateAsset.updateOne({ _id: asset._id }, { $set: { deletedAt: new Date() } });
+  }
+  await bumpSite(site._id);
+  return { removed: true, pages: touched, libraryId: asset ? String(asset._id) : null, fileDeleted: deleteFile };
+}
+
+module.exports = { removePictureEverywhere, swapImageReference, swapReferences, reapStale, findAsset, readAssetFile, listAssets, updateAsset, removeAsset, replaceAsset, textFiles, usageOf };

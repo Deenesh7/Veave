@@ -7,6 +7,7 @@ import SitePreviewPanel from './SitePreviewPanel';
 import VersionHistory from './VersionHistory';
 import VersionCompare from './VersionCompare';
 import PublishModal from './PublishModal';
+import TemplateImageReview from './TemplateImageReview';
 import { ink, muted, line } from './ui';
 
 const TABS = [['pages', 'Pages'], ['content', 'Content'], ['preview', 'Preview']];
@@ -78,6 +79,7 @@ export default function TemplateStudio() {
           </div>
         </div>
       ) : null}
+      <TemplateImageReview />
       {publishOpen && site ? <PublishModal site={site} working={working} onClose={() => setPublishOpen(false)} /> : null}
     </div>
   );

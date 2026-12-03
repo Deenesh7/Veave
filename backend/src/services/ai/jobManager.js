@@ -82,6 +82,14 @@ const adaptiveLayout = require('./composition/adaptiveLayout');
 const deepState = require('./deep/deepState');
 const imageWorker = require('./workers/imageWorker');
 const researchWorker = require('./workers/researchWorker');
+const browserResearchWorker = require('./workers/browserResearchWorker');
+const promptResearch = require('./research/promptResearch');
+const imageApprovalWorker = require('./workers/imageApprovalWorker');
+const imageResearch = require('./research/imageResearch');
+const assetIsolation = require('./research/assetIsolation');
+const assetValidation = require('./research/assetValidation');
+const contentValidation = require('./research/contentValidation');
+const { ResearchProgress } = require('./research/browser/progress');
 const codeGenerationWorker = require('./workers/codeGenerationWorker');
 const commitWorker = require('./workers/commitWorker');
 const editEngineResult = require('./workers/editEngineResult');
@@ -98,6 +106,15 @@ const { hasRouteDefinition, pageExistsInFiles } = realPageFillWorker;
 const { ValidationWorker, requiresDockerForVisualReference, isAdvisoryRenderFailure } = require('./workers/validationWorker');
 
 // Added to every site-creation request (not clones, which must stay faithful, and not edits).
+const ALIGNMENT_RULES = `ALIGNMENT AND SPACING (MANDATORY; these are checked in a real browser at desktop, tablet and mobile widths, and a site that fails them is repaired):
+- Every section's content sits in the SAME centred container: one max-width (for example max-w-6xl or max-w-7xl) with mx-auto and the same horizontal padding (px-4 sm:px-6 lg:px-8). Only a deliberately full-bleed background may go edge to edge, and its content still uses the container.
+- One vertical rhythm: the same section padding scale everywhere (for example py-16 md:py-24); gaps between a heading, its paragraph and its buttons come from one scale (space-y-* or gap-*), not from random margins.
+- Choose each section's layout from its content (split text and picture, centred statement, card grid, timeline, gallery, full-bleed banner); do not give every section the same layout. Whatever the layout, left-aligned headings, paragraphs and buttons share one left edge inside their column, and a centred section centres all of its parts.
+- Pictures: every <img> sits in a frame with a fixed proportion (aspect-[4/3], aspect-video, aspect-square) with w-full h-full object-cover (object-top for people and portraits, object-center for scenes, object-contain for logos); never give an image both a width and a height without object-fit, never stretch it, and choose the frame to be close to the picture's own proportion so little is cropped.
+- Nothing overlaps: use grid or flex with gap; no negative margins or fixed heights that make one block run into another; absolute positioning only for deliberate overlays and decoration.
+- Responsive: grid-cols-1 on mobile, 2 on tablet, 3-4 on desktop where the content is a list; split layouts stack on mobile with the picture above or below the text; no horizontal scrolling at 390px width; text never narrower than about 280px.
+- The same header, footer, container width and spacing scale on every page.`;
+
 const CREATION_DEPTH_AND_SEO_RULES = `LONG-FORM, SEARCH-FRIENDLY PAGES (MANDATORY):
 - Build full-length pages, not short landing stubs. The home page must have at least 8 distinct, content-rich sections (for example hero, key features/services, how it works, detailed offerings, social proof/testimonials, statistics, FAQ, call to action, rich footer). Every other page needs at least 5 sections. Aim for roughly 900+ words of real, specific copy on the home page and 500+ on inner pages. Never use lorem ipsum or "coming soon".
 - Create a real multi-page site. Use exactly the pages the user asked for (their names and count); when the user did not name pages, choose the pages that fit the site's subject (at least four, including a home page and a way to contact). Every page is reachable from the header navigation and footer links with real <Link> routes.
@@ -1118,7 +1135,7 @@ class JobManager {
           generationPrompt = generationPrompt.replace(/SCREENSHOT FIDELITY OVERRIDE:[\s\S]*$/, `PROTOTYPE IMAGE:\nThe supplied screenshot is a PROTOTYPE of the website the user wants it to look like. Reproduce its visual language faithfully: page rhythm and section order, full-bleed hero and product-style sections, generous whitespace, typography scale and weights, colour palette, button and card styles, image treatment and navigation style. Use the user's own content, brand and wording for the request above; never copy the prototype's brand name, logos, product names, text or images.`);
         }
         // A faithful screenshot reproduction must not gain extra sections; everything else gets the depth/SEO rules.
-        if (!image || imagePrototype) generationPrompt = `${generationPrompt}\n\n${CREATION_DEPTH_AND_SEO_RULES}`;
+        if (!image || imagePrototype) generationPrompt = `${generationPrompt}\n\n${CREATION_DEPTH_AND_SEO_RULES}\n\n${ALIGNMENT_RULES}`;
       }
 
       // Names in the prompt (people, companies, brands, places...) get real, verified pictures found on the web. They are handed
@@ -1143,6 +1160,14 @@ class JobManager {
       // Orchestration only: each stage below is a worker (workers/) that returns a result; this code decides what a failure means.
       const reportProgress = (set) => { GenerationJob.updateOne({ jobId, status: 'processing' }, { $set: set }).catch(() => {}); };
       const persistJob = (set) => GenerationJob.updateOne({ jobId }, { $set: set }).catch(() => {});
+      // What each stage of the research and picture work really achieved (ok = it did what it exists to do), with the reason when it did not.
+      const stages = {};
+      const setStage = (name, ok, detail) => {
+        stages[name] = { ok: Boolean(ok), detail: String(detail || '').slice(0, 400), at: new Date().toISOString() };
+        if (job.analysis) job.analysis.stages = stages;
+        persistJob({ 'analysis.stages': stages });
+        (ok ? logger.info : logger.warn).call(logger, `Job ${jobId} [STAGE] ${name}: ${ok ? 'completed' : 'NOT completed'}${detail ? ` - ${detail}` : ''}`);
+      };
       // A worker failure never stops a generation here (the validation and repair steps still run), but a cancellation always does.
       const softFail = (result, what) => {
         // A cancelled job stops at the next stage boundary, even when the worker it just ran returned normally.
@@ -1152,9 +1177,116 @@ class JobManager {
         logger.warn(`Job ${jobId} ${what} skipped: ${result.error.message}`);
         return true;
       };
+      // BROWSER RESEARCH: an AI agent drives a real Chromium browser (search, open pages, follow links, find and validate images) and the
+      // site is then written from what it read. Optional and bounded: a failure here never stops the generation.
+      let browserResearch = null;
+      let researchProgress = null;
+      // New sites are researched from the request; an edit of an existing site only when the instruction needs real facts or pictures.
+      const researchForEdit = isIncremental && !cloneCapture && !template && !image && !prototypeStyle && !prototypeFromUrl && Boolean(prompt) && promptResearch.editNeedsResearch(prompt, project?.name);
+      let editResearchContext = '';
+      if ((compositionEligible || researchForEdit) && canAskModel && String(process.env.BROWSER_RESEARCH || 'true').toLowerCase() !== 'false') {
+        // The in-memory job keeps a copy too: other stages rewrite `job.analysis` as a whole, and a later save must not drop the research record.
+        researchProgress = new ResearchProgress({ persist: (queue) => { if (job.analysis) job.analysis.researchQueue = queue; return persistJob({ 'analysis.researchQueue': queue }); } });
+        const browsed = await runWorker('browser-research', ({ log, signal }) => browserResearchWorker.runBrowserResearch({
+          prompt, signal, log, model, wantsNoImages, progress: researchProgress, mode: isIncremental ? 'edit' : 'create', projectName: project?.name || '', saveImages: !isIncremental,
+          ask: makeAsk({ model, maxTokens: 900, signal }),
+          vision: imageConfig().visionEval ? makeVision({ model: imageConfig().visionModel, signal }) : null,
+          onStep: (stepName) => reportProgress({ stepName })
+        }), { jobId, signal: validationController.signal });
+        if (softFail(browsed, 'browser research')) {
+          researchProgress.settleResearch();
+          researchProgress = null;
+          if (job.analysis) job.analysis.researchQueue = null;
+          persistJob({ 'analysis.researchQueue': null });
+        } else if (browsed.output) {
+          browserResearch = browsed.output;
+          if (isIncremental) {
+            // An edit is written by the surgical editor: it receives the research (and the validated picture addresses) as source context.
+            editResearchContext = [browserResearch.researchBlock, promptResearch.imageList(browserResearch.research)].filter(Boolean).join('\n\n');
+            researchProgress.skip('structure', 'editing an existing website');
+          } else {
+            if (browserResearch.researchBlock) generationPrompt = `${generationPrompt}\n\n${browserResearch.researchBlock}`;
+            // The researched copy, arranged into the pages of this organisation's website, with the source of every page.
+            if (browserResearch.contentBlock) generationPrompt = `${generationPrompt}\n\n${browserResearch.contentBlock}`;
+          }
+          const researchRecord = browserResearchWorker.researchRecord(browserResearch);
+          if (job.analysis) job.analysis.browserResearch = researchRecord;
+          persistJob({ 'analysis.browserResearch': researchRecord });
+          if (!isIncremental && browserResearch.contentPlan) {
+            // The content the research produced: what each page said (cleaned, with its source), the checks, and the website pages built from it.
+            const contentRecord = { organization: browserResearch.research.organization.name, officialWebsite: browserResearch.research.organization.officialUrl || '', researchStatus: browserResearch.research.diagnostics.status, pages: (browserResearch.capturedContent?.pages || []).slice(0, 30), sources: browserResearch.research.sources, missingInformation: browserResearch.contentPlan.missingInformation, conflicts: browserResearch.contentPlan.conflicts, verification: browserResearch.checks ? { ok: browserResearch.checks.ok, summary: browserResearch.checks.summary, identity: browserResearch.checks.identity, conflicts: browserResearch.checks.conflicts, dateIssues: browserResearch.checks.dateIssues } : null };
+            if (job.analysis) { job.analysis.researchContent = contentRecord; job.analysis.contentPlan = browserResearch.contentPlan; }
+            persistJob({ 'analysis.researchContent': contentRecord, 'analysis.contentPlan': browserResearch.contentPlan });
+            const checks = browserResearch.checks;
+            setStage('content_verification_completed', Boolean(checks?.ok), checks ? checks.summary : 'no verification was possible');
+            setStage('content_mapping_completed', browserResearch.contentPlan.pages.length > 0, browserResearch.contentPlan.pages.length ? `${browserResearch.contentPlan.stats.pages} page(s) and ${browserResearch.contentPlan.stats.sections} section(s) from ${browserResearch.contentPlan.stats.facts} verified fact(s)${browserResearch.contentPlan.removed.length ? `; ${browserResearch.contentPlan.removed.length} unsupported or repeated item(s) removed` : ''}` : 'the research gave no content for any page');
+          }
+          setStage('research_completed', browserResearch.research.diagnostics.status === 'completed', browserResearch.research.diagnostics.status === 'completed' ? `${browserResearch.evidence.pages} page(s) read, ${browserResearch.evidence.verified} verified finding(s)` : `research is ${browserResearch.research.diagnostics.status}: ${browserResearch.research.diagnostics.statusReason}`);
+          setStage('image_discovery_completed', (browserResearch.research.diagnostics.imagesDiscovered || 0) > 0, `${browserResearch.research.diagnostics.imagesDiscovered || 0} technically valid image candidate(s) of ${browserResearch.research.diagnostics.imageDiscovery?.inspected ?? 0} inspected`);
+          logger.info(`Job ${jobId} [RESEARCH] ${browserResearch.research.diagnostics.status}: ${browserResearch.evidence.pages} page(s) read, ${browserResearch.evidence.verified} verified fact(s), ${browserResearch.research.diagnostics.imagesDiscovered ?? 0} image candidate(s) discovered${browserResearch.research.diagnostics.statusReason ? ` (${browserResearch.research.diagnostics.statusReason})` : ''}.`);
+        } else {
+          researchProgress = null;
+          if (job.analysis) job.analysis.researchQueue = null;
+          persistJob({ 'analysis.researchQueue': null });
+        }
+      }
+      // IMAGE RESEARCH PREVIEW: the pictures the browser found are shown to the owner, who approves a selection and the section each is for;
+      // only approved pictures reach the website. (IMAGE_APPROVAL=off keeps the research's own selection; a request may ask for 'auto'.)
+      let approvedImages = null;
+      const approvalSetting = String(job.payload?.imageApproval || process.env.IMAGE_APPROVAL || 'manual').toLowerCase();
+      if (browserResearch && !isIncremental && approvalSetting !== 'off') {
+        const organisationName = browserResearch.research.organization.name || '';
+        const stageText = (stepName) => reportProgress({ stepName });
+        try {
+          researchProgress.begin('preview', 'organising the validated pictures');
+          stageText('Preparing the Image Research Preview...');
+          const prepared = await imageApprovalWorker.prepare({
+            jobId, organization: organisationName, officialUrl: browserResearch.officialUrl || '', discovered: browserResearch.discoveredImages || [],
+            selectedUrls: new Set((browserResearch.selectedImages || []).map((item) => item.url)), rejected: browserResearch.research.rejectedImages || [], mode: approvalSetting === 'auto' ? 'auto' : 'manual'
+          });
+          if (job.analysis) job.analysis.imageResearchState = prepared.state;
+          researchProgress.complete('preview', `${prepared.records.length} validated picture${prepared.records.length === 1 ? '' : 's'}`);
+          if (prepared.state === 'skipped') {
+            researchProgress.skip('approval', 'no validated pictures were found');
+          } else {
+            researchProgress.begin('approval', approvalSetting === 'auto' ? 'approving the validated pictures' : 'waiting for you');
+            if (approvalSetting !== 'auto') stageText('Image Research Preview is ready. Waiting for your approval...');
+            const discover = async ({ query, exclude, regenerate }) => {
+              const more = await browserResearchWorker.runBrowserResearch({
+                prompt: `Find additional real photographs of ${organisationName}${query ? ` showing: ${query}` : ''}.`, mode: 'create', saveImages: false, focus: 'images', imageQuery: query, signal: validationController.signal, model, env: process.env,
+                known: { organization: organisationName, officialUrl: browserResearch.officialUrl, nameTokens: browserResearch.analysis?.nameTokens }, excludeUrls: exclude,
+                ask: makeAsk({ model, maxTokens: 900, signal: validationController.signal }), progress: new ResearchProgress(),
+                limits: { maxIterations: 14, maxPages: 8, maxSearches: 5, maxImageSearches: 4, maxImageInspections: 26, maxSelectedImages: 10, totalTimeoutMs: 150000 }, log: { info: (m) => logger.info(`Job ${jobId} more images: ${m}`), warn: (m) => logger.warn(`Job ${jobId} more images: ${m}`), error: (m) => logger.error(`Job ${jobId} more images: ${m}`) }
+              });
+              return { discovered: more?.discoveredImages || [], rejected: more?.research?.rejectedImages || [] };
+            };
+            const outcome = await imageApprovalWorker.wait({ jobId, signal: validationController.signal, mode: approvalSetting === 'auto' ? 'auto' : 'manual', discover, log: logger });
+            researchProgress.complete('approval', outcome.status === 'approved' ? 'approved by you' : outcome.status.replace(/-/g, ' '));
+            approvedImages = outcome;
+            browserResearch.entityLocal = await imageResearch.approvedAssets(jobId, outcome.records, outcome.selected, { organization: organisationName });
+            approvedImages.records = outcome.records;
+            persistJob({ 'imageResearch.approvedAssets': browserResearch.entityLocal.assets.map((asset) => ({ id: asset.id, path: asset.publicPath, section: asset.researchSection, source: asset.sourcePage, original: `${asset.processing?.original?.width}x${asset.processing?.original?.height}`, processed: `${asset.width}x${asset.height}`, strategy: asset.fit })), 'imageResearch.processingRejected': browserResearch.entityLocal.rejected || [], 'imageResearch.finishedAt': new Date().toISOString() });
+            logger.info(`Job ${jobId} image review ${outcome.status}: ${outcome.selected.length} picture(s) approved.`);
+            const placeholdersApproved = new Set(outcome.placeholders || []);
+            const stillMissing = imageResearch.missingSections(outcome.records, outcome.selected.map((item) => item.id), Object.fromEntries(outcome.selected.map((item) => [item.id, item.section]))).filter((item) => !placeholdersApproved.has(item.section));
+            approvedImages.placeholders = placeholdersApproved;
+            setStage('image_selection_completed', outcome.selected.length > 0 && !stillMissing.length, outcome.selected.length ? (stillMissing.length ? `no photograph is approved for: ${stillMissing.map((item) => item.label).join(', ')}` : `${outcome.selected.length} photograph(s) approved for their sections`) : 'no photograph was approved');
+            setStage('image_processing_completed', !(browserResearch.entityLocal.rejected || []).length && browserResearch.entityLocal.assets.length > 0, (browserResearch.entityLocal.rejected || []).length ? `${browserResearch.entityLocal.rejected.length} picture(s) could not be made good enough: ${browserResearch.entityLocal.rejected.map((item) => item.reason).join('; ').slice(0, 200)}` : `${browserResearch.entityLocal.assets.length} picture(s) processed for their sections`);
+            for (const asset of browserResearch.entityLocal.assets) logger.info(`Job ${jobId} [IMAGE_PROCESSING] ${asset.id}: original ${asset.processing?.original?.width}x${asset.processing?.original?.height} -> ${asset.width}x${asset.height} (target ${asset.processing?.target?.width}x${asset.processing?.target?.height}), strategy ${asset.fit}, quality ${asset.processing?.quality?.level}, status success`);
+          }
+        } catch (error) {
+          if (validationController.signal.aborted) throw error;
+          // The review is optional help, never a reason to lose the generation: without it only pictures the research already validated are used.
+          logger.warn(`Job ${jobId} image review failed: ${error.message}`);
+          researchProgress?.fail('approval', 'the image review could not be completed');
+        }
+      }
+      // A researched organisation's pictures are the ones its owner reviewed and approved: no stock search, no pictures of other places or
+      // people, nothing left from the research of named subjects or from the template the site started from.
+      const isolatedAssets = Boolean(browserResearch) && !isIncremental && approvalSetting !== 'off';
       if (namedSubjects) {
         const research = await runWorker('research', ({ log }) => researchWorker.discoverNamedSubjects({
-          prompt, compositionEligible, wantsNoImages, signal: validationController.signal, log,
+          prompt, compositionEligible, wantsNoImages: wantsNoImages || isolatedAssets, signal: validationController.signal, log,
           ask: (maxTokens) => askModel(maxTokens),
           onProgress: async ({ stepName, stage }) => {
             if (stage) reportProgress({ stepName, 'analysis.imagePipeline.stage': stage });
@@ -1164,8 +1296,19 @@ class JobManager {
         }), { jobId, signal: validationController.signal });
         if (!softFail(research, 'entity research / image search')) {
           ({ researchDossier, entityImageReport, entityLocal } = research.output);
-          for (const block of [research.output.researchBlock, research.output.entityBlock]) if (block) generationPrompt = `${generationPrompt}\n\n${block}`;
+          for (const block of [research.output.researchBlock, isolatedAssets ? '' : research.output.entityBlock]) if (block) generationPrompt = `${generationPrompt}\n\n${block}`;
+          if (isolatedAssets) { entityImageReport = null; entityLocal = null; }
         }
+      }
+      // The pictures the browser found and validated join the named-subject pictures; the same picture is never kept twice.
+      if (isolatedAssets) {
+        entityLocal = browserResearch.entityLocal?.assets?.length ? browserResearch.entityLocal : null;
+      } else if (browserResearch?.entityLocal?.assets?.length) {
+        const { hamming } = require('./images/imageVerification');
+        const have = entityLocal?.assets || [];
+        const extra = browserResearch.entityLocal.assets.filter((asset) => !have.some((other) => other.sha256 === asset.sha256 || (asset.hash && other.hash && hamming(other.hash, asset.hash) <= 5)));
+        const extraPaths = new Set(extra.map((asset) => asset.path));
+        entityLocal = { assets: [...have, ...extra], files: [...(entityLocal?.files || []), ...browserResearch.entityLocal.files.filter((file) => extraPaths.has(file.path))] };
       }
       // KNOWLEDGE: every detail of the request becomes a tracked requirement, the organisation's own website is crawled for the content those
       // requirements need, and the people it names get identity-checked portraits. Nothing below is written from the prompt alone.
@@ -1173,13 +1316,13 @@ class JobManager {
       if (compositionEligible && String(process.env.KNOWLEDGE_RETRIEVAL || 'true').toLowerCase() !== 'false') {
         const saved = job.knowledge && job.knowledge.promptHash === deepState.hashPrompt(prompt) ? job.knowledge : null;
         const retrieval = await runWorker('knowledge', ({ log, signal }) => knowledgeWorker.buildKnowledge({
-          prompt, ask: makeAsk({ model, maxTokens: 8000, signal }), entityAssets: entityLocal?.assets || [], wantsNoImages, signal, log,
+          prompt, ask: makeAsk({ model, maxTokens: 8000, signal }), entityAssets: entityLocal?.assets || [], wantsNoImages, signal, log, officialUrlHint: browserResearch?.officialUrl || '',
           reuse: saved, onProgress: ({ stepName, stage }) => reportProgress({ stepName, 'analysis.imagePipeline.stage': stage })
         }), { jobId, signal: validationController.signal });
         if (!softFail(retrieval, 'requirement and knowledge retrieval')) {
           knowledgeResult = retrieval.output;
           const person = knowledgeResult.personAssets;
-          if (person?.assets?.length) entityLocal = { assets: [...(entityLocal?.assets || []), ...person.assets], files: [...(entityLocal?.files || []), ...person.files] };
+          if (person?.assets?.length && !isolatedAssets) entityLocal = { assets: [...(entityLocal?.assets || []), ...person.assets], files: [...(entityLocal?.files || []), ...person.files] };
           const record = knowledgeWorker.knowledgeRecord(knowledgeResult);
           persistJob({ knowledge: { promptHash: deepState.hashPrompt(prompt), site: knowledgeResult.site, requirements: knowledgeResult.requirements, knowledge: { ...knowledgeResult.knowledge, unverified: (knowledgeResult.knowledge.unverified || []).slice(0, 40) } }, 'analysis.knowledge': record });
           logger.info(`Job ${jobId} knowledge: ${knowledgeResult.requirements.length} requirement(s), ${knowledgeResult.knowledge.entries.length} verified entr${knowledgeResult.knowledge.entries.length === 1 ? 'y' : 'ies'}, ${knowledgeResult.knowledge.gaps.length} gap(s), ${person?.assets?.length || 0} verified portrait(s).`);
@@ -1191,7 +1334,7 @@ class JobManager {
       // site, so it is handed verified local files instead of inventing links. Failing here never stops the generation: the
       // validation and repair steps below can still find or place images, and report exactly what is missing.
       const imageCfg = imageConfig();
-      const imageEligible = imageCfg.enabled && compositionEligible && !imagesExempt(prompt);
+      const imageEligible = imageCfg.enabled && compositionEligible && !imagesExempt(prompt) && !isolatedAssets;
       let imageDiscoveryReport = null;
       // Pictures of named subjects already taken: a topical search must never return the same photograph again.
       const sharedTaken = { sha256: new Set(entityAssetsLocal.map((asset) => asset.sha256)), hashes: entityAssetsLocal.map((asset) => asset.hash).filter(Boolean) };
@@ -1203,8 +1346,9 @@ class JobManager {
       // presents it, which pictures belong in it and how much room it takes. It drives image discovery and the generation prompt.
       let compositionPlan = null;
       if (compositionEligible) {
+        researchProgress?.begin('structure', 'planning pages, layout and design');
         const planning = await runWorker('planning', () => planningWorker.planComposition({
-          prompt, spec: job.analysis?.spec || null, entities: entityImageReport?.entities || [], dossier: researchDossier, imageEligible, entityAssets: entityAssetsLocal,
+          prompt: browserResearch?.planningBrief ? `${prompt}\n\n${browserResearch.planningBrief}` : prompt, spec: job.analysis?.spec || null, entities: entityImageReport?.entities || [], dossier: researchDossier, imageEligible, entityAssets: entityAssetsLocal,
           ask: makeAsk({ model, maxTokens: deepMode ? 14000 : 4200, temperature: 0.2, signal: validationController.signal }),
           deep: deepMode, requirements: knowledgeResult?.requirements || null, knowledge: knowledgeResult?.knowledge || null, personStatus: knowledgeResult?.personStatus || [],
           onProgress: ({ stepName, stage }) => reportProgress({ stepName, 'analysis.imagePipeline.stage': stage })
@@ -1215,6 +1359,7 @@ class JobManager {
           if (deepPlan?.mapping) persistJob({ 'analysis.requirementMap': { table: deepPlan.mapping.table, tasks: [...deepPlan.mapping.tasks, ...(deepPlan.gate?.tasks || [])], unresolved: deepPlan.gate?.open || [], issues: deepPlan.gate?.issues || [] } });
           logger.info(`Job ${jobId} composition plan (${planning.output.summary})`);
         }
+        researchProgress?.complete('structure', compositionPlan ? `${compositionPlan.pages.length} page${compositionPlan.pages.length === 1 ? '' : 's'} planned` : 'standard structure');
       }
       if (imageEligible) {
         const imaging = await runWorker('image', ({ log }) => imageWorker.discoverSiteImages({
@@ -1251,6 +1396,28 @@ class JobManager {
 
       // Section-aware image check: each picture is judged against the section it was found for (subject, institution, photograph or
       // illustration, source, identity, uniqueness); the ones that do not belong are withheld and the section is laid out without them.
+      // The approved pictures go to the sections they were approved for.
+      if (isolatedAssets && compositionPlan && entityAssetsLocal.some((asset) => asset.userApproved)) {
+        const placed = imageResearch.mapToPlan(compositionPlan, entityAssetsLocal.filter((asset) => asset.userApproved), { layouts: require('./composition/layoutCatalog').LAYOUTS });
+        // The real layout of each section is known now: every approved picture is processed again, from its original, for the frame it really has.
+        try {
+          researchProgress?.begin('validate_images', 'fitting each picture to its section');
+          const refined = await imageResearch.refineForPlan(jobId, entityAssetsLocal.filter((asset) => asset.userApproved), approvedImages?.records || [], { organization: browserResearch.research.organization.name });
+          const previous = new Map(entityAssetsLocal.map((asset, index) => [asset.imageId, index]));
+          const oldPaths = new Set(entityAssetsLocal.filter((asset) => asset.userApproved).flatMap((asset) => [asset.path, ...(asset.variants || []).map((variant) => `public${variant.path}`)]));
+          const keepAssets = entityAssetsLocal.filter((asset) => !asset.userApproved);
+          entityAssetsLocal.splice(0, entityAssetsLocal.length, ...keepAssets, ...refined.assets);
+          if (entityLocal) entityLocal.files = [...(entityLocal.files || []).filter((file) => !oldPaths.has(file.path)), ...refined.files];
+          void previous;
+          persistJob({ 'imageResearch.processing': { assets: refined.assets.map((asset) => ({ id: asset.id, section: asset.researchSection, layout: asset.sectionLayout || null, original: `${asset.processing?.original?.width}x${asset.processing?.original?.height}`, target: `${asset.processing?.target?.width}x${asset.processing?.target?.height}`, output: `${asset.width}x${asset.height}`, strategy: asset.fit, focal: asset.processing?.focal, quality: asset.processing?.quality?.level, warnings: asset.processing?.quality?.warnings })), changed: refined.changed, rejected: refined.rejected } });
+          setStage('image_processing_completed', !refined.rejected.length && refined.assets.length > 0, refined.rejected.length ? `${refined.rejected.length} picture(s) left out: ${refined.rejected.map((item) => item.reason).join('; ').slice(0, 200)}` : `${refined.assets.length} picture(s) fitted to the real layout of their sections`);
+          if (refined.rejected.length) logger.warn(`Job ${jobId} picture(s) left out because they cannot be made good enough for their place: ${refined.rejected.map((item) => `${item.id} (${item.reason})`).join('; ')}`);
+        } catch (error) {
+          if (validationController.signal.aborted) throw error;
+          logger.warn(`Job ${jobId} fitting the pictures to their sections was skipped: ${error.message}`);
+        }
+        persistJob({ 'imageResearch.placement': { placed: entityAssetsLocal.filter((asset) => asset.userApproved && asset.sectionId).map((asset) => ({ id: asset.id, page: asset.page, section: asset.section, approvedFor: asset.researchSection })), unplaced: placed.unplaced } });
+      }
       let allSiteAssets = [...entityAssetsLocal, ...(imageDiscoveryReport?.assets || [])];
       let withheldIds = new Set();
       if (compositionPlan && allSiteAssets.length) {
@@ -1268,6 +1435,7 @@ class JobManager {
       if (compositionPlan) {
         const compositionBlock = planningWorker.planPromptBlock(compositionPlan, { assets: allSiteAssets, entityAssets: entityAssetsLocal.length ? [] : (entityImageReport?.assets || []) });
         if (compositionBlock) generationPrompt = `${generationPrompt}\n\n${compositionBlock}`;
+        if (isolatedAssets) generationPrompt = `${generationPrompt}\n\n${assetIsolation.promptBlock(entityAssetsLocal.filter((asset) => asset.userApproved), { organisation: browserResearch.research.organization.name })}`;
         if (knowledgeResult && deepPlan) {
           const verifiedBlock = requirementMapper.knowledgePromptBlock({ plan: compositionPlan, requirements: knowledgeResult.requirements, knowledge: knowledgeResult.knowledge });
           if (verifiedBlock) generationPrompt = `${generationPrompt}\n\n${verifiedBlock}`;
@@ -1604,7 +1772,7 @@ class JobManager {
           projectProvenance: project.provenance,
           selectedElement: contextualSelectedElement,
           uploadedFiles,
-          sourceContext: (sourceRefresh?.context || '') + spacingContext,
+          sourceContext: (sourceRefresh?.context || '') + spacingContext + (editResearchContext ? `\n\n${editResearchContext}` : ''),
           lspContext: lspSelection && lspSelection.source !== 'heuristic' ? lspSelection : null,
           viewingRoute: editViewingRoute,
           structural: { projectKey: String(project._id), realFiles: project.files }
@@ -1705,6 +1873,7 @@ class JobManager {
       // DEEP GENERATION: the site is written section by section from the persistent plan (deep/ + workers/deepGenerationWorker.js). When it cannot
       // produce a usable site, the standard one-shot generation below runs exactly as before.
       let deepResult = null;
+      researchProgress?.begin('generate', 'writing pages and components');
       if (deepMode && compositionPlan && deepPlan && !isIncremental && !image && process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key') {
         validationController.signal.throwIfAborted();
         const resumed = deepState.resumable(job.deepGeneration, prompt);
@@ -2797,7 +2966,7 @@ class JobManager {
              const assets = [...entityAssetsLocal, ...(imageDiscoveryReport?.assets || [])];
              const files = [...(entityLocal?.files || []), ...(imageDiscoveryReport?.files || []).filter((file) => file.path !== imageDiscovery.MANIFEST_PATH)];
              if (assets.length) files.push(imageDiscovery.manifestFile(assets, imageDiscoveryReport?.plan || compositionPlan));
-             return { jobId, assets, files, missing: imageDiscoveryReport?.missing || [], plan: imageDiscoveryReport?.plan || null, taken: imageDiscoveryReport?.taken || sharedTaken, recoveries: 0, unplaceable: new Set(withheldIds), floor: imageDiscoveryReport?.floor?.waived?.length ? imageDiscoveryReport.floor : null, vision: imageDiscoveryReport?.vision || null, ask: imageDiscoveryReport?.ask || null, site: imageDiscoveryReport?.site || null };
+             return { jobId, isolated: isolatedAssets, assets, files, missing: imageDiscoveryReport?.missing || [], plan: imageDiscoveryReport?.plan || null, taken: imageDiscoveryReport?.taken || sharedTaken, recoveries: 0, unplaceable: new Set(withheldIds), floor: imageDiscoveryReport?.floor?.waived?.length ? imageDiscoveryReport.floor : null, vision: imageDiscoveryReport?.vision || null, ask: imageDiscoveryReport?.ask || null, site: imageDiscoveryReport?.site || null };
            })() : null, compositionPlan } : null,
         onProgress: (report) => {
           progressWrites = progressWrites.then(() => GenerationJob.updateOne({ jobId, status: 'processing' }, {
@@ -2807,7 +2976,16 @@ class JobManager {
           return progressWrites;
         }
       };
+      // Strict asset isolation: nothing but the approved pictures (and the neutral placeholder) may be shown by a researched organisation's site.
+      if (isolatedAssets) {
+        const isolation = assetIsolation.isolate(updatedFiles, { paths: new Set(entityAssetsLocal.flatMap((asset) => [asset.publicPath, ...(asset.variants || []).map((variant) => variant.path)]).filter(Boolean)) });
+        updatedFiles = isolation.files;
+        if (isolation.replaced.length) logger.warn(`Job ${jobId} asset isolation replaced ${isolation.replaced.length} picture reference(s) that were not approved: ${isolation.replaced.slice(0, 3).map((item) => item.was).join(', ')}`);
+        persistJob({ 'imageResearch.isolation': { checked: isolation.checked, replaced: isolation.replaced.slice(0, 40) } });
+      }
       let validated;
+      researchProgress?.complete('generate', 'website written');
+      researchProgress?.begin('validate', 'build, routing, layout and image checks');
       try {
         validated = await this.validateCandidate(updatedFiles, validationOptions);
       } catch (validationError) {
@@ -2836,6 +3014,31 @@ class JobManager {
       }
       await progressWrites;
       updatedFiles = validated.files;
+      // The repairs made during validation may introduce pictures too (a remote address, a picture of another place): the same isolation applies to the final files.
+      if (isolatedAssets && !degradedInfo) {
+        const finalIsolation = assetIsolation.isolate(updatedFiles, { paths: new Set(entityAssetsLocal.flatMap((asset) => [asset.publicPath, ...(asset.variants || []).map((variant) => variant.path)]).filter(Boolean)), prune: /^public\/assets\/images\/(?:added|gen)-/ });
+        updatedFiles = finalIsolation.files;
+        validated.files = updatedFiles;
+        if (finalIsolation.replaced.length || finalIsolation.pruned.length) {
+          logger.warn(`Job ${jobId} final asset isolation: ${finalIsolation.replaced.length} reference(s) replaced, ${finalIsolation.pruned.length} unapproved picture file(s) removed.`);
+          persistJob({ 'imageResearch.finalIsolation': { replaced: finalIsolation.replaced.slice(0, 40), pruned: finalIsolation.pruned.slice(0, 40) } });
+        }
+      }
+      if (browserResearch?.contentPlan && !isIncremental && !degradedInfo) {
+        // Content validation: the website's wording against the research it was written from (invented figures and names, filler, repeats, missing sources).
+        const report = contentValidation.validateContent(updatedFiles, { plan: browserResearch.contentPlan, research: browserResearch.research, organisation: browserResearch.research.organization.name });
+        for (const issue of report.issues.slice(0, 12)) logger.warn(`Job ${jobId} [CONTENT_VALIDATION] ${issue.severity} ${issue.kind}: ${issue.message}`);
+        setStage('content_validation_completed', report.ok, report.ok ? `${report.stats.pages} page(s), ${report.stats.words} words checked against the research${report.stats.advisory ? `; ${report.stats.advisory} advisory note(s)` : ''}` : report.issues.filter((issue) => issue.severity === 'blocking').map((issue) => issue.message).join(' ').slice(0, 380));
+        persistJob({ 'analysis.contentValidation': { ok: report.ok, issues: report.issues.slice(0, 40), stats: report.stats } });
+      }
+      if (isolatedAssets && !degradedInfo) {
+        // Asset validation: every approved picture is a real, decodable file of the project, placed in the website; every picture path the code uses resolves.
+        const approvedNow = entityAssetsLocal.filter((asset) => asset.userApproved);
+        const verdict = await assetValidation.verifyAssets(updatedFiles, approvedNow, { placeholders: approvedImages?.placeholders || new Set(), expectedSections: imageResearch.CORE_SECTIONS });
+        for (const asset of approvedNow) logger.info(`Job ${jobId} [ASSET_STORAGE] ${asset.publicPath}: file exists ${updatedFiles.some((file) => file.path === `public${asset.publicPath}`)}, ${asset.width}x${asset.height}, ${(asset.variants || []).length} size(s)\n[IMAGE_PLACEMENT] ${asset.page || 'no page'} / ${asset.section || 'no section'} (approved for ${asset.researchSection}): ${verdict.problems.some((problem) => problem.id === asset.id) ? verdict.problems.find((problem) => problem.id === asset.id).kind : 'placed'}`);
+        setStage('asset_validation_completed', verdict.ok, verdict.ok ? `${verdict.stats.placed} of ${verdict.stats.assets} approved picture(s) placed, ${verdict.stats.references} picture reference(s) resolved` : verdict.problems.map((problem) => problem.message).join(' ').slice(0, 380));
+        persistJob({ 'imageResearch.assetValidation': { ok: verdict.ok, problems: verdict.problems.slice(0, 30), stats: verdict.stats } });
+      }
       generatedAppCode = updatedFiles.find((file) => file.path === 'src/App.jsx')?.content || generatedAppCode;
       job = await GenerationJob.findOne({ jobId });
       if (!job || job.status === 'cancelled' || validationController.signal.aborted) return;
@@ -3145,6 +3348,8 @@ class JobManager {
         stageTimer.forget(jobId);
       }
       // Step 4: Complete
+      researchProgress?.complete('validate', 'checks finished');
+      researchProgress?.complete('complete', 'website ready');
       job.status = 'completed';
       job.progress = 100;
       job.step = 4;
@@ -3160,6 +3365,10 @@ class JobManager {
                ? 'Generation complete: build and browser smoke checks passed.'
                : 'Generation complete: browser preview smoke checks passed.';
       if (visualSummary) job.stepName = `${job.stepName} ${visualSummary}`;
+      // The website is only reported as fully successful when the picture work really succeeded: a missing, unplaced or unresolved picture is named.
+      setStage('website_generation_completed', true, 'the pages were written and the build checks passed');
+      const stageWarnings = Object.entries(stages).filter(([, value]) => !value.ok).map(([name, value]) => `${name.replace(/_/g, ' ')}: ${value.detail}`);
+      if (stageWarnings.length && !degradedInfo) job.stepName = `Website generated, but not everything succeeded: ${stageWarnings.join(' | ')}`.slice(0, 600);
       // A prototype always says how much of the reference it really followed.
       if (prototypeReport) job.stepName = `${prototypeReport.headline} ${job.stepName}`;
       if (job.analysis?.prototype?.queue && !job.analysis.prototype.engine) {
@@ -3173,6 +3382,8 @@ class JobManager {
       job.changeSummary = changeSummary;
       job.completedAt = new Date();
       job.result = {
+        assetWarnings: stageWarnings.length ? stageWarnings : undefined,
+        stages,
         project: {
           _id: project._id,
           name: project.name,

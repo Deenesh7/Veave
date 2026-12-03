@@ -59,7 +59,9 @@ function formatDiagnostic({ before, after, cfg, log, rendered = null }) {
  * @param placeOnly     true = only place what already exists (no searching), used for the final pass
  * @returns {{ files, changed, satisfied, log, report, diagnostic }}
  */
-async function recoverImages({ files, imageContext, prompt, spec, signal, cfg: baseCfg = imageConfig(), onStage = null, placeOnly = false, deps = {} } = {}) {
+async function recoverImages({ files, imageContext, prompt, spec, signal, cfg: baseCfg = imageConfig(), onStage = null, placeOnly: placeOnlyRequested = false, deps = {} } = {}) {
+  // The pictures of an organisation are the ones its owner approved: a job with isolated assets never searches for others.
+  const placeOnly = placeOnlyRequested || Boolean(imageContext?.isolated);
   const cfg = applyFloor(baseCfg, imageContext); // slots deliberately left empty (nothing relevant was found) lower the floor; they are never filled with an unrelated picture
   const stage = (name, info = {}) => { try { onStage?.(name, info); } catch { /* progress reporting must never break recovery */ } };
   const inspect = deps.inspectProjectImages || imageValidation.inspectProjectImages;

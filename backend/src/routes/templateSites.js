@@ -87,6 +87,7 @@ sites.post('/:siteId/images/:imageId/enhancement', controller.chooseEnhancement)
 sites.get('/:siteId/images/:imageId/file', controller.imageFile);
 sites.post('/:siteId/images/generate', aiLimiter, controller.generateImageFromPrompt);
 sites.post('/:siteId/images/swap', controller.swapImage);
+sites.post('/:siteId/images/remove', controller.removePicture);
 sites.patch('/:siteId/images/:imageId', controller.updateImage);
 sites.delete('/:siteId/images/:imageId', controller.deleteImage);
 sites.post('/:siteId/images/:imageId/replace', uploadLimiter, singlePhoto, controller.replaceImage);
@@ -99,5 +100,8 @@ sites.get('/:siteId/pages/:pageId/preview', controller.getPagePreview);
 
 jobs.get('/:jobId', controller.getJob);
 jobs.post('/:jobId/cancel', controller.cancelJob);
+jobs.get('/:jobId/images/:imageId/preview', controller.previewReviewImage);
+jobs.post('/:jobId/images/decision', controller.decideImages);
+jobs.post('/:jobId/images/upload', upload.single('image'), controller.uploadReviewImage);
 
 module.exports = { sites, jobs };

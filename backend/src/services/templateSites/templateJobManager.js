@@ -433,6 +433,49 @@ class TemplateJobManager {
     );
   }
 
+  /** The content check of a written page against its research: kept on the job (per page) with a stage line, and each blocking problem as a notice. */
+  async recordContentValidation(job, page, result) {
+    const key = String(page._id || page.id || page.name).replace(/[.$]/g, '_');
+    if (result?.knowledge) {
+      // Findings are stored once per job (a field that is still null is made an object first: Mongo cannot set a path inside null).
+      await TemplateGenerationJob.updateOne({ jobId: job.jobId, knowledge: null }, { $set: { knowledge: {} } }).catch(() => {});
+      await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { [`knowledge.${key}`]: { page: page.name, ...result.knowledge } } }).catch(() => {});
+      for (const item of (result.knowledge.validation?.issues || []).slice(0, 3)) await addNotice(job, `${page.name}: ${item}`);
+    }
+    const report = result?.contentValidation;
+    if (!report) return;
+    await TemplateGenerationJob.updateOne({ jobId: job.jobId, contentValidation: null }, { $set: { contentValidation: {} } }).catch(() => {});
+    const blocking = report.issues.filter((issue) => issue.severity === 'blocking');
+    const detail = report.ok ? `${page.name}: ${report.stats.words} words checked against the research${report.stats.advisory ? `; ${report.stats.advisory} advisory note(s)` : ''}` : blocking.map((issue) => issue.message).join(' ').slice(0, 280);
+    await TemplateGenerationJob.updateOne({ jobId: job.jobId, stages: null }, { $set: { stages: {} } }).catch(() => {});
+    await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { [`contentValidation.${String(page._id || page.id || page.name).replace(/[.$]/g, '_')}`]: { page: page.name, ok: report.ok, issues: report.issues.slice(0, 20), stats: report.stats }, [`stages.content_validation_completed`]: { ok: report.ok, detail, at: new Date() } } }).catch(() => {});
+    for (const issue of blocking.slice(0, 3)) await addNotice(job, `${page.name}: ${issue.message}`);
+  }
+
+  /**
+   * The test seam's deps plus what a picture search needs to put the researched pictures to the owner (Image Research Preview): a website
+   * job waits for the owner's approval (IMAGE_APPROVAL=manual|auto|off, default manual); a single page job approves the validated ones itself.
+   */
+  researchWriter(job) {
+    this.researchSeen = this.researchSeen || new Set();
+    // A finished research that is reused by another page of the same job replays its stages: that must not undo what the job has since recorded (the picture review).
+    return (researchQueue, meta = {}) => {
+      if (meta.replay && this.researchSeen.has(job.jobId)) return null;
+      this.researchSeen.add(job.jobId);
+      return TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { researchQueue } }).catch(() => {});
+    };
+  }
+
+  reviewDeps(job) {
+    const setting = String(process.env.IMAGE_APPROVAL || 'manual').toLowerCase();
+    const setStage = (id, status, detail) => TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { 'researchQueue.stages.$[s].status': status, 'researchQueue.stages.$[s].detail': String(detail || '').slice(0, 160) } }, { arrayFilters: [{ 's.id': id }] }).catch(() => {});
+    return {
+      ...this.deps,
+      onResearchProgress: this.researchWriter(job),
+      ...(setting === 'off' || this.deps.imageReview === null ? {} : { imageReview: { jobId: job.jobId, mode: job.type === 'site-customize' && setting !== 'auto' ? 'manual' : 'auto', onState: (text) => this.progress(job.jobId, 'processing', text).catch(() => {}), onStage: setStage } })
+    };
+  }
+
   async progress(jobId, to, stepName, extra = {}) {
     const moved = await this.move(jobId, to, { stepName, ...lease(), ...extra });
     if (moved) logger.info(`Template job ${jobId}: ${String(stepName).slice(0, 120)}`);
@@ -579,7 +622,7 @@ class TemplateJobManager {
     }
     if (sitePlan.images?.length) {
       await this.progress(job.jobId, 'processing', 'Creating pictures for the website', { progress: 8 });
-      const outcome = await siteImages.generateSiteImages({ userId: job.userId, projectId: site.projectId, plan: sitePlan, siteFiles: files, deps: this.deps, signal, persist: ({ file }) => this.persistPicture(job, file) });
+      const outcome = await siteImages.generateSiteImages({ userId: job.userId, projectId: site.projectId, plan: sitePlan, siteFiles: files, deps: this.reviewDeps(job), signal, persist: ({ file }) => this.persistPicture(job, file) });
       sitePlan.images = outcome.images;
       sitePlan.imagesApplied = true;
       await TemplateSite.updateOne({ _id: site._id }, { $set: { plan: sitePlan } });
@@ -661,6 +704,7 @@ class TemplateJobManager {
     try { result = await engine.understand({ instruction: job.instruction, context, deps: this.deps, signal }); }
     catch (error) { if (signal?.aborted) throw error; logger.warn(`Template job ${job.jobId}: the instruction could not be read: ${error.message}`); return null; }
     if (result.usage) await this.noteExtraTokens(job, Number(result.usage.total_tokens ?? result.usage.totalTokens ?? 0) || 0);
+    await this.resolveSubject({ job, result, signal });
     job.nlu = result;
     const policy = engine.policyFor(result.intent);
     await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { intent: engine.summarize(result, policy) } }).catch(() => {});
@@ -674,6 +718,35 @@ class TemplateJobManager {
       if (question) throw new generator.PageGenerationError(`${question} Nothing was changed.`, { code: 'NEEDS_CLARIFICATION' });
     }
     return result;
+  }
+
+  /**
+   * "fill all the pages ... based on various saveetha websites": the owner names the subject in passing, not as "for X". When the reading
+   * is about the whole website (or several pages) and changes its content but found no subject, the research planner's own reading of the
+   * request (a model call that names the organisation or topic to research, whatever it is) supplies it. Without a subject the website is never
+   * adapted (name, menu, footer, sample records), and only a page's body changes next to a site that still speaks about the old subject.
+   */
+  async resolveSubject({ job, result, signal }) {
+    const intent = result?.intent;
+    if (!intent || intent.subject) return;
+    const wide = ['entire_website', 'multiple_pages'].includes(intent.scope) || ['website_wide_change', 'full_rewrite', 'new_website', 'content_replacement'].includes(intent.intent);
+    if (!wide || !(intent.content_change || intent.web_research || intent.replaces_existing_content)) return;
+    const ask = this.deps.askSubject || (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key' ? require('../ai/workers/modelClients').makeAsk({ maxTokens: 500, signal }) : null);
+    if (!ask) return;
+    try {
+      const worker = require('../ai/workers/browserResearchWorker');
+      const analysis = await worker.understandRequest({ prompt: require('./templateValidationService').ownerWords(job.instruction).slice(0, 2000), ask, mode: 'create' });
+      if (!analysis.organization || !require('./templateWebResearch').namesOrganisation(analysis.organization)) return;
+      const engine = require('../ai/intentUnderstandingService');
+      const replaceScope = ['entire_website', 'multiple_pages'].includes(intent.scope) || intent.intent === 'website_wide_change' ? 'website' : 'page';
+      const merged = engine.validateIntent({ ...intent, subject: analysis.organization, replaces_existing_content: true, replace_scope: replaceScope, web_research: true, content_change: true });
+      if (!merged) return;
+      result.intent = { ...intent, ...merged, subject: analysis.organization };
+      logger.info(`Template job ${job.jobId}: the reading named no subject; the request was read again for what it is about: "${analysis.organization}"${analysis.type ? ` (${analysis.type})` : ''}.`);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      logger.warn(`Template job ${job.jobId}: the subject of the request could not be resolved: ${error.message}`);
+    }
   }
 
   /** The last instructions on this page: "do the same again" and "make it like before" are read against them. */
@@ -725,6 +798,31 @@ class TemplateJobManager {
     if (adapted) ({ site, pages, files, template } = await this.context(job));
     try { await this.writePage({ job, signal, site, pages, files, template, page, adapted, nlu }); }
     catch (error) { if (adapted) await rollbackIfUseless(job).catch(() => {}); throw error; }
+    // The website was adapted to a new subject (its name, menu, footer, records): every other page still holds the old subject's content and is rewritten too.
+    if (adapted && !job.rewrite && nlu?.intent?.replace_scope !== 'page') await this.queueOtherPages({ job, site, page, nlu }).catch((error) => logger.warn(`Template job ${job.jobId}: the other pages were not queued: ${error.message}`));
+  }
+
+  /**
+   * "Replace the existing website content with X and add ... to About": the page the owner named is written, and every OTHER page that still
+   * holds the previous subject's content is rewritten for the new subject too, one job per page (the same job as Regenerate Page, in website
+   * mode, so each page is researched, written, checked against the template's own wording and saved as its own revision).
+   */
+  async queueOtherPages({ job, site, page, nlu }) {
+    const subject = nlu.intent.subject || site.plan?.identity?.name || site.name;
+    const owner = require('./templateValidationService').ownerWords(job.instruction).slice(0, 400);
+    const pages = await TemplatePage.find({ siteId: site._id, _id: { $ne: page._id } }).sort({ order: 1 });
+    const queued = [];
+    for (const other of pages) {
+      const instruction = `Rewrite this page for ${subject}. Replace every piece of content that belongs to the previous website (names, biography, skills, timelines, sample records, headings, paragraphs, buttons, labels, alt texts) with real information about ${subject}. Update, replace or remove sections that do not fit and keep the existing design, layout and components. Do not repeat what the other pages already say.${other.description ? ` Purpose of the page: ${other.description}` : ''}\n\n(The owner's request for the website: "${owner}")`;
+      try {
+        await this.startRegenerate({ user: job.userId, siteId: site._id, pageId: other._id, instruction, attachments: await this.pageAttachmentInputs(site, other), idempotencyKey: `${job.jobId}:${other._id}`, rewrite: true });
+        queued.push(other.name);
+      } catch (error) {
+        logger.warn(`Template job ${job.jobId}: the ${other.name} page could not be queued: ${error.message}`);
+        await addNotice(job, `The ${other.name} page still has the old content: it could not be started (${String(error.message).slice(0, 160)}). Use Regenerate on that page.`);
+      }
+    }
+    if (queued.length) await addNotice(job, `The rest of the website is being converted to ${subject}, one page at a time: ${queued.join(', ')}.`);
   }
 
   async writePage({ job, signal, site, pages, files, template, page, adapted, nlu = null }) {
@@ -733,7 +831,7 @@ class TemplateJobManager {
     if (missing.length) {
       await this.progress(job.jobId, 'processing', 'Creating the pictures for this page');
       const plan = site.plan;
-      const outcome = await siteImages.generateSiteImages({ userId: job.userId, projectId: site.projectId, plan: { ...plan, images: plan.images.filter((item) => item.page === page.route) }, siteFiles: files, deps: this.deps, signal, persist: ({ file }) => this.persistPicture(job, file) });
+      const outcome = await siteImages.generateSiteImages({ userId: job.userId, projectId: site.projectId, plan: { ...plan, images: plan.images.filter((item) => item.page === page.route) }, siteFiles: files, deps: this.reviewDeps(job), signal, persist: ({ file }) => this.persistPicture(job, file) });
       plan.images = plan.images.map((item) => outcome.images.find((made) => made.key === item.key) || item);
       await TemplateSite.updateOne({ _id: site._id }, { $set: { plan } });
       ({ site, pages, files, template } = await this.context(job));
@@ -793,12 +891,13 @@ class TemplateJobManager {
     // The last instructions on this page: "do the same again" and "make it like before" are read against them.
     const history = await this.pageHistory(job, page);
     const onResearch = (research) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { research } }).catch(() => {}); };
+    const onResearchProgress = this.researchWriter(job);
     const onIntent = (intent) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { intent } }).catch(() => {}); };
     let lastSignature = '';
     for (let attemptNo = 1; attemptNo <= HEAL_TRIES; attemptNo += 1) {
       const attemptInstruction = (text) => (lastProblem ? `${text}\n\n(A previous try at this same instruction failed: ${lastProblem}. Take a different, simpler and safer way to make the same change: keep every import and component name valid, make sure every opening tag has its closing tag and the code builds. If the failure was a syntax or build error, return the complete file with "modify" instead of patches. If it was content of the old website, change exactly the file and text it names, or stop rendering that component on this page.)` : text);
       try {
-        result = await generator.regeneratePage({ template, page, pages, files, instruction: attemptInstruction(baseInstruction), attachments: photos, deps: this.deps, signal, onState: this.onState(job), onTiming: (entry) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $push: { callTimings: { $each: [entry], $slice: -40 } } }).catch(() => {}); }, siteContext: siteContextFor(site, pages, [], { mode: (job.rewrite || adapted) ? 'website' : 'edit' }), history, onIntent, onResearch, nlu: adapted ? null : nlu });
+        result = await generator.regeneratePage({ template, page, pages, files, instruction: attemptInstruction(baseInstruction), attachments: photos, deps: { ...this.deps, onResearchProgress }, signal, onState: this.onState(job), onTiming: (entry) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $push: { callTimings: { $each: [entry], $slice: -40 } } }).catch(() => {}); }, siteContext: siteContextFor(site, pages, [], { mode: (job.rewrite || adapted) ? 'website' : 'edit' }), history, onIntent, onResearch, nlu: adapted ? null : nlu });
         break;
       } catch (error) {
         if (signal?.aborted || !isHealable(error) || attemptNo === HEAL_TRIES) throw error;
@@ -826,6 +925,7 @@ class TemplateJobManager {
       if (again.missing.length) await addNotice(job, `${again.missing.length} card picture(s) could not be set because the page no longer shows those cards.`);
     }
     for (const note of result.notices || []) await addNotice(job, note);
+    await this.recordContentValidation(job, page, result);
     await this.progress(job.jobId, 'validating', 'Checks passed');
     // From here the result is stored on the job before anything else is written: whatever happens next, saving can be finished.
     const assets = await collectAssets(result.files, result.changedPaths);
@@ -1166,29 +1266,46 @@ class TemplateJobManager {
     // "Generate all images for the saveetha medical college": the pictures are of what the owner names, not of the site's current label.
     const subjectName = rewriteFor || (read ? read.subject || '' : require('../ai/intentUnderstandingService').namedSubject(owner) || '');
     const identity = subjectName ? { category: subjectName, name: subjectName } : (site.plan?.identity || { category: brand || site.name, name: brand || site.name });
-    const outcome = await siteImages.generateSiteImages({ userId: job.userId, projectId: site.projectId, plan: { identity, images: pictures.entriesFor(planned.pictures, page, job.jobId).map((entry) => (rewriteFor ? { ...entry, replacesOld: true } : entry)) }, siteFiles: files, deps: this.deps, signal, persist: ({ file }) => this.persistPicture(job, file),
+    const outcome = await siteImages.generateSiteImages({ userId: job.userId, projectId: site.projectId, plan: { identity, images: pictures.entriesFor(planned.pictures, page, job.jobId).map((entry) => (rewriteFor ? { ...entry, replacesOld: true } : entry)) }, siteFiles: files, deps: this.reviewDeps(job), signal, persist: ({ file }) => this.persistPicture(job, file),
       // The owner sees the queue move: "Pictures ready: 3 of 28 (last: Biochemistry)".
       progress: async (list, entry) => {
         if (!entry) return;
-        const done = list.filter((item) => item.status !== 'pending').length;
+        const done = list.filter((item) => item.status === 'ready').length;
         const label = String(entry.record || entry.alt || entry.subject || '').slice(0, 60);
         await this.progress(job.jobId, 'processing', `Pictures ready: ${done} of ${list.length}${label ? ` (last: ${label})` : ''}`);
       } });
     logger.info(`Template job ${job.jobId}: ${outcome.ready} of ${planned.pictures.length} picture(s) made for the ${page.name} page${outcome.notes.length ? ` (${outcome.notes.join('; ')})` : ''}.`);
-    // A picture that could not be made (nothing came back, no credits, generation off) is not dropped: a neutral placeholder takes its place,
-    // in the shape that was asked for, so the page still has the picture where the owner wanted it and the owner can swap a real one in later.
+    // A picture that could not be found is reported as MISSING. A placeholder is not a picture and is never counted as one: it is only made when
+    // TEMPLATE_PLACEHOLDERS=true (or the owner asks for it); otherwise the owner is told exactly which picture is missing and why, and can
+    // search again, upload a photo or ask for a placeholder.
     const images = [];
+    const missing = [];
     for (const entry of outcome.images) {
       if (entry.status === 'ready') { images.push(entry); continue; }
+      const reason = entry.diagnostics?.reason || entry.error || 'no picture came back';
+      missing.push({ key: entry.key, subject: String(entry.subject || '').slice(0, 160), reason: String(reason).slice(0, 240), diagnostics: entry.diagnostics || null });
+      if (String(process.env.TEMPLATE_PLACEHOLDERS || 'false').toLowerCase() !== 'true') continue;
       try {
         const file = pictures.placeholderFile(entry);
         await this.persistPicture(job, file);
         images.push({ ...entry, status: 'ready', placeholder: true, path: file.path.replace(/^public/, ''), width: 0, height: 0 });
-        await addNotice(job, `The picture "${entry.alt || entry.subject}" could not be made (${String(entry.error || 'no picture came back').slice(0, 120)}), so a placeholder was put there. Change it later with the image button.`);
       } catch (error) {
         logger.warn(`Template job ${job.jobId}: the placeholder for "${entry.key}" could not be saved: ${error.message}`);
       }
     }
+    const real = images.filter((entry) => !entry.placeholder).length;
+    const stageNote = (name, ok, detail) => ({ [`stages.${name}`]: { ok, detail: String(detail).slice(0, 300), at: new Date() } });
+    const found = outcome.images.filter((entry) => entry.diagnostics?.pool > 0 || entry.status === 'ready').length;
+    await TemplateGenerationJob.updateOne({ jobId: job.jobId, stages: null }, { $set: { stages: {} } }).catch(() => {});
+    await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: {
+      ...stageNote('image_discovery_completed', found > 0 || outcome.images.length === 0, found ? `the research found validated pictures of the organisation` : 'the research found no validated picture of the organisation'),
+      ...stageNote('image_selection_completed', missing.length === 0, missing.length ? `${missing.length} of ${outcome.images.length} picture(s) have no suitable real photograph: ${missing.map((item) => `${item.key} (${item.reason})`).join('; ').slice(0, 220)}` : `${real} real photograph(s) selected`),
+      ...stageNote('image_processing_completed', outcome.images.every((entry) => entry.status !== 'failed'), `${real} picture(s) made for their frames`),
+      missingPictures: missing,
+      imageCandidates: require('./templateBrowserResearch').poolSummary(identity?.name || '').slice(0, 80)
+    } });
+    logger.info(`[ASSET_STORAGE] Template job ${job.jobId}: ${real} real picture(s) stored for the ${page.name} page, ${missing.length} missing${missing.length ? ` (${missing.map((item) => item.key).join(', ')})` : ''}.`);
+    for (const item of missing) await addNotice(job, `No real photograph was found for "${item.subject || item.key}" (${item.reason}). Nothing was put in its place: search again, upload a photo, or ask for a placeholder.`);
     return pictures.asAttachments(images);
   }
 
@@ -1260,7 +1377,7 @@ class TemplateJobManager {
       signal.throwIfAborted();
       await this.progress(job.jobId, 'processing', 'Creating pictures for the website', { progress: 12 });
       const outcome = await siteImages.generateSiteImages({
-        userId: job.userId, projectId: ctx.site.projectId, plan: sitePlan, siteFiles: ctx.files, deps: this.deps, signal,
+        userId: job.userId, projectId: ctx.site.projectId, plan: sitePlan, siteFiles: ctx.files, deps: this.reviewDeps(job), signal,
         persist: ({ file }) => this.persistPicture(job, file),
         progress: async (list) => { sitePlan.images = list; await savePlanState(); }
       });
@@ -1330,7 +1447,7 @@ class TemplateJobManager {
           try {
             result = await generator.regeneratePage({
               template: ctx.template, page, pages: ctx.pages, files: ctx.files, instruction: lastProblem ? `${pagePrompt(ctx.site, page)}\n\n(A previous try at this page failed: ${lastProblem}. Take a different, simpler and safer way: keep every import valid, close every tag, and fix exactly what was named.)` : pagePrompt(ctx.site, page), attachments: photos,
-              deps: { ...this.deps, buildGate: null }, signal, onState: () => {}, siteContext: siteContextFor(ctx.site, ctx.pages, written, { plan: sitePlan, mode: 'website' })
+              deps: { ...this.deps, buildGate: null, onResearchProgress: this.researchWriter(job) }, signal, onState: () => {}, siteContext: siteContextFor(ctx.site, ctx.pages, written, { plan: sitePlan, mode: 'website' })
             });
             break;
           } catch (error) {
@@ -1342,6 +1459,7 @@ class TemplateJobManager {
           }
         }
         signal.throwIfAborted();
+        await this.recordContentValidation(job, page, result);
         const assets = await collectAssets(result.files, result.changedPaths);
         const pending = { pageId: String(page._id), changed: result.changed, previous: result.previous, assets, validation: { mode: result.report?.validationMode || null, status: result.report?.status || null, attempts: result.attempts } };
         await this.applyChange({ job, site: ctx.site, page, pending, revisionJobId: `${job.jobId}:${entry.pageId}:${entry.attempts}`, instruction: `Website generation: ${page.name}` });
@@ -1397,7 +1515,7 @@ class TemplateJobManager {
       // A picture that could not be made leaves its page on a neutral slot: say so on the page (Retry makes the picture again).
       const imageGen = require('./templateImageGenerator');
       for (const entry of sitePlan.images) {
-        if (!entry.page || !(entry.status === 'failed' || (entry.status === 'skipped' && imageGen.isEnabled(this.deps)))) continue;
+        if (!entry.page || !(entry.status === 'failed' || entry.status === 'missing' || (entry.status === 'skipped' && imageGen.isEnabled(this.deps)))) continue;
         const target = ctx.pages.find((page) => page.route === entry.page);
         if (target && generatedIds.has(String(target._id))) flag(String(target._id), `A picture for this page could not be made (${String(entry.error || 'unknown reason').slice(0, 120)}), so it shows a neutral photo slot. Use Retry to make it again.`);
       }

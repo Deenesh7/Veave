@@ -1,0 +1,15 @@
+{
+  "_comment": "Configurable policy for the content gate: wording that stands in for content. Each entry is a case-insensitive regular expression source matched against text a visitor reads. The structural cases (a [bracketed] token, a {{token}}, lorem ipsum) are built in. Set TEMPLATE_STANDIN_PATTERNS_FILE to use another file; the model review (a stand-in is judged by meaning, in any language) does not depend on this list.",
+  "patterns": [
+    "\\bplace-?holders?\\b",
+    "\\bcoming soon\\b",
+    "\\bto be (?:announced|confirmed|added|updated|decided|determined)\\b",
+    "\\bwill be (?:announced|confirmed|added|updated|shared|published) (?:soon|later|shortly|by)\\b",
+    "\\bdetails? (?:will|to) be (?:confirmed|announced|shared|added|updated|provided)\\b",
+    "\\bmore (?:details|information|updates) (?:soon|to follow|will follow|coming)\\b",
+    "\\bstay tuned\\b",
+    "\\b(?:tbd|tba)\\b",
+    "\\bsample (?:text|content|entry|record)\\b",
+    "\\b(?:insert|add|enter|your) [a-z ]{2,30} here\\b"
+  ]
+}

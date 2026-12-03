@@ -19,7 +19,7 @@ const strictRules = (own) => `STRICT RULES FOR THIS WEBSITE (the photo is publis
 - contradicts = true for blood, organs, corpses, injuries or anything disturbing; for close-up, clearly identifiable faces of individual people; for children as the main subject.
 - textOrWatermark = true for readable logos, institution names or crests on clothing, signs or buildings, and for any caption or watermark.
 - quality is at most 3 for an amateur phone snapshot: blur, noise, poor or mixed lighting, cluttered background, tilted or awkward framing. A website needs a clean, well-lit, professional-looking photograph.`;
-const queryOf = (subject) => String(subject || '').replace(/[^\p{L}\p{N}\s'-]+/gu, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 8).join(' ');
+const queryOf = (subject) => String(subject || '').replace(/[^\p{L}\p{N}\s'-]+/gu, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 14).join(' ');
 
 /**
  * @param {object} p

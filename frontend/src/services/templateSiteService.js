@@ -59,6 +59,7 @@ export const templateSiteService = {
   updateImage: (siteId, imageId, data) => api.patch(`/template-sites/${siteId}/images/${imageId}`, data),
   deleteImage: (siteId, imageId, { force = false } = {}) => api.delete(`/template-sites/${siteId}/images/${imageId}`, { params: force ? { force: true } : undefined }),
   swapImage: (siteId, fromPath, imageId) => api.post(`/template-sites/${siteId}/images/swap`, { fromPath, imageId }, { timeout: 60000 }),
+  removePicture: (siteId, fromPath) => api.post(`/template-sites/${siteId}/images/remove`, { fromPath }, { timeout: 60000 }),
   replaceImage: (siteId, imageId, file, { onProgress } = {}) => {
     const form = new FormData();
     form.append('photo', file);
@@ -82,6 +83,15 @@ export const templateSiteService = {
   retryPage: (siteId, pageId) => api.post(`/template-sites/${siteId}/pages/${pageId}/retry`, { idempotencyKey: `retry-${pageId}-${Date.now()}` }),
   getJob: (jobId) => api.get(`/template-jobs/${jobId}`, statusRequest),
   cancelJob: (jobId) => api.post(`/template-jobs/${jobId}/cancel`),
+  // Image Research Preview of a website generation: review, change and approve the pictures the research browser found.
+  decideImages: (jobId, body) => api.post(`/template-jobs/${jobId}/images/decision`, body),
+  uploadReviewImage: (jobId, file, section) => {
+    const form = new FormData();
+    form.append('image', file);
+    if (section) form.append('section', section);
+    return api.post(`/template-jobs/${jobId}/images/upload`, form, { headers: { 'Content-Type': 'multipart/form-data' } });
+  },
+  reviewImageBlob: (jobId, imageId, variant = 'thumb', version = '') => api.get(`/template-jobs/${jobId}/images/${imageId}/preview?variant=${variant}${version ? `&v=${encodeURIComponent(version)}` : ''}`, { responseType: 'blob' }),
 
   getPreview: (siteId, { pageId = null, hash = '' } = {}) => api.get(
     pageId ? `/template-sites/${siteId}/pages/${pageId}/preview` : `/template-sites/${siteId}/preview`,

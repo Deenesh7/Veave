@@ -169,7 +169,10 @@ export const useAgentStore = create((set, get) => ({
           try {
             const parsed = JSON.parse(data);
 
-            if (parsed.type === 'chunk' || parsed.type === 'text') {
+            if (parsed.type === 'status' && parsed.research) {
+              // Real browser-research steps from the backend; the answer's own text replaces this line as soon as it streams.
+              if (!fullMessage) set({ streamingMessage: parsed.message });
+            } else if (parsed.type === 'chunk' || parsed.type === 'text') {
               fullMessage += parsed.content || parsed.text || '';
               set({ streamingMessage: fullMessage });
             } else if (parsed.type === 'complete' || parsed.type === 'result') {

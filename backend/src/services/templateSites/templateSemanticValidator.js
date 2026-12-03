@@ -80,7 +80,7 @@ function unprovidedFacts(text, brief) {
 }
 
 // Text that is a stand-in for content instead of content: [bracket placeholders], lorem ipsum, {{tokens}}, "insert X here".
-const PLACEHOLDER = /\[[^\]\n]{2,60}\]|\blorem ipsum\b|\bdolor sit amet\b|\{\{[^}\n]{1,60}\}\}|\b(?:insert|add|enter|your)\s+[a-z ]{2,30}\s+here\b|\bTBD\b/gi;
+const PLACEHOLDER = /\[[^\]\n]{2,60}\]|\blorem ipsum\b|\bdolor sit amet\b|\{\{[^}\n]{1,60}\}\}|\b(?:insert|add|enter|your)\s+[a-z ]{2,30}\s+here\b|\bTBD\b|\bplace-?holder (?:milestone|award|entry|recognition|project|statistic|description)\b|\b(?:details?|information) (?:will|to) be (?:confirmed|announced|shared|provided) (?:by|soon|later)\b|\bcoming soon\b|\bto be (?:announced|confirmed)\b/gi;
 function placeholders(text) {
   return [...new Set([...String(text || '').matchAll(PLACEHOLDER)].map((match) => match[0].trim()).filter((found) => {
     if (!found.startsWith('[')) return true;

@@ -1,6 +1,8 @@
 ﻿import React from 'react';
 import { Loader2, Check, X } from 'lucide-react';
 import ClonePlanReview from './ClonePlanReview';
+import ResearchStages from './ResearchStages';
+import ImageResearchPreview from './ImageResearchPreview';
 import { FluidOrb } from '../rare-ui';
 import { useGenerationJobStore } from '../../store/generationJobStore';
 
@@ -19,6 +21,7 @@ export default function GenerationLoader({
 }) {
   const approval = useGenerationJobStore((s) => s.approval);
   const prototypeQueue = useGenerationJobStore((s) => s.prototypeQueue);
+  const researchQueue = useGenerationJobStore((s) => s.researchQueue);
 
   if (!isGenerating) return null;
 
@@ -30,6 +33,8 @@ export default function GenerationLoader({
 
   return (
     <div className="absolute inset-0 bg-white/95 backdrop-blur-xs rounded-2xl z-20 flex flex-col items-center justify-center p-5 text-center overflow-y-auto animate-in fade-in duration-150">
+      {/* The pictures the research browser found, for the owner to review and approve (a full-screen dialog; it hides itself when nothing is waiting) */}
+      <ImageResearchPreview />
       {/* Top Close/Cancel button if provided */}
       {onCancel && (
         <button
@@ -50,7 +55,7 @@ export default function GenerationLoader({
       )}
 
       <h4 className="text-sm sm:text-base font-bold text-[#111827] mb-1">
-        {prototypeQueue ? 'Building from your prototype website' : 'Generating your prototype'}
+        {prototypeQueue ? 'Building from your prototype website' : researchQueue ? 'Researching the web and building your website' : 'Generating your prototype'}
       </h4>
       <p className={`max-w-sm text-xs text-[#64748B] ${prototypeQueue ? 'mb-2.5' : 'mb-4'}`}>
         {statusMessage || 'Veave AI is assembling production-ready React components'}
@@ -63,6 +68,9 @@ export default function GenerationLoader({
           style={{ width: `${progressPercentage}%` }}
         />
       </div>
+
+      {/* Browser research: the real stages of the backend job */}
+      {researchQueue?.stages?.length && !prototypeQueue ? <ResearchStages className="w-full max-w-sm mb-2" /> : null}
 
       {/* Prototype queue: the website being studied, the pipeline stages, and the pages found in its navigation */}
       {prototypeQueue?.stages?.length ? (

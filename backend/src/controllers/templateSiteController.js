@@ -40,7 +40,7 @@ const page = (doc) => ({
 const job = (doc) => ({
   id: doc.jobId, siteId: String(doc.siteId), pageId: doc.pageId ? String(doc.pageId) : null, type: doc.type, status: doc.status, progress: doc.progress,
   stepName: doc.stepName, error: doc.error, errorCode: doc.errorCode, result: doc.result, instruction: doc.instruction,
-  attachments: doc.attachments || [], plan: Array.isArray(doc.plan) ? doc.plan.map(({ pageId, name, route, state, error, revision }) => ({ pageId, name, route, state, error, revision })) : [], createdAt: doc.createdAt, completedAt: doc.completedAt
+  attachments: doc.attachments || [], imageResearch: doc.imageResearch ? { ...doc.imageResearch, records: (doc.imageResearch.records || []).map(({ hash, ...record }) => record), missing: require('../services/ai/research/imageResearch').missingSections(doc.imageResearch.records || [], doc.imageResearch.selected || [], doc.imageResearch.mappings || {}) } : null, researchQueue: doc.researchQueue || null, stages: doc.stages || null, missingPictures: doc.missingPictures || [], contentValidation: doc.contentValidation || null, research: doc.research || null, plan: Array.isArray(doc.plan) ? doc.plan.map(({ pageId, name, route, state, error, revision }) => ({ pageId, name, route, state, error, revision })) : [], createdAt: doc.createdAt, completedAt: doc.completedAt
 });
 
 const send = (res, body, status = 200) => res.status(status).json({ success: true, ...body });
@@ -222,6 +222,10 @@ exports.swapImage = wrap(async (req, res) => {
   send(res, result);
 });
 
+exports.removePicture = wrap(async (req, res) => {
+  send(res, await assets.removePictureEverywhere({ user: req.user, siteId: req.params.siteId, fromPath: req.body?.fromPath }));
+});
+
 exports.replaceImage = wrap(async (req, res) => {
   const result = await assets.replaceAsset({ user: req.user, siteId: req.params.siteId, assetId: req.params.imageId, buffer: req.file?.buffer, originalName: req.file?.originalname });
   send(res, result);
@@ -253,6 +257,35 @@ exports.retryPage = wrap(async (req, res) => {
 exports.getJob = wrap(async (req, res) => {
   const doc = await jobs.getJob(req.user, req.params.jobId);
   send(res, { job: job(doc) });
+});
+
+/* Image Research Preview of a job: the same review as the website builder's, held on the template job. */
+const approval = () => require('../services/ai/workers/imageApprovalWorker');
+const IMAGE_FAILURES = { NOT_FOUND: [404, 'There is no image review for this job.'], FORBIDDEN: [403, 'This job belongs to another account.'], NOT_WAITING: [409, 'The image review is no longer open: the website is already being written.'], BUSY: [409, 'The pictures are still being searched. Wait a moment.'] };
+const imageOutcome = (res, outcome) => {
+  if (outcome.ok) return res.status(200).json({ success: true, ...(outcome.selected ? { selected: outcome.selected } : {}), ...(outcome.record ? { record: outcome.record } : {}), ...(outcome.errors?.length ? { warnings: outcome.errors } : {}) });
+  const [status, message] = IMAGE_FAILURES[outcome.code] || [400, 'The request failed.'];
+  return res.status(status).json({ success: false, code: outcome.code, error: outcome.errors?.[0] || message, errors: outcome.errors || undefined });
+};
+exports.decideImages = wrap(async (req, res) => {
+  await jobs.getJob(req.user, req.params.jobId);
+  const { action, selection, query, id, fit, focal, section, placeholders } = req.body || {};
+  if (!['approve', 'auto', 'more', 'regenerate', 'remove', 'select', 'adjust', 'restore'].includes(action)) return res.status(400).json({ success: false, error: 'Unknown action.' });
+  return imageOutcome(res, await approval().decide(req.params.jobId, siteService.idOf(req.user), { action, selection, query, id, fit, focal, section, placeholders }));
+});
+exports.uploadReviewImage = wrap(async (req, res) => {
+  await jobs.getJob(req.user, req.params.jobId);
+  if (!req.file?.buffer?.length) return res.status(400).json({ success: false, error: 'Choose a picture to upload.' });
+  if (!/^image\/(?:png|jpe?g|webp|gif|avif)$/i.test(req.file.mimetype || '')) return res.status(415).json({ success: false, error: 'Upload a PNG, JPEG, WebP, GIF or AVIF picture.' });
+  return imageOutcome(res, await approval().addUpload(req.params.jobId, siteService.idOf(req.user), { buffer: req.file.buffer, name: req.file.originalname, section: req.body?.section }));
+});
+exports.previewReviewImage = wrap(async (req, res) => {
+  await jobs.getJob(req.user, req.params.jobId);
+  const variant = ['thumb', 'processed', 'original'].includes(req.query.variant) ? req.query.variant : 'thumb';
+  const found = await approval().previewBytes(req.params.jobId, req.params.imageId, { variant });
+  if (!found) return res.status(404).json({ success: false, error: 'Picture not found.' });
+  res.set({ 'Content-Type': found.mime, 'Cache-Control': variant === 'processed' ? 'no-store' : 'private, max-age=300', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" });
+  return res.send(found.data);
 });
 
 exports.cancelJob = wrap(async (req, res) => {

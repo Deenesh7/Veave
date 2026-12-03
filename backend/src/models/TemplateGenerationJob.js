@@ -55,6 +55,19 @@ const templateGenerationJobSchema = new mongoose.Schema({
   usage: { type: mongoose.Schema.Types.Mixed, default: null },
   // Where the time went: when each step started, and how long each AI call or the build took (for finding what is slow).
   timeline: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  // What each stage of the picture work really achieved (discovery, selection, processing, asset check), with the reason when it did not.
+  stages: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
+  // Pictures that were asked for and could not be found: [{ key, subject, reason, diagnostics }].
+  missingPictures: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  // Every validated picture the research found for the organisation (no bytes): the candidates the slots were chosen from.
+  imageCandidates: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  // The research stages as they really happened (searching, exploring pages, extracting, verifying, mapping), and the content check of the page against that research.
+  // The Image Research Preview: the pictures the research browser found for the organisation and what the owner approved.
+  imageResearch: { type: mongoose.Schema.Types.Mixed, default: null },
+  researchQueue: { type: mongoose.Schema.Types.Mixed, default: null },
+  contentValidation: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
+  // The typed research records, the planned sections and the final content report of each page (per page id).
+  knowledge: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
   callTimings: { type: [mongoose.Schema.Types.Mixed], default: [] },
   leaseOwner: { type: String, default: null },
   leaseExpiresAt: { type: Date, default: null },

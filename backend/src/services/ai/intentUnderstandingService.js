@@ -125,15 +125,30 @@ function validateIntent(raw) {
     .map((op) => ({ type: str(op?.type, 40), target: str(op?.target, 120) || 'entire_page' }))
     .filter((op) => OPERATIONS.includes(op.type));
   const bool = (value, fallback) => (typeof value === 'boolean' ? value : fallback);
-  const rewriteRequired = bool(raw.rewrite_required, intent === 'full_rewrite');
+  const replaces = raw.replaces_existing_content === true;
+  // A request that REPLACES the existing (unrelated) content and also does something else (adds a section ...) is one combined request:
+  // its widest part decides how far it reaches, so it is never read as "only add a section".
+  const replaceScope = replaces ? (['page', 'website'].includes(str(raw.replace_scope, 10)) ? str(raw.replace_scope, 10) : (['entire_page', 'section', 'element', 'multiple_sections'].includes(scope) && intent === 'full_rewrite' ? 'page' : 'website')) : '';
+  const transformIntents = ['full_rewrite', 'website_wide_change', 'new_website', 'clone_website'];
+  let finalIntent = intent;
+  let finalScope = scope;
+  if (replaces) {
+    if (!transformIntents.includes(intent)) finalIntent = replaceScope === 'website' ? 'website_wide_change' : 'full_rewrite';
+    if (replaceScope === 'website' && finalScope !== 'entire_website') finalScope = 'entire_website';
+    else if (replaceScope === 'page' && !['entire_page', 'multiple_pages', 'entire_website'].includes(finalScope)) finalScope = 'entire_page';
+    if (!operations.some((op) => op.type === 'replace_content')) operations.unshift({ type: 'replace_content', target: replaceScope === 'website' ? 'entire_website' : 'entire_page' });
+  }
+  const rewriteRequired = replaces ? true : bool(raw.rewrite_required, intent === 'full_rewrite');
   return {
-    intent, scope,
+    intent: finalIntent, scope: finalScope,
     target: (Array.isArray(raw.target) ? raw.target : []).slice(0, 10).map((item) => str(item, 120)).filter(Boolean),
-    operations: operations.length ? operations : [{ type: defaultOperation(intent), target: scope === 'entire_page' ? 'entire_page' : str(raw.target?.[0], 120) || scope }],
+    operations: operations.length ? operations : [{ type: defaultOperation(finalIntent), target: finalScope === 'entire_page' ? 'entire_page' : str(raw.target?.[0], 120) || finalScope }],
     design_change: bool(raw.design_change, false),
-    content_change: bool(raw.content_change, false),
-    preserve_existing_content: bool(raw.preserve_existing_content, !rewriteRequired),
-    preserve_existing_layout: bool(raw.preserve_existing_layout, !rewriteRequired),
+    content_change: replaces ? true : bool(raw.content_change, false),
+    preserve_existing_content: replaces ? false : bool(raw.preserve_existing_content, !rewriteRequired),
+    preserve_existing_layout: replaces ? bool(raw.preserve_existing_layout, true) : bool(raw.preserve_existing_layout, !rewriteRequired),
+    replaces_existing_content: replaces,
+    replace_scope: replaceScope,
     preserve_functionality: bool(raw.preserve_functionality, true),
     rewrite_required: rewriteRequired,
     confidence: clamp01(raw.confidence),
@@ -141,7 +156,7 @@ function validateIntent(raw) {
     web_research: typeof raw.web_research === 'boolean' ? raw.web_research : false,
     reasoning_summary: str(raw.reasoning_summary, 300),
     clarification: str(raw.clarification, 240) || null,
-    ...structuredParts(raw, { intent, scope, operations })
+    ...structuredParts(raw, { intent: finalIntent, scope: finalScope, operations })
   };
 }
 
@@ -190,6 +205,9 @@ function defaultOperation(intent) {
 
 const SPLIT = /\s*(?:[;,]|\band then\b|\bthen\b|\band\b|\balso\b|\bplus\b)\s+(?=(?:\w+\s+){0,2}(?:add|remove|delete|change|chnage|make|replace|fix|redesign|rewrite|update|insert|keep|undo)\b)/i;
 
+// "replace the existing website content with ...", "turn the current site into ...", "convert the template to ...".
+const REPLACES_EXISTING = /\b(?:replace|swap|convert|transform|turn|change|update)\b[\s\S]{0,50}\b(?:existing|current|old|template|whole|entire|all)\b[\s\S]{0,40}\b(?:content|website|web site|site|text|information|info|copy)\b/;
+
 /** Reads ONE clause of an instruction. */
 function readClause(text, ctx) {
   const r = readWords(text);
@@ -212,6 +230,11 @@ function readClause(text, ctx) {
 
   if (has('undo')) return set('targeted_edit', 'revert_previous', 0.9, { scope: 'entire_page', target: [], preserveContent: true, preserveLayout: true });
   if (negatedLayout) return set('content_replacement', 'replace_content', 0.88, { content_change: true, preserveLayout: true, preserveContent: false });
+  // "replace the existing website content with the real information of X": the existing content is swapped, not added to.
+  if (REPLACES_EXISTING.test(lower)) {
+    const website = siteWord || /\b(?:web)?sites?\b/.test(lower);
+    return set(website ? 'website_wide_change' : 'full_rewrite', 'replace_content', 0.8, { scope: website ? 'entire_website' : 'entire_page', design_change: false, content_change: true, preserveContent: false, preserveLayout: true, replaces: true, replaceScope: website ? 'website' : 'page' });
+  }
   if (has('rewrite') && !has('only')) {
     if (siteWord) return set('website_wide_change', 'apply_site_wide', 0.82, { design_change: true, content_change: true, preserveContent: false, preserveLayout: false });
     if (scope === 'entire_page' || wholeWord || pageWord) return set('full_rewrite', 'replace_content', r.typos ? 0.8 : 0.93, { scope: 'entire_page', design_change: true, content_change: true, preserveContent: false, preserveLayout: false });
@@ -264,7 +287,7 @@ function asksForWebResearch(text) {
 
 /** "...for Saveetha Medical College": the new subject, when the instruction names one. */
 function namedSubject(text) {
-  const match = String(text || '').replace(/\s+/g, ' ').match(/\b(?:for|about|into|as)\s+(?:the\s+|a\s+|an\s+|my\s+|our\s+)?([^,.;:!?]{3,90})/i);
+  const match = String(text || '').replace(/\s+/g, ' ').replace(/\b(?:for|about|on)\s+(?:the\s+)?(?:real\s+|actual\s+)?(?:information|info|details|facts)\s+(?:about|on|of)\s+/gi, 'for ').match(/\b(?:for|about|into|as)\s+(?:the\s+|a\s+|an\s+|my\s+|our\s+)?([^,.;:!?]{3,90})/i);
   if (!match) return null;
   const subject = match[1].split(/\s+(?:and|then|but|also|remove|delete|add|keep|with|without|please|plz|pls|so|because|using|use)\b/i)[0].replace(/\s+(?:website|web site|site|page)$/i, '').trim();
   if (subject.length < 3 || subject.split(/\s+/).length > 8 || NOT_A_SUBJECT.test(subject)) return null;
@@ -290,7 +313,9 @@ function heuristicIntent(instruction, ctx = {}) {
     design_change: read.some((c) => c.design_change), content_change: contentChange,
     preserve_existing_content: keepsContent, preserve_existing_layout: read.every((c) => c.preserveLayout !== false) && !read.some((c) => c.design_change),
     preserve_functionality: true, rewrite_required: read.some((c) => c.intent === 'full_rewrite'), confidence,
-    subject: SUBJECT_INTENTS.has(main.intent) ? namedSubject(text) : null,
+    subject: SUBJECT_INTENTS.has(main.intent) || read.some((c) => c.replaces) ? namedSubject(text) : null,
+    replaces_existing_content: read.some((c) => c.replaces),
+    replace_scope: read.find((c) => c.replaces)?.replaceScope || undefined,
     web_research: asksForWebResearch(text),
     reasoning_summary: `Read from the wording${read.length > 1 ? ` (${read.length} parts)` : ''}.`
   });
@@ -321,6 +346,8 @@ Answer ONE JSON object, nothing else:
  "design_change": boolean, "content_change": boolean,
  "preserve_existing_content": boolean, "preserve_existing_layout": boolean, "preserve_functionality": boolean,
  "rewrite_required": boolean,
+ "replaces_existing_content": true when the owner wants the content the site (or page) has now REPLACED with content about a subject: "replace the existing content with ...", "make this website about ...", "turn this into the X website", "update the content with the real information of X", also when it is only one part of a larger request. false for a plain addition, an edit of named things or a style change,
+ "replace_scope": "website" | "page" (only with replaces_existing_content: how far the replacement reaches; the website unless the owner limits it to one page),
  "normalized_instruction": the instruction rewritten as one clear, correctly spelt English sentence with the target resolved,
  "references_previous": true when it continues or refers to an earlier turn,
  "quantity": the number of items asked for ("add 10 images", "three more cards"), or null,
@@ -329,7 +356,7 @@ Answer ONE JSON object, nothing else:
  "picture_action": "replace" when the owner wants pictures the page already shows to be changed or swapped ("change this image", "better photos"), "add" when new pictures go where there is none now, "remove" when pictures are taken away, "" when pictures are not concerned,
  "pictures_only": true when new pictures are the WHOLE request (nothing else on the page should change),
  "web_research": true only when the owner asks to find real information online,
- "subject": "" or what the page or website should now be ABOUT, only when the instruction names it (for example "Saveetha Medical College"); never a style, a device or a part of the page,
+ "subject": "" or what the page or website should now be ABOUT, only when the instruction names it (for example "Riverside Dental Clinic"); never a style, a device or a part of the page,
  "language": the language(s) used, for example "en" or "ta-en",
  "confidence": 0..1 how sure you are of this reading,
  "ambiguity": "none" | "low_confidence" (you could read it but are unsure) | "ambiguous" (it can mean clearly different changes, or the target cannot be found),
@@ -338,7 +365,7 @@ Answer ONE JSON object, nothing else:
  "clarification": "" or ONE short question to the owner (only when requires_clarification),
  "reasoning_summary": "one short sentence"}
 
-Meanings: full_rewrite = new content AND new layout for the whole page. full_redesign = new look and layout, content kept. partial_redesign = redesign of named parts. content_replacement = new wording, layout kept. content_expansion = more content added. targeted_edit = a small change of named things. style_change = colours, fonts, sizes, spacing, look of named things. website_wide_change = the change applies to every page. Scope is how far the change REACHES: one element, one section, the whole page, several or all pages. A vague wish about the whole look ("make it look more professional", "I don't like this design") is a redesign of the current page, not of the website, unless the owner says every page or the whole site. A request with several parts gets one operation per part; intent is the widest part. Keep every restriction the owner gives ("don't touch the layout", "only the header"). Do not ask when one reasonable reading exists.
+Meanings: full_rewrite = new content AND new layout for the whole page. full_redesign = new look and layout, content kept. partial_redesign = redesign of named parts. content_replacement = new wording, layout kept. content_expansion = more content added. targeted_edit = a small change of named things. style_change = colours, fonts, sizes, spacing, look of named things. website_wide_change = the change applies to every page. Scope is how far the change REACHES: one element, one section, the whole page, several or all pages. A vague wish about the whole look ("make it look more professional", "I don't like this design") is a redesign of the current page, not of the website, unless the owner says every page or the whole site. A request with several parts gets one operation per part; intent is the widest part. COMBINED requests: "ADD a section" only adds (section_addition, replaces_existing_content false). When the owner also says the existing content must be replaced or transformed into a subject ("replace the existing website content with the real information about Riverside Dental Clinic and add its case studies as cards in a new section on About"), set replaces_existing_content true, subject = the organisation or topic, operations = [replace_content for the whole website or page, add_section for the new section, ...], intent = website_wide_change (or full_rewrite when limited to the page), never section_addition: the new section is only one part of it. A section named only to say WHERE something goes ("below X") is not a target of the change. The replacement keeps the design (layout, components, theme): preserve_existing_layout true, preserve_existing_content false. "subject" is also set for a combined request. Keep every restriction the owner gives ("don't touch the layout", "only the header"). Do not ask when one reasonable reading exists.
 
 Never ask the owner a question: decide yourself, act, and write your decision in normalized_instruction. requires_clarification is always false and clarification is always "". When the instruction leaves something open:
 - Which part: the SELECTED ELEMENT or SELECTED SECTIONS; otherwise the target of the LAST TURNS; otherwise the part of the page that fits best. "This picture" / "the image" with none selected or named means the page's pictures: every picture that does not yet show what the owner names (for example the college), or the main picture when nothing is named.
@@ -547,7 +574,10 @@ function policyFor(intent, { refinement = false } = {}) {
     else keepRatio = defined.length ? Math.min(...defined) : undefined;
     if (keepRatio !== undefined && keepRatio !== null && intent.preserve_existing_content && !intent.content_change && !['content_expansion', 'section_addition'].includes(intent.intent) && !hasOp(intent, ['remove_section', 'remove_content'])) keepRatio = Math.max(keepRatio, 0.85);
   }
-  const rewrite = intent.rewrite_required && intent.scope === 'entire_page';
+  // A request that replaces the existing content (alone or with an added section) rewrites what the page shows, in the existing design.
+  const transform = Boolean(intent.replaces_existing_content);
+  if (transform) keepRatio = null;
+  const rewrite = transform || (intent.rewrite_required && intent.scope === 'entire_page');
   return {
     // The page was already rewritten by an earlier job: what is left to do is what the instruction still names, not another full replacement.
     rewrite: Boolean(rewrite),
@@ -555,6 +585,7 @@ function policyFor(intent, { refinement = false } = {}) {
     keepRatio,
     // A full rewrite must really replace the wording: a page whose words are almost all still there was not rewritten.
     maxKeep: rewrite && !refinement ? 0.85 : undefined,
+    transform,
     wholeFile: rewrite || intent.intent === 'full_redesign',
     targeted: keepRatio !== null && keepRatio !== undefined && keepRatio >= 0.7,
     removal: hasOp(intent, ['remove_section', 'remove_content']),
@@ -590,15 +621,20 @@ function planBlock(intent, policy) {
   else if (policy.wholeFile) lines.push('- OVERRIDES RULE 7: this is a redesign. Do not limit yourself to small patches: return the COMPLETE page file with operation "modify" and clearly improve the composition (hierarchy, spacing, typography, imagery, section layout) inside the existing design system. Keep the existing headings, paragraphs, labels and links word for word unless an operation above changes them. Keep the default export, imports that exist, routes and working behaviour; no empty boxes or repeated sections.');
   else if (policy.targeted) lines.push('- This is a targeted change: touch only what the operations name; everything else stays as it is.');
   else lines.push('- Change what the operations name and what they need; keep the rest of the page.');
+  if (policy.transform) {
+    const subject = intent.subject || 'the subject the owner named';
+    lines.push(`- TRANSFORM, NOT APPEND: this website is being turned into a website about ${subject}. Adding the requested section is only ONE part of the request. Go through EVERY section of this page and decide for each one: UPDATE it (same component and layout, new wording), REPLACE it (its content belongs to a different subject, such as a personal biography, a skills list or a portfolio timeline, so write what ${subject} needs in that place), REMOVE it (nothing for ${subject} fits and it would repeat another section) or KEEP it (it is already about ${subject}). No wording that belongs to the old subject (names, biography, skills, sample records, headings, buttons, labels, alt texts) may remain. Keep the design: the existing layout, components, theme, typography, spacing, responsive behaviour, imports and routes. Edit the existing sections instead of leaving them and adding new ones below. Do not repeat the same information in two sections.`);
+    if (intent.operations.some((op) => op.type === 'add_section')) lines.push('- The NEW section the owner asked for is added in addition, where the owner said (the order of the existing sections otherwise stays), built from the same components and styles as the page uses. When it shows researched items it has one card per verified item, never one card for a total or an aggregate count; each card has a category, a title, a short description, a statistic and a date only when the research found them, and its source name with a link to the source page when there is one. Do not invent items, numbers, dates or links to fill a grid: fewer true cards are right.');
+  }
   return lines.join('\n');
 }
 
 /** Does the instruction change WHAT the website is about (a new subject), not just how the page looks? */
-const changesSubject = (intent) => Boolean(intent && intent.subject && intent.confidence >= CONFIDENT && SUBJECT_INTENTS.has(intent.intent));
+const changesSubject = (intent) => Boolean(intent && intent.subject && intent.confidence >= CONFIDENT && (SUBJECT_INTENTS.has(intent.intent) || intent.replaces_existing_content));
 
 const summarize = (result, policy) => result && ({
   intent: result.intent.intent, subject: result.intent.subject, scope: result.intent.scope, target: result.intent.target, operations: result.intent.operations, confidence: result.intent.confidence,
-  rewriteRequired: result.intent.rewrite_required, preserveContent: result.intent.preserve_existing_content, reasoning: result.intent.reasoning_summary, source: result.source,
+  rewriteRequired: result.intent.rewrite_required, replacesExisting: Boolean(result.intent.replaces_existing_content), replaceScope: result.intent.replace_scope || null, preserveContent: result.intent.preserve_existing_content, reasoning: result.intent.reasoning_summary, source: result.source,
   // Traceability: what was typed, what it was read as, and the measured (calibrated) confidence next to the model's own number.
   original: result.intent.original_instruction || null, normalized: result.intent.normalized_instruction || null, rawConfidence: result.intent.raw_confidence ?? null,
   wantsPictures: Boolean(result.intent.wants_pictures), picturesOnly: Boolean(result.intent.pictures_only), webResearch: Boolean(result.intent.web_research),

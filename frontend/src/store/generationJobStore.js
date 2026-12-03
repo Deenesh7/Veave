@@ -74,6 +74,10 @@ export const useGenerationJobStore = create((set, get) => ({
   currentIndex: 0,
   approval: null, // pending plan approval: { state, plan, request?, lastRequest? }
   planError: null,
+  imageResearch: null, // the Image Research Preview of the running job (records, selection, approval state)
+  imageReviewError: null,
+  researchQueue: null, // browser research: the real stages of the live web research (from the backend job)
+  research: null,
   prototypeQueue: null, // "build it like this website": stages + the pages found on the site
   notificationToast: null, // { type: 'success' | 'error', message: string, projectId?: string }
 
@@ -154,7 +158,8 @@ export const useGenerationJobStore = create((set, get) => ({
     conversationId = null,
     parentGenerationId = null,
     templateId = null,
-    templateVersion = null
+    templateVersion = null,
+    imageApproval = undefined
   }) => {
     const current = get();
     if (current.isGenerating && current.activeJobId) {
@@ -204,6 +209,10 @@ export const useGenerationJobStore = create((set, get) => ({
       jobType: type,
       jobStatus: 'queued',
       prototypeQueue: null,
+      researchQueue: null,
+      research: null,
+      imageResearch: null,
+      imageReviewError: null,
       progress: 5,
       step: 0,
       stepName: 'Queueing stateful generation job on server...',
@@ -240,6 +249,7 @@ export const useGenerationJobStore = create((set, get) => ({
         projectId,
         conversationId: targetConvId,
         parentGenerationId: targetParentGenId,
+        ...(imageApproval ? { imageApproval } : {}),
         ...(templateId ? { templateId, templateVersion } : {})
       });
 
@@ -331,7 +341,10 @@ export const useGenerationJobStore = create((set, get) => ({
           validation: job.validation ?? get().validation,
           usage: job.usage ?? job.result?.tokenUsage ?? get().usage,
           approval: job.status === 'processing' && job.approval?.state === 'pending' ? job.approval : null,
-          prototypeQueue: job.prototypeQueue ?? null
+          prototypeQueue: job.prototypeQueue ?? null,
+          researchQueue: job.researchQueue ?? null,
+          research: job.research ?? null,
+          imageResearch: job.status === 'processing' ? (job.imageResearch ?? null) : null
         });
 
         if (job.status === 'completed') {
@@ -591,7 +604,10 @@ export const useGenerationJobStore = create((set, get) => ({
         set({
           validation: job.validation ?? get().validation,
           approval: job.status === 'processing' && job.approval?.state === 'pending' ? job.approval : null,
-          prototypeQueue: job.prototypeQueue ?? null
+          prototypeQueue: job.prototypeQueue ?? null,
+          researchQueue: job.researchQueue ?? null,
+          research: job.research ?? null,
+          imageResearch: job.status === 'processing' ? (job.imageResearch ?? null) : null
         });
 
         if (job.status === 'completed') {
@@ -677,6 +693,36 @@ export const useGenerationJobStore = create((set, get) => ({
       const failure = e?.response?.data?.error;
       set({ planError: (typeof failure === 'string' ? failure : failure?.message) || 'The plan could not be approved. Try again.' });
       await get().pollStatus(activeJobId);
+    }
+  },
+
+  // Image Research Preview actions. Every change is saved on the job, so a reload or another device shows the same review.
+  decideImages: async (body) => {
+    const { activeJobId } = get();
+    if (!activeJobId) return { ok: false };
+    set({ imageReviewError: null });
+    try {
+      await aiCreationService.decideImages(activeJobId, body);
+      await get().pollStatus(activeJobId);
+      return { ok: true };
+    } catch (e) {
+      const failure = e?.response?.data?.error;
+      set({ imageReviewError: (typeof failure === 'string' ? failure : failure?.message) || 'That could not be done. Try again.' });
+      return { ok: false };
+    }
+  },
+  uploadReviewImage: async (file, section) => {
+    const { activeJobId } = get();
+    if (!activeJobId || !file) return { ok: false };
+    set({ imageReviewError: null });
+    try {
+      await aiCreationService.uploadReviewImage(activeJobId, file, section);
+      await get().pollStatus(activeJobId);
+      return { ok: true };
+    } catch (e) {
+      const failure = e?.response?.data?.error;
+      set({ imageReviewError: (typeof failure === 'string' ? failure : failure?.message) || 'The picture could not be uploaded.' });
+      return { ok: false };
     }
   },
 

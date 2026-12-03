@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Wand2, X, RotateCcw } from 'lucide-react';
 import { useTemplateStudioStore } from '../../store/templateStudioStore';
+import TemplateResearchStatus from './TemplateResearchStatus';
 import { Modal, PrimaryButton, GhostButton, Spinner, inputClass, ink, muted, line } from './ui';
 
 export const GENERATION = {
@@ -74,6 +75,7 @@ export default function WebsiteGeneration() {
             {generating ? <>Now writing <span className={`font-medium ${ink}`}>{generating.name}</span></> : (websiteJob?.stepName || 'Starting…')}
             {queued ? ` · ${queued} remaining` : ''}{attention ? ` · ${attention} need attention` : ''}
           </p>
+          <TemplateResearchStatus job={websiteJob} className="mt-2" />
           {running ? <GhostButton className="mt-2 !px-2 !py-1 text-xs" onClick={cancelJob}><X className="h-3 w-3" />Cancel generation</GhostButton> : null}
         </div>
       ) : attention > 0 ? (

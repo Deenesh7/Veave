@@ -436,7 +436,9 @@ function checkCandidate({ baseline, candidate, scope, page, pages, template, cha
   }
   // functional: nothing that only looks finished (unused data, empty handlers, fake success, an assistant that is never asked)
   for (const found of require('./templateFunctionalAudit').auditChange({ baseline, candidate, changedPaths })) {
-    problems.push(issue('functional', found.message, { path: found.path, route: page.route, cause: 'The code looks complete but does not do what it appears to do.', action: found.action }));
+    // Unused values and a dead "#" link are polish: they are deleted by code (templateContentHealer) and never fail a page.
+    const polish = ['unused', 'unused-state', 'unused-setter', 'dead-link'].includes(found.kind);
+    problems.push(Object.assign(issue('functional', found.message, { path: found.path, route: page.route, cause: 'The code looks complete but does not do what it appears to do.', action: found.action }), polish ? { soft: true } : {}, found.kind === 'unused' ? { heal: { kind: 'unused', path: found.path, name: (/^"([^"]+)"/.exec(found.message) || [])[1] } } : {}));
   }
   // data: rewritten records must still be readable by the code that filters, sorts and searches them (otherwise the page shows nothing)
   for (const found of require('./templateDataContract').brokenReads({ baseline, candidate, changedPaths, owned: scope.owned })) {
@@ -498,6 +500,27 @@ function checkCandidate({ baseline, candidate, scope, page, pages, template, cha
     }).filter(Boolean);
     if (left.length) problems.push(issue('intent', `The page was asked to be rewritten, but ${left.map((item) => `${item.path} (${Math.round(item.kept * 100)}% still the old wording)`).join(', ')} still ${left.length > 1 ? 'have' : 'has'} the old wording.`, { path: left[0].path, route: page.route, cause: 'Only part of what the page shows was rewritten: the rest still speaks about the old subject.', action: `Rewrite ${left.map((item) => item.path).join(', ')} as well: every label, heading, badge, placeholder, option, button text and sample record in them, for this website. Keep their export names, props, field names, number of records and image paths so the other pages still build. Return each as a complete file with operation "modify".` }));
   }
+  // A transformation (replace the existing content with a new subject's): no heading or sentence of the template's own website may survive
+  // word for word in the files this page shows, whatever share of the words changed. Names, biographies, skills and timelines of the
+  // template are found this way without knowing what the template was about.
+  if (policy?.transform && originalFiles instanceof Map) {
+    const audit = require('./templateContentAudit');
+    const generic = genericWords(template?.id);
+    const norm = (value) => String(value).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const stale = [];
+    for (const path of (scope.pageFiles || []).filter((item) => scope.owned.has(item))) {
+      const reference = originalFiles.get(path);
+      const now = candidate.find((file) => file.path === path);
+      if (!reference || !now || typeof now.content !== 'string') continue;
+      const old = new Set(audit.visibleSnippets(reference).map((item) => norm(item.text)));
+      for (const item of audit.visibleSnippets(now.content)) {
+        const words = norm(item.text).split(' ').filter(Boolean);
+        if (words.length < (item.heading ? 3 : 6) || words.every((word) => generic.has(word))) continue;
+        if (old.has(norm(item.text)) && !stale.some((entry) => entry.text === item.text)) stale.push({ path, text: item.text });
+      }
+    }
+    if (stale.length) problems.push(issue('intent', `The page still shows the old website's own content: ${stale.slice(0, 5).map((item) => `"${item.text.slice(0, 70)}"`).join(', ')}${stale.length > 5 ? ` and ${stale.length - 5} more` : ''}.`, { path: stale[0].path, route: page.route, cause: 'This website is being turned into another subject, but these headings and sentences are still the template\'s own.', action: `Rewrite each of them (in ${[...new Set(stale.map((item) => item.path))].join(', ')}) for the new subject, keeping the layout and components: update it, replace it with what the new subject needs in that place, or remove the section when nothing fits. Return the complete files with operation "modify".` }));
+  }
   if (keepRatio) {
     const before = pageWords(baseline, page.componentPath);
     const after = pageWords(candidate, page.componentPath);
@@ -524,6 +547,15 @@ function checkCandidate({ baseline, candidate, scope, page, pages, template, cha
       if (found) problems.push(issue('asset', found.message, { path: page.componentPath, route: page.route, cause: found.cause, action: `Place <video src="${photo.path}" autoPlay muted loop playsInline preload="auto" aria-hidden="true" className="absolute inset-0 -z-10 h-full w-full object-cover motion-reduce:hidden" /> as the first child of the section that gets it (the section is "relative isolate overflow-hidden"), followed by a dark overlay div, with the section's text above it.` }));
     } else if (!pageSourceText.includes(photo.path)) {
       problems.push(issue('asset', `The photo you attached ("${photo.name}") is not used on the page.`, { path: page.componentPath, route: page.route, cause: 'The attached picture was left out.', action: `Place <img src="${photo.path}" alt="..." > where it fits the instruction.`.replace('" >', '">') }));
+    }
+  }
+  // asset: every picture the page shows must be a file of the site (a path that points at nothing is a broken picture, in the preview and when published)
+  {
+    const byPath = new Map(candidate.map((file) => [file.path, file]));
+    const missing = [...new Set([...pageSourceText.matchAll(/(?:\bsrc=|\bimage\s*:\s*|\bposter=|url\()\s*\{?["']?(\/(?:assets|images)\/[^"')\s}]+?\.(?:png|jpe?g|webp|avif|gif|svg|bmp))(?=["')\s}?#]|$)/g)].map((match) => match[1]))]
+      .filter((ref) => !byPath.has(`public${ref}`) && !byPath.has(ref.slice(1)) && !/\$\{|\+/.test(ref));
+    for (const ref of missing.slice(0, 6)) {
+      problems.push(Object.assign(issue('asset', `The picture ${ref} does not exist in the site.`, { path: page.componentPath, route: page.route, cause: 'The page points at an image file that is not there, so the browser shows a broken picture.', action: `Use a picture that exists in the site (one of the attached or generated pictures), or remove this <img>; never reference a file that is not in the site.` }), { soft: true, heal: { kind: 'frames', missing: [ref] } }));
     }
   }
   // code: the build must not get worse

@@ -34,6 +34,15 @@ export const aiCreationService = {
   cancelJob: (jobId) => api.post(`/ai/jobs/${jobId}/cancel`),
   // `selectedPaths` is the approved page list; the server re-prices it from its own plan and ignores any client numbers.
   decidePlan: (jobId, decision, selectedPaths) => api.post(`/ai/jobs/${jobId}/decision`, selectedPaths ? { decision, selectedPaths } : { decision }),
+  // Image Research Preview: review, change and approve the pictures the research browser found before the website is written.
+  decideImages: (jobId, body) => api.post(`/ai/jobs/${jobId}/images/decision`, body),
+  uploadReviewImage: (jobId, file, section) => {
+    const form = new FormData();
+    form.append('image', file);
+    if (section) form.append('section', section);
+    return api.post(`/ai/jobs/${jobId}/images/upload`, form, { headers: { 'Content-Type': 'multipart/form-data' } });
+  },
+  reviewImageBlob: (jobId, imageId, variant = 'thumb', version = '') => api.get(`/ai/jobs/${jobId}/images/${imageId}/preview?variant=${variant}${version ? `&v=${encodeURIComponent(version)}` : ''}`, { responseType: 'blob' }),
   scrapeMorePlanPages: (jobId, paths = []) => api.post(`/ai/jobs/${jobId}/plan/scrape`, { paths }),
   // Stateful Conversation & Generation History APIs
   getConversation: (id) => api.get(`/ai/conversations/${id}`),

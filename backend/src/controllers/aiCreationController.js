@@ -14,6 +14,7 @@ const { GSAP_ANIMATION_RULES } = require('../services/ai/prompts/gsapRules');
 const mongoose = require('mongoose');
 const sessionManager = require('../services/ai/sessionManager');
 const jobManager = require('../services/ai/jobManager');
+const { researchForPrompt } = require('../services/ai/research/promptResearch');
 const fallbackSite = require('../services/ai/fallbackSite');
 const { AppError, AIError } = require('../utils/errors');
 const projectAccess = require('../services/collaboration/projectAccess');
@@ -1008,11 +1009,14 @@ exports.modifyDesign = async (req, res, next) => {
     if (!codeModifiedByAi && process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key') {
       try {
         const currentApp = appFile.content;
+        // An instruction that needs real facts or pictures is researched in a real browser first (bounded; never blocks the edit).
+        const found = await researchForPrompt({ prompt, projectName: project.name, signal: req.signal });
+        const researchText = found ? `\n\nREAL INFORMATION (read from web pages by the research browser; use only this for factual claims, and invent nothing that is not here):\n${found.block}\n` : '';
         const modPrompt = `Given this current React component code:
 
 ${currentApp}
 
-${commandGuidance}Modify it according to this instruction: "${prompt}".
+${commandGuidance}Modify it according to this instruction: "${prompt}".${researchText}
 Keep existing design consistency, use Tailwind CSS and lucide-react. Return ONLY the updated code with "export default function App()".`;
 
         const completion = await openrouterService.generateCompletion([
@@ -1866,6 +1870,10 @@ exports.getJobStatus = async (req, res, next) => {
         visualValidation: job.analysis?.visualValidation || null,
         deepGeneration: job.deepSummary || null,
         prototypeQueue: job.analysis?.prototype?.queue || null,
+        researchQueue: job.analysis?.researchQueue || null,
+        imageResearch: job.imageResearch ? { ...job.imageResearch, records: (job.imageResearch.records || []).map(({ hash, ...record }) => record), missing: require('../services/ai/research/imageResearch').missingSections(job.imageResearch.records || [], job.imageResearch.selected || [], job.imageResearch.mappings || {}) } : null,
+        stages: job.analysis?.stages || null,
+        research: job.analysis?.browserResearch ? { organization: job.analysis.browserResearch.organization?.name || '', officialUrl: job.analysis.browserResearch.organization?.officialUrl || '', pages: job.analysis.browserResearch.diagnostics?.pagesRead || 0, verifiedFacts: job.analysis.browserResearch.verifiedFacts?.length || 0, unverifiedFacts: job.analysis.browserResearch.unverifiedFacts?.length || 0, images: job.analysis.browserResearch.images?.length || 0, missing: (job.analysis.browserResearch.missingInformation || []).length, status: job.analysis.browserResearch.diagnostics?.status || null, contentPages: (job.analysis.contentPlan?.pages || []).map((page) => page.name) } : null,
         usage: job.usage,
         approval: job.approval,
         completedAt: job.completedAt,
@@ -1911,6 +1919,10 @@ exports.getActiveJob = async (req, res, next) => {
         validation: job.validation,
         visualValidation: job.analysis?.visualValidation || null,
         prototypeQueue: job.analysis?.prototype?.queue || null,
+        researchQueue: job.analysis?.researchQueue || null,
+        imageResearch: job.imageResearch ? { ...job.imageResearch, records: (job.imageResearch.records || []).map(({ hash, ...record }) => record), missing: require('../services/ai/research/imageResearch').missingSections(job.imageResearch.records || [], job.imageResearch.selected || [], job.imageResearch.mappings || {}) } : null,
+        stages: job.analysis?.stages || null,
+        research: job.analysis?.browserResearch ? { organization: job.analysis.browserResearch.organization?.name || '', officialUrl: job.analysis.browserResearch.organization?.officialUrl || '', pages: job.analysis.browserResearch.diagnostics?.pagesRead || 0, verifiedFacts: job.analysis.browserResearch.verifiedFacts?.length || 0, unverifiedFacts: job.analysis.browserResearch.unverifiedFacts?.length || 0, images: job.analysis.browserResearch.images?.length || 0, missing: (job.analysis.browserResearch.missingInformation || []).length, status: job.analysis.browserResearch.diagnostics?.status || null, contentPages: (job.analysis.contentPlan?.pages || []).map((page) => page.name) } : null,
         usage: job.usage,
         approval: job.approval,
         completedAt: job.completedAt,
@@ -1977,6 +1989,48 @@ exports.scrapeMorePlanPages = async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+};
+
+// ---- Image Research Preview: the owner reviews the pictures the research browser found before the website is written ----
+const imageApprovalWorker = require('../services/ai/workers/imageApprovalWorker');
+const IMAGE_FAILURES = { NOT_FOUND: [404, 'There is no image review for this job.'], FORBIDDEN: [403, 'This job belongs to another account.'], NOT_WAITING: [409, 'The image review is no longer open: the website is already being written.'], BUSY: [409, 'The review is busy with another request. Try again in a moment.'], DUPLICATE: [409, 'This picture is already in the review.'], INVALID: [422, 'The request is not valid.'] };
+
+function sendImageOutcome(res, outcome) {
+  if (outcome.ok) return res.status(200).json({ success: true, ...(outcome.selected ? { selected: outcome.selected } : {}), ...(outcome.record ? { record: outcome.record } : {}), ...(outcome.errors?.length ? { warnings: outcome.errors } : {}) });
+  const [status, message] = IMAGE_FAILURES[outcome.code] || [400, 'The request failed.'];
+  return res.status(status).json({ success: false, code: outcome.code, error: outcome.errors?.[0] || message, errors: outcome.errors || undefined });
+}
+
+exports.decideImages = async (req, res, next) => {
+  try {
+    const { jobId } = req.params;
+    await assertJobAccess(jobId, req.user, 'editor');
+    const { action, selection, query, id, fit, focal, section, placeholders } = req.body || {};
+    if (!['approve', 'auto', 'more', 'regenerate', 'remove', 'select', 'adjust', 'restore'].includes(action)) return res.status(400).json({ success: false, error: 'Unknown action.' });
+    return sendImageOutcome(res, await imageApprovalWorker.decide(jobId, req.user ? (req.user.id || req.user._id) : null, { action, selection, query, id, fit, focal, section, placeholders }));
+  } catch (err) { next(err); }
+};
+
+exports.uploadReviewImage = async (req, res, next) => {
+  try {
+    const { jobId } = req.params;
+    await assertJobAccess(jobId, req.user, 'editor');
+    if (!req.file?.buffer?.length) return res.status(400).json({ success: false, error: 'Choose a picture to upload.' });
+    if (!/^image\/(?:png|jpe?g|webp|gif|avif)$/i.test(req.file.mimetype || '')) return res.status(415).json({ success: false, error: 'Upload a PNG, JPEG, WebP, GIF or AVIF picture.' });
+    return sendImageOutcome(res, await imageApprovalWorker.addUpload(jobId, req.user ? (req.user.id || req.user._id) : null, { buffer: req.file.buffer, name: req.file.originalname, section: req.body?.section }));
+  } catch (err) { next(err); }
+};
+
+exports.previewReviewImage = async (req, res, next) => {
+  try {
+    const { jobId, imageId } = req.params;
+    await assertJobAccess(jobId, req.user, 'viewer');
+    const variant = ['thumb', 'processed', 'original'].includes(req.query.variant) ? req.query.variant : (req.query.full === '1' ? 'original' : 'thumb');
+    const found = await imageApprovalWorker.previewBytes(jobId, imageId, { variant });
+    if (!found) return res.status(404).json({ success: false, error: 'Picture not found.' });
+    res.set({ 'Content-Type': found.mime, 'Cache-Control': variant === 'processed' ? 'no-store' : 'private, max-age=300', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" });
+    return res.send(found.data);
+  } catch (err) { next(err); }
 };
 
 exports.cancelJob = async (req, res, next) => {

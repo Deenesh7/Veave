@@ -4,6 +4,7 @@ import { useTemplateStudioStore, CONTENT_MIN, CONTENT_MAX, readUi, writeUi } fro
 import { FAILURE_TITLES } from '../../store/generationJobStore';
 import { PanelHeader, EmptyState, IconButton, ConfirmModal, PrimaryButton, GhostButton, Spinner, Skeleton, inputClass, ink, muted, line } from './ui';
 import ImageLibrary from './ImageLibrary';
+import TemplateResearchStatus from './TemplateResearchStatus';
 import VoiceInputButton from './VoiceInputButton';
 import { sectionOutline } from './sectionOutline';
 import { calmMessage } from '../../services/templateSiteService';
@@ -405,6 +406,7 @@ export default function ContentEditorPanel({ className = '' }) {
                 {busy.regenerate || running ? <Spinner /> : <Sparkles className="h-4 w-4" />}{running && mine ? (focusName ? 'Updating section…' : 'Regenerating…') : 'Regenerate Page'}
               </PrimaryButton>
               {job && mine && running && job.status !== 'committing' ? <GhostButton onClick={cancelJob} className="w-full !py-2"><X className="h-3 w-3" />Cancel</GhostButton> : null}
+              {job && mine ? <TemplateResearchStatus job={job} className="mt-2" /> : null}
               <p className={`text-[11px] leading-relaxed ${muted}`}>
                 {chosenImages.length ? <><ImagePlus className="mr-1 inline h-3 w-3" />{chosenImages.length} photo{chosenImages.length === 1 ? '' : 's'} will be placed on this page exactly as uploaded. </> : null}
                 Normally only this page changes. If your prompt is about the whole site (menu, footer, logo, site name, or something like &ldquo;remove the rental tabs&rdquo;), the shared parts change too. The current version is kept if the new one does not pass the checks.

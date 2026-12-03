@@ -48,7 +48,8 @@ async function buildKnowledge(input, deps = {}) {
   }
 
   // 2. The official site.
-  let officialUrl = site.officialUrl || reading.urls[0] || '';
+  // An address the browser research already confirmed by reading the site counts before searching again.
+  let officialUrl = site.officialUrl || reading.urls[0] || input.officialUrlHint || '';
   if (!officialUrl && site.name) {
     try {
       await onProgress({ stepName: `Finding the official website of ${site.name}...`, stage: 'official_site' });

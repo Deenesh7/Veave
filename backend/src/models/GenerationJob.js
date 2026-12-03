@@ -79,6 +79,9 @@ const generationJobSchema = new mongoose.Schema({
   knowledge: { type: mongoose.Schema.Types.Mixed, default: null },
   // Every picture the job selected or rejected (source, subject, section, hashes, reason): retries never re-select a rejected one.
   imageRegistry: { type: mongoose.Schema.Types.Mixed, default: null },
+  // Image research: every picture the research browser found and validated (metadata only; the bytes are in JobImageAsset), what the owner
+  // selected, which website section each one is for, and the approval that lets the website be written. See ai/research/imageResearch.js.
+  imageResearch: { type: mongoose.Schema.Types.Mixed, default: null },
   deepGeneration: { type: mongoose.Schema.Types.Mixed, default: null },
   deepSummary: { type: mongoose.Schema.Types.Mixed, default: null },
   validation: { type: mongoose.Schema.Types.Mixed, default: null },
