@@ -104,11 +104,12 @@ export const useTemplateStudioStore = create((set, get) => ({
     set({ selectedText: item ? { ...item, saved: item.text, status: 'idle', error: null } : null });
   },
   // Typing in the Content column: the preview changes at once, and the code is saved shortly after typing stops.
-  editSelectedText: (text) => {
+  // Typing straight in the preview (echo: false): the page already shows the text, so it is not sent back (that would move the caret).
+  editSelectedText: (text, { echo = true } = {}) => {
     const current = get().selectedText;
     if (!current) return;
     set({ selectedText: { ...current, text, status: 'idle', error: null } });
-    window.dispatchEvent(new CustomEvent('studio-text-set', { detail: { id: current.id, text } }));
+    if (echo) window.dispatchEvent(new CustomEvent('studio-text-set', { detail: { id: current.id, text } }));
     clearTimeout(textSaveTimer);
     textSaveTimer = setTimeout(() => get().saveSelectedText(), 900);
   },

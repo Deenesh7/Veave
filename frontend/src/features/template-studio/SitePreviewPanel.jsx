@@ -35,9 +35,9 @@ export default function SitePreviewPanel({ className = '' }) {
   const iframeRef = useRef(null);
   const [full, setFull] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
-  const [textMode, setTextModeState] = useState(() => readUi().textMode !== false);
+  const [textMode, setTextModeState] = useState(() => readUi().textMode === true);
   const setTextMode = (next) => setTextModeState((value) => { const resolved = typeof next === 'function' ? next(value) : next; writeUi({ textMode: resolved }); return resolved; }); // click text in the page to edit it in the Content column (off: links work as in the real site)
-  const textModeRef = useRef(readUi().textMode !== false);
+  const textModeRef = useRef(readUi().textMode === true);
   const [imageEdit, setImageEdit] = useState(null); // the picture opened with its image button: { src, alt, width, height }
   const [imageRemove, setImageRemove] = useState(null); // the picture whose delete button was pressed: { src, alt }
   const [removeBusy, setRemoveBusy] = useState(false);
@@ -212,6 +212,10 @@ export default function SitePreviewPanel({ className = '' }) {
       if (event.data?.type === 'studio-nav-section') window.dispatchEvent(new CustomEvent('studio-nav-section', { detail: { domId: String(event.data.domId || ''), name: String(event.data.name || '') } }));
       if (event.data?.type === 'studio-image-edit' && revisionPreview?.status !== 'ready') setImageEdit({ src: String(event.data.src || ''), alt: String(event.data.alt || ''), width: Number(event.data.width) || 0, height: Number(event.data.height) || 0, section: event.data.section && event.data.section.name ? event.data.section : null });
       if (event.data?.type === 'studio-image-remove' && revisionPreview?.status !== 'ready') setImageRemove({ src: String(event.data.src || ''), alt: String(event.data.alt || '') });
+      if (event.data?.type === 'studio-text-typed' && revisionPreview?.status !== 'ready') {
+        const picked = useTemplateStudioStore.getState().selectedText;
+        if (picked && picked.id === event.data.id) useTemplateStudioStore.getState().editSelectedText(String(event.data.text || ''), { echo: false });
+      }
       if (event.data?.type === 'studio-text-deselected') useTemplateStudioStore.getState().setSelectedText(null);
       if (event.data?.type === 'studio-section-edit' && revisionPreview?.status !== 'ready') setSectionEdit({ name: String(event.data.name || ''), domId: String(event.data.domId || ''), index: event.data.index, total: Number(event.data.total) || 0, html: String(event.data.html || ''), head: String(event.data.head || ''), htmlClass: String(event.data.htmlClass || ''), bodyClass: String(event.data.bodyClass || ''), source: cleanSource(event.data.source) });
       if (event.data?.type === 'studio-text-selected' && revisionPreview?.status !== 'ready') useTemplateStudioStore.getState().setSelectedText({ id: event.data.id, text: String(event.data.text || ''), tag: String(event.data.tag || ''), source: cleanSource(event.data.source) });
@@ -239,6 +243,17 @@ export default function SitePreviewPanel({ className = '' }) {
   const blurSection = Boolean(regenerating && sectionName && job?.pageId === activePageId);
   const blurPage = Boolean(regenerating && !sectionName && (!job?.pageId || job.pageId === activePageId));
   busyRef.current = blurSection ? [{ name: sectionName }] : [];
+  // When the AI has finished, the whole website is shown clear again: no blurred or dimmed section is left behind.
+  const wasRegenerating = useRef(false);
+  useEffect(() => {
+    if (wasRegenerating.current && !regenerating) {
+      focusRef.current = [];
+      const clear = () => { try { iframeRef.current?.contentWindow?.postMessage({ type: 'studio-clear-effects' }, '*'); } catch { /* the frame may be reloading */ } };
+      clear();
+      [600, 1500, 3000].forEach((ms) => setTimeout(clear, ms));
+    }
+    wasRegenerating.current = Boolean(regenerating);
+  }, [regenerating]);
   useEffect(() => {
     try { iframeRef.current?.contentWindow?.postMessage({ type: 'studio-busy-sections', sections: blurSection ? [{ name: sectionName }] : [] }, '*'); } catch { /* the frame may be reloading */ }
   }, [blurSection, sectionName]);

@@ -109,6 +109,11 @@ export default function SectionEditModal({ payload, onClose }) {
     return () => window.dispatchEvent(new CustomEvent('studio-focus-sections', { detail: { sections: [] } }));
   }, [title, payload.domId]);
 
+  // Once the AI has finished, the page behind is shown fully clear.
+  useEffect(() => {
+    if (updated && !applying) window.dispatchEvent(new CustomEvent('studio-focus-sections', { detail: { sections: [] } }));
+  }, [updated, applying]);
+
   // When the job ends: on success, wait for the preview to reload and read this same section again, so the popup shows the new result.
   useEffect(() => {
     if (!applying || !job) return undefined;

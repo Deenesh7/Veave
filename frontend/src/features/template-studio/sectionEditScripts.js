@@ -61,7 +61,7 @@ export function penScript() {
   btn.id = 'studio-pen';
   btn.type = 'button';
   btn.setAttribute('aria-label', 'Edit this section');
-  btn.title = 'Edit this section';
+  btn.title = 'Click: work in this section (the rest of the page is locked). Double-click: open the section editor';
   btn.style.cssText = 'position:fixed;z-index:2147483000;display:none;width:36px;height:36px;border-radius:999px;border:2px solid #fff;background:#5E7B5F;color:#fff;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.35);align-items:center;justify-content:center;padding:0;margin:0';
   btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
   document.body.appendChild(btn);
@@ -101,14 +101,57 @@ export function penScript() {
   // The pointer often crosses the navigation bar (or a gap) on its way to the button: leaving the section only hides the button after a
   // short pause, and not at all while the pointer is on the button.
   var leaveTimer = null;
+  // One click on the pen "lifts" the section: it stands out and every other section is dimmed and cannot be touched, as if the owner
+  // were working only inside it. Clicking the pen again, pressing Escape or clicking outside the section puts the page back.
+  var lifted = null;
+  var liftStyle = document.createElement('style');
+  liftStyle.textContent = '[data-studio-locked]{opacity:.45!important;filter:blur(3px) grayscale(.3)!important;pointer-events:none!important;user-select:none!important;transition:opacity .25s ease,filter .25s ease}'
+    + '[data-studio-lifted]{transform:translateY(-12px) scale(1.012)!important;border-radius:14px;box-shadow:0 30px 70px rgba(0,0,0,.4),0 0 0 3px #5E7B5F!important}';
+  document.head.appendChild(liftStyle);
+  function unlift() {
+    if (!lifted) return;
+    var locked = document.querySelectorAll('[data-studio-locked]');
+    for (var i = 0; i < locked.length; i += 1) locked[i].removeAttribute('data-studio-locked');
+    var gone = lifted;
+    gone.removeAttribute('data-studio-lifted');
+    setTimeout(function () { if (!gone.hasAttribute('data-studio-lifted')) gone.style.transition = ''; }, 450);
+    if (lifted.getAttribute('data-studio-lift-pos')) { lifted.style.position = ''; lifted.style.zIndex = ''; lifted.removeAttribute('data-studio-lift-pos'); }
+    lifted = null;
+    window.dispatchEvent(new CustomEvent('studio-unlift'));
+    btn.style.background = '#5E7B5F';
+    btn.setAttribute('aria-pressed', 'false');
+  }
+  function lift(section) {
+    unlift();
+    lifted = section;
+    var all = blocks().all();
+    for (var i = 0; i < all.length; i += 1) {
+      var other = all[i];
+      if (other !== section && !other.contains(section) && !section.contains(other)) other.setAttribute('data-studio-locked', '');
+    }
+    if (window.getComputedStyle(section).position === 'static') { section.style.position = 'relative'; section.style.zIndex = '1'; section.setAttribute('data-studio-lift-pos', '1'); }
+    section.style.transition = 'transform .4s cubic-bezier(.2,.8,.2,1),box-shadow .4s ease,border-radius .4s ease';
+    void section.offsetWidth;
+    section.setAttribute('data-studio-lifted', '');
+    try { section.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (err) { /* ignore */ }
+    window.dispatchEvent(new CustomEvent('studio-lift', { detail: { section: section } }));
+    btn.style.background = '#2B2823';
+    btn.setAttribute('aria-pressed', 'true');
+  }
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') unlift(); });
+  document.addEventListener('click', function (e) {
+    if (!lifted || e.target === btn || btn.contains(e.target)) return;
+    if (!lifted.contains(e.target)) unlift();
+  }, true);
   document.addEventListener('mouseover', function (e) {
     if (e.target === btn || btn.contains(e.target)) { clearTimeout(leaveTimer); return; }
+    if (lifted) { clearTimeout(leaveTimer); if (cur !== lifted) { cur = lifted; place(); } return; }
     var next = sectionOf(e.target);
     clearTimeout(leaveTimer);
     if (next) { if (next !== cur) { cur = next; place(); } return; }
     leaveTimer = setTimeout(function () { cur = null; place(); }, 700);
   }, true);
-  document.documentElement.addEventListener('mouseleave', function () { clearTimeout(leaveTimer); leaveTimer = setTimeout(function () { cur = null; place(); }, 700); });
+  document.documentElement.addEventListener('mouseleave', function () { clearTimeout(leaveTimer); if (lifted) return; leaveTimer = setTimeout(function () { cur = null; place(); }, 700); });
   window.addEventListener('scroll', place, true);
   window.addEventListener('resize', place);
   function norm(t) { return String(t || '').replace(/\s+/g, ' ').trim(); }
@@ -122,9 +165,7 @@ export function penScript() {
     return root;
   }
   function withBackground(n) { var p = n.parentElement; return p && p.hasAttribute('data-veave-bg-host') ? p : n; }
-  btn.addEventListener('click', function (e) {
-    e.preventDefault();
-    e.stopPropagation();
+  function openEditor() {
     if (!cur) return;
     var heading = cur.querySelector('h1,h2,h3,h4');
     var name = norm(cur.getAttribute('aria-label') || (heading && heading.textContent) || cur.id);
@@ -142,6 +183,26 @@ export function penScript() {
       type: 'studio-section-edit', name: name.slice(0, 120), domId: cur.id || '', index: Array.prototype.indexOf.call(all, cur), total: all.length,
       html: clone.outerHTML, head: head, htmlClass: document.documentElement.className, bodyClass: document.body.className, source: source
     }, '*');
+  }
+  // A single click lifts the section (or puts it back); a double click opens the section editor. The single click waits a moment so
+  // that the first click of a double click does not lift the section and the second one put it back.
+  var clickTimer = null;
+  btn.addEventListener('click', function (e) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.detail > 1) return;
+    clearTimeout(clickTimer);
+    clickTimer = setTimeout(function () {
+      if (!cur) return;
+      if (lifted === cur) unlift(); else lift(cur);
+    }, 250);
+  });
+  btn.addEventListener('dblclick', function (e) {
+    e.preventDefault();
+    e.stopPropagation();
+    clearTimeout(clickTimer);
+    unlift();
+    openEditor();
   });
   window.addEventListener('message', function (e) {
     var d = e.data;
