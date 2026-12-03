@@ -45,7 +45,9 @@ async function renderedPictures({ files, page, signal, deps = {} }) {
   const inspect = deps.inspectPage || ((list, options) => require('../ai/targetRenderVerifier').inspectRenderedPreview(list, options));
   try {
     const found = await inspect(files, { signal, routePath: page.route || '/', inspect: collectPictures, timeoutMs: 60000 });
-    return (Array.isArray(found) ? found : []).filter((item) => item && item.src && !/^data:/.test(item.src));
+    // An inline grey "Photo placeholder" picture is a picture to replace; every other inline picture (icons, art) is left alone.
+    const isHolder = (src) => { try { return /^data:image\/svg/.test(src) && /placeholder/i.test(decodeURIComponent(src)); } catch { return false; } };
+    return (Array.isArray(found) ? found : []).filter((item) => item && item.src && (!/^data:/.test(item.src) || isHolder(item.src)));
   } catch (error) {
     if (signal?.aborted) throw error;
     logger.warn(`The ${page.name} page could not be rendered to find its pictures (${String(error.message).slice(0, 160)}); its code is read instead.`);

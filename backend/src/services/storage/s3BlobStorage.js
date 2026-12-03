@@ -1,5 +1,5 @@
 const { createHash } = require('node:crypto');
-const { S3Client, PutObjectCommand, GetObjectCommand } = require('@aws-sdk/client-s3');
+const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 const { Upload } = require('@aws-sdk/lib-storage');
 
 let client;
@@ -158,4 +158,10 @@ function setClientForTests(value) {
   client = value;
 }
 
-module.exports = { putNamedObject, getNamedObject, isConfigured, putJson, getJson, uploadFile, dehydrateFiles, hydrateFile, hydrateFiles, contentTypeForPath, setClientForTests };
+/** Removes an object written with putNamedObject (nothing happens when it is already gone). */
+async function deleteNamedObject(name) {
+  if (!isConfigured()) return;
+  try { await getClient().send(new DeleteObjectCommand({ Bucket: process.env.S3_BUCKET, Key: objectKey(name) })); } catch (error) { if (!/NoSuchKey|NotFound/i.test(String(error?.name || error?.message))) throw error; }
+}
+
+module.exports = { putNamedObject, getNamedObject, deleteNamedObject, isConfigured, putJson, getJson, uploadFile, dehydrateFiles, hydrateFile, hydrateFiles, contentTypeForPath, setClientForTests };

@@ -1,0 +1,10 @@
+# Optional extraction engines for Veave documents. Install into backend/python/.venv:
+#   python3 -m venv backend/python/.venv && backend/python/.venv/bin/pip install -r backend/python/requirements.txt
+# Without them the built-in Node engines (PDF.js, the OOXML readers, the HTML parser) are used.
+docling>=2.50            # MIT         layout, reading order, tables, formulas, OCR (primary parser for PDF)
+paddlepaddle>=3.0        # Apache-2.0  runtime of PaddleOCR
+paddleocr>=3.0           # Apache-2.0  text recognition with boxes and confidence
+python-pptx>=1.0         # MIT         slides, shapes, positions, tables, charts, hyperlinks
+beautifulsoup4>=4.12     # MIT         static HTML
+lxml>=5.0                # BSD-3-Clause (parser used by beautifulsoup4)
+# pymupdf               # AGPL-3.0: NOT installed by default. See README.md before enabling (VEAVE_ALLOW_AGPL=1).

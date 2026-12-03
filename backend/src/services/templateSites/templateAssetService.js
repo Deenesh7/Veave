@@ -238,15 +238,94 @@ async function swapImageReference({ user, siteId, fromPath, imageId }) {
 
 const escapeRe = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** The source with every use of `from` taken out: the <img> tag, the CSS url(), or else the quoted address itself (it becomes empty). */
+// Keys of a record that only describe a picture: such a record IS the picture (a gallery item), so it goes with it. A record with other
+// fields (a title with a text, a price, a link) is a card about something else: only its picture is taken out.
+const PICTURE_ONLY_KEYS = new Set(['id', 'key', 'src', 'image', 'img', 'picture', 'photo', 'url', 'alt', 'altText', 'caption', 'title', 'name', 'label', 'credit', 'width', 'height', 'srcSet']);
+
+/** The { ... } around `index`, as [start, end) (the braces included), or null. Strings are skipped; only shallow records are looked for. */
+function enclosingObject(source, index) {
+  let depth = 0;
+  let start = -1;
+  for (let i = index; i >= 0 && index - i < 1500; i -= 1) {
+    const ch = source[i];
+    if (ch === '}') depth += 1;
+    else if (ch === '{') { if (depth === 0) { start = i; break; } depth -= 1; }
+  }
+  if (start < 0) return null;
+  depth = 0;
+  let quote = '';
+  for (let i = start; i < source.length && i - start < 3000; i += 1) {
+    const ch = source[i];
+    if (quote) { if (ch === '\\') i += 1; else if (ch === quote) quote = ''; continue; }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') { depth -= 1; if (depth === 0) return [start, i + 1]; }
+  }
+  return null;
+}
+
+/**
+ * The source with every use of `from` taken out, without leaving a broken frame behind:
+ *  - an <img> that names it, and a CSS url() of it, are removed;
+ *  - a record that is only that picture (a gallery item) is removed whole; in a record with other fields (a card) only its picture field is
+ *    removed, and the <img> that draws the field is shown only when the field has a value;
+ *  - a constant that holds it becomes empty, and the <img> that draws the constant is shown only when it has a value.
+ */
 function stripPicture(content, from) {
   const re = escapeRe(from);
-  return content
-    .replace(new RegExp(`<img\\b[^<>]*?${re}[^<>]*?>`, 'g'), '')
+  let out = content
+    .replace(new RegExp(`<img\\b[^<>]*?${re}[^<>]*?>[ \\t]*\\n?`, 'g'), '')
     .replace(new RegExp(`,\\s*url\\((['"]?)${re}\\1\\)`, 'g'), '')
     .replace(new RegExp(`url\\((['"]?)${re}\\1\\)\\s*,\\s*`, 'g'), '')
-    .replace(new RegExp(`url\\((['"]?)${re}\\1\\)`, 'g'), 'none')
-    .replace(new RegExp(`(["'\`])${re}\\1`, 'g'), '$1$1');
+    .replace(new RegExp(`url\\((['"]?)${re}\\1\\)`, 'g'), 'none');
+  const emptied = new Set();
+  const quoted = new RegExp(`(["'\`])${re}\\1`);
+  for (let guard = 0; guard < 80; guard += 1) {
+    const match = quoted.exec(out);
+    if (!match) break;
+    const at = match.index;
+    const before = out.slice(Math.max(0, at - 80), at);
+    const field = /([A-Za-z_$][\w$]*)\s*:\s*$/.exec(before);
+    const constant = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*$/.exec(before);
+    const record = field ? enclosingObject(out, at) : null;
+    if (record) {
+      const body = out.slice(record[0], record[1]);
+      const keys = [...body.matchAll(/(?:^|[{,\s])([A-Za-z_$][\w$]*)\s*:/g)].map((item) => item[1]);
+      if (keys.length && keys.every((key) => PICTURE_ONLY_KEYS.has(key))) {
+        // The whole record goes, with the comma and the line it was on.
+        let from0 = record[0]; let to0 = record[1];
+        while (/[ \t]/.test(out[from0 - 1] || '')) from0 -= 1;
+        if (/,/.test(out.slice(to0, to0 + 2).trim()[0] || '')) { to0 = out.indexOf(',', to0) + 1; } else if (/,\s*$/.test(out.slice(0, from0))) { from0 = out.lastIndexOf(',', from0); }
+        while (/[ \t]/.test(out[to0] || '')) to0 += 1;
+        if (out[to0] === '\n') to0 += 1;
+        out = out.slice(0, from0) + out.slice(to0);
+        continue;
+      }
+      // A card: its picture field is taken out of the record.
+      const fieldStart = out.lastIndexOf(field[1], at);
+      let end = at + match[0].length;
+      while (/[ \t]/.test(out[end] || '')) end += 1;
+      if (out[end] === ',') end += 1;
+      out = out.slice(0, fieldStart).replace(/[ \t]*$/, ' ') + out.slice(end).replace(/^[ \t]+/, '');
+      emptied.add(`.${field[1]}`);
+      continue;
+    }
+    if (constant) { out = out.slice(0, at) + "''" + out.slice(at + match[0].length); emptied.add(constant[1]); continue; }
+    if (field) { out = out.slice(0, at) + "''" + out.slice(at + match[0].length); emptied.add(`.${field[1]}`); continue; }
+    out = out.slice(0, at) + '$1$1'.replace(/\$1/g, match[1]) + out.slice(at + match[0].length);
+  }
+  if (!emptied.size) return out;
+  // An <img> that draws a value which can now be empty is drawn only when it has one (in the place it stands in: as a child, or as a value).
+  return out.replace(/<img\b[^<>]*?\bsrc=\{\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\}[^<>]*?\/>/g, (tag, expr, offset, whole) => {
+    const last = expr.split('.').pop();
+    if (!(emptied.has(expr) || emptied.has(`.${last}`))) return tag;
+    const prior = whole.slice(0, offset).replace(/\s+$/, '');
+    if (/(?:\?|&&)\s*$/.test(prior)) return tag; // already guarded
+    const tail = prior.slice(-1);
+    if (tail === '>' || tail === '}') return `{${expr} ? ${tag} : null}`;
+    if (tail === '(' || /=>$/.test(prior) || /return$/.test(prior)) return `${expr} ? ${tag} : null`;
+    return tag;
+  });
 }
 
 /**
@@ -298,4 +377,4 @@ async function removePictureEverywhere({ user, siteId, fromPath }) {
   return { removed: true, pages: touched, libraryId: asset ? String(asset._id) : null, fileDeleted: deleteFile };
 }
 
-module.exports = { removePictureEverywhere, swapImageReference, swapReferences, reapStale, findAsset, readAssetFile, listAssets, updateAsset, removeAsset, replaceAsset, textFiles, usageOf };
+module.exports = { stripPicture, removePictureEverywhere, swapImageReference, swapReferences, reapStale, findAsset, readAssetFile, listAssets, updateAsset, removeAsset, replaceAsset, textFiles, usageOf };

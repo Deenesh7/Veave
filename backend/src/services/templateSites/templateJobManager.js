@@ -283,7 +283,7 @@ class TemplateJobManager {
 
   /* ------------------------------------------------ starting ------------------------------------------------ */
 
-  async startRegenerate({ user, siteId, pageId, instruction, attachments = [], focusSection = '', focusSource = null, idempotencyKey = null, rewrite = false }) {
+  async startRegenerate({ user, siteId, pageId, instruction, attachments = [], focusSection = '', focusSource = null, idempotencyKey = null, rewrite = false, sourceDocument = null, fanOutOf = null }) {
     const text = String(instruction ?? '').trim();
     if (!text) throw new ValidationError('Describe the change you want for this page.');
     if (text.length > 4000) throw new ValidationError('The instruction must be 4000 characters or fewer.');
@@ -304,7 +304,7 @@ class TemplateJobManager {
     try {
       job = await TemplateGenerationJob.create({
         jobId: `tjob_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`, siteId: site._id, pageId: page._id, userId,
-        type: 'page-regenerate', operation: 'regenerate-page', baseVersionId: base._id, snapshotVersionId: base._id, rewrite: Boolean(rewrite), instruction: text, focusSection: String(focusSection || '').replace(/\s+/g, ' ').trim().slice(0, 120), focusSource: require('./templatePageService').cleanSource(focusSource), attachments: photos.map((photo) => photo.path), attachmentPlacements: photos.map(({ path, placement, note }) => ({ path, placement, note })), status: 'queued', progress: PROGRESS.queued, stepName: 'Queued', idempotencyKey: key, activeKey: `page:${page._id}`
+        type: 'page-regenerate', operation: 'regenerate-page', baseVersionId: base._id, snapshotVersionId: base._id, rewrite: Boolean(rewrite), instruction: text, focusSection: String(focusSection || '').replace(/\s+/g, ' ').trim().slice(0, 120), focusSource: require('./templatePageService').cleanSource(focusSource), attachments: photos.map((photo) => photo.path), attachmentPlacements: photos.map(({ path, placement, note }) => ({ path, placement, note })), ...(sourceDocument ? { sourceDocument } : {}), ...(fanOutOf ? { fanOutOf } : {}), status: 'queued', progress: PROGRESS.queued, stepName: 'Queued', idempotencyKey: key, activeKey: `page:${page._id}`
       });
     } catch (error) {
       if (error?.code === 11000) {
@@ -799,6 +799,8 @@ class TemplateJobManager {
     try { await this.writePage({ job, signal, site, pages, files, template, page, adapted, nlu }); }
     catch (error) { if (adapted) await rollbackIfUseless(job).catch(() => {}); throw error; }
     // The website was adapted to a new subject (its name, menu, footer, records): every other page still holds the old subject's content and is rewritten too.
+    // "fill all the pages ...": the page that was asked is written; the same request then goes, one page at a time, to the other pages it names.
+    if (!adapted && !job.rewrite && !job.fanOutOf) await this.queueSiblingPages({ job, site, page, nlu }).catch((error) => logger.warn(`Template job ${job.jobId}: the other pages were not queued: ${error.message}`));
     if (adapted && !job.rewrite && nlu?.intent?.replace_scope !== 'page') await this.queueOtherPages({ job, site, page, nlu }).catch((error) => logger.warn(`Template job ${job.jobId}: the other pages were not queued: ${error.message}`));
   }
 
@@ -825,6 +827,32 @@ class TemplateJobManager {
     if (queued.length) await addNotice(job, `The rest of the website is being converted to ${subject}, one page at a time: ${queued.join(', ')}.`);
   }
 
+  /**
+   * A request about several pages or the whole website ("fill all the pages with images and explanations") that is not a change of subject:
+   * every other page it names gets the same request as a job of its own, limited to that page (so each page is judged on its own and a page
+   * that fails does not undo the others).
+   */
+  async queueSiblingPages({ job, site, page, nlu }) {
+    const intent = nlu?.intent;
+    if (!intent || !['entire_website', 'multiple_pages'].includes(intent.scope) || intent.content_change === false) return;
+    const owner = require('./templateValidationService').ownerWords(job.instruction).slice(0, 2500);
+    const all = await TemplatePage.find({ siteId: site._id, _id: { $ne: page._id } }).sort({ order: 1 });
+    const named = (intent.target || []).map((name) => String(name).toLowerCase().trim()).filter(Boolean);
+    const chosen = (intent.scope === 'multiple_pages' && named.length ? all.filter((other) => named.some((name) => name === String(other.name).toLowerCase() || name === String(other.route).toLowerCase())) : all).slice(0, 8);
+    const queued = [];
+    for (const other of chosen) {
+      const instruction = `${owner}\n\n(This is one step of a request about several pages. Apply it to the "${other.name}" page only (route ${other.route}); use that page's own content and sections, and leave the other pages and the shared parts of the website as they are.)`.slice(0, 4000);
+      try {
+        await this.startRegenerate({ user: job.userId, siteId: site._id, pageId: other._id, instruction, attachments: [], idempotencyKey: `${job.jobId}:${other._id}:fill`, fanOutOf: job.jobId });
+        queued.push(other.name);
+      } catch (error) {
+        logger.warn(`Template job ${job.jobId}: the ${other.name} page could not be queued: ${error.message}`);
+        await addNotice(job, `The ${other.name} page was not started (${String(error.message).slice(0, 140)}). Use Regenerate on that page with the same request.`);
+      }
+    }
+    if (queued.length) await addNotice(job, `Your request names several pages. This page is done; the same request is now applied, one page at a time, to: ${queued.join(', ')}.`);
+  }
+
   async writePage({ job, signal, site, pages, files, template, page, adapted, nlu = null }) {
     // Retrying a page of a planned website also makes the pictures planned for it that are still missing.
     const missing = (job.rewrite && !adapted) && site.plan?.images ? site.plan.images.filter((item) => item.page === page.route && item.status !== 'ready') : [];
@@ -841,7 +869,8 @@ class TemplateJobManager {
     // The owner asks for pictures that do not exist yet ("add a photo of the campus"): the image model makes them, and they are placed like
     // uploaded photos (in the section named, every one checked to be on the page). A website adaptation made its own pictures already.
     let cardPictures = [];
-    if (!adapted && !job.rewrite) {
+    // Content from a document brings its own pictures: none are searched for or made on top of them.
+    if (!adapted && !job.rewrite && !job.sourceDocument) {
       let made = await this.makePagePictures({ job, site, files, page, photos, signal, nlu });
       if (made.length) ({ site, pages, files, template } = await this.context(job));
       // Card pictures (one per record of a data file) are set by code, exactly: the model never has to edit (or copy) the data file.
@@ -885,6 +914,7 @@ class TemplateJobManager {
     // Every name is quoted on its own: the names come from the instruction's "In section 01 ("A"), section 02 ("B"):" lead when it has one
     // (a name may contain a comma), otherwise from what the panel sent.
     const tickedNames = (() => { const named = require('./templateValidationService').namedSections(job.instruction); return named.length ? named : [String(job.focusSection || '').trim()].filter(Boolean); })();
+    const sourceText = job.sourceDocument ? await require('./documents/sourceBlock').build(job.sourceDocument).catch(() => '') : '';
     const baseInstruction = job.focusSection ? `${job.instruction}\n\n(The owner ticked only the section(s) ${tickedNames.map((name) => `"${name.replace(/"/g, "'")}"`).join(', ')} of this page. Change ONLY those sections. Every other section must stay exactly as it is, character for character; do not touch, restyle, reword, reorder or remove them. Use small exact "patch" edits for wording, attributes and classes. When the change wraps or restructures markup (a background picture, a new layout, moving blocks), return the complete file with "modify" so every opening tag keeps its closing tag.)` : job.instruction;
     let lastProblem = '';
     let result;
@@ -897,7 +927,7 @@ class TemplateJobManager {
     for (let attemptNo = 1; attemptNo <= HEAL_TRIES; attemptNo += 1) {
       const attemptInstruction = (text) => (lastProblem ? `${text}\n\n(A previous try at this same instruction failed: ${lastProblem}. Take a different, simpler and safer way to make the same change: keep every import and component name valid, make sure every opening tag has its closing tag and the code builds. If the failure was a syntax or build error, return the complete file with "modify" instead of patches. If it was content of the old website, change exactly the file and text it names, or stop rendering that component on this page.)` : text);
       try {
-        result = await generator.regeneratePage({ template, page, pages, files, instruction: attemptInstruction(baseInstruction), attachments: photos, deps: { ...this.deps, onResearchProgress }, signal, onState: this.onState(job), onTiming: (entry) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $push: { callTimings: { $each: [entry], $slice: -40 } } }).catch(() => {}); }, siteContext: siteContextFor(site, pages, [], { mode: (job.rewrite || adapted) ? 'website' : 'edit' }), history, onIntent, onResearch, nlu: adapted ? null : nlu });
+        result = await generator.regeneratePage({ template, page, pages, files, instruction: attemptInstruction(baseInstruction), sourceMaterial: sourceText, attachments: photos, deps: { ...this.deps, onResearchProgress }, signal, onState: this.onState(job), onTiming: (entry) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $push: { callTimings: { $each: [entry], $slice: -40 } } }).catch(() => {}); }, siteContext: siteContextFor(site, pages, [], { mode: (job.rewrite || adapted) ? 'website' : 'edit' }), history, onIntent, onResearch, nlu: adapted ? null : nlu });
         break;
       } catch (error) {
         if (signal?.aborted || !isHealable(error) || attemptNo === HEAL_TRIES) throw error;
@@ -1085,7 +1115,42 @@ class TemplateJobManager {
     });
     if (!done) throw new ConflictError('The job was no longer committing when it finished.');
     logger.info(`Template job ${job.jobId} completed in ${Math.round((Date.now() - new Date(job.startedAt || job.createdAt).getTime()) / 1000)}s.`);
+    await this.continueDocumentQueue(job).catch((error) => logger.warn(`Template job ${job.jobId}: the next part of the queue was not started: ${error.message}`));
   }
+
+  /**
+   * Content added from a document is written in parts, one after another (each part onto the page the earlier parts already changed).
+   * When a part is saved, the next one starts; when a part fails the queue stops there and says which part it was.
+   */
+  async continueDocumentQueue(job) {
+    const fresh = await TemplateGenerationJob.findOne({ jobId: job.jobId }).lean();
+    const queue = fresh?.sourceDocument?.queue;
+    if (!queue || queue.index + 1 >= queue.total) return;
+    // A card section: the first card was designed by the AI; the cards after it are added to the same array by code, in order.
+    if (queue.kind === 'cards' && queue.index === 0 && queue.cards?.length) {
+      try {
+        const out = await require('./templateCardAppender').appendCards({ user: fresh.userId, siteId: fresh.siteId, pageId: fresh.pageId, anchor: queue.anchor, cards: queue.cards });
+        await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { 'sourceDocument.queue.index': queue.total - 1, 'sourceDocument.queue.added': out.added } });
+        await addNotice(fresh, `${out.added} more card${out.added === 1 ? '' : 's'} (one picture with its text each) ${out.added === 1 ? 'was' : 'were'} added to the section, in the order of the document.`);
+        return;
+      } catch (error) {
+        logger.warn(`Template job ${job.jobId}: the cards could not be added by code (${error.message}); the AI adds them one at a time.`);
+      }
+    }
+    const next = queue.steps[queue.index + 1];
+    try {
+      const started = await this.startRegenerate({
+        user: fresh.userId, siteId: fresh.siteId, pageId: fresh.pageId, instruction: next.instruction, attachments: next.attachments || [], focusSection: queue.focusSection || '',
+        idempotencyKey: `${queue.id}:${queue.index + 1}`,
+        sourceDocument: { ...fresh.sourceDocument, itemIds: next.itemIds, queue: { ...queue, index: queue.index + 1 } }
+      });
+      await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { 'sourceDocument.queue.nextJobId': started.jobId } });
+    } catch (error) {
+      await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { 'sourceDocument.queue.error': `Part ${queue.index + 2} of ${queue.total} ("${next.label}") could not be started: ${String(error.message).slice(0, 200)}` } });
+      throw error;
+    }
+  }
+
 
   /**
    * Charges the job's AI use against the account's credits (the same credits, usage log and monthly allowance as every other AI task:

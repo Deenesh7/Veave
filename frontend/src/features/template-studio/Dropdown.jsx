@@ -67,9 +67,11 @@ export default function Dropdown({ value, onChange, options, label, placeholder 
         >
           {options.map((option, index) => {
             const isSelected = option.value === value;
+            const header = option.group && option.group !== options[index - 1]?.group;
             return (
-              <li
-                key={option.value} role="option" aria-selected={isSelected} data-active={index === active}
+              <React.Fragment key={option.value}>
+              {header ? <li role="presentation" className={`px-2.5 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wide ${muted}`}>{option.group}</li> : null}
+              <li role="option" aria-selected={isSelected} data-active={index === active}
                 onMouseEnter={() => setActive(index)} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(option)}
                 className={`flex cursor-pointer items-start gap-2 rounded-md px-2.5 py-2 ${index === active ? 'bg-[#EEE9DC]' : ''}`}
               >
@@ -79,6 +81,7 @@ export default function Dropdown({ value, onChange, options, label, placeholder 
                   {option.hint ? <span className={`block text-[11px] leading-snug ${muted}`}>{option.hint}</span> : null}
                 </span>
               </li>
+              </React.Fragment>
             );
           })}
         </ul>,

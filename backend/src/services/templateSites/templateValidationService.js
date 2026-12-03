@@ -653,8 +653,10 @@ const isPlanDiagnostic = (item) => item?.path === 'veave.validation.json' || /ve
 // fault, not the page's, so it never decides whether the page failed.
 const TRANSIENT_FETCH = /ECONNRESET|socket hang up|net::ERR_(?:FAILED|CONNECTION_RESET|CONNECTION_CLOSED|EMPTY_RESPONSE|ABORTED)/i;
 const isTransientFetch = (item) => /^https?:\/\/(?:127\.0\.0\.1|localhost)[:/]/.test(String(item?.path || item?.message || '')) && TRANSIENT_FETCH.test(String(item?.message || ''));
+// A React console WARNING of the page ("two children with the same key") is advice from the library, not a crash: it never decides whether a page failed.
+const isReactWarning = (item) => /^https?:\/\/(?:127\.0\.0\.1|localhost)[:/][^\s]*\s+Warning:/.test(String(item?.message || ''));
 function behaviourFailureOnly(diagnostics = []) {
-  const list = (Array.isArray(diagnostics) ? diagnostics : []).filter((item) => !isTransientFetch(item));
+  const list = (Array.isArray(diagnostics) ? diagnostics : []).filter((item) => !isTransientFetch(item) && !isReactWarning(item));
   return list.some(isPlanDiagnostic) && list.every((item) => isPlanDiagnostic(item) || /^Error: Browser validation failed/.test(String(item?.message || '')));
 }
 /** "strict mode violation: locator resolved to 3 elements": the test's selector was ambiguous, which is a fault of the test, not of the page. */

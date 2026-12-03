@@ -55,6 +55,23 @@ export const templateSiteService = {
       onUploadProgress: onProgress ? (event) => onProgress(event.total ? event.loaded / event.total : 0) : undefined
     });
   },
+  // PDF and PowerPoint documents: read in the background, reviewed, and the selected content added to a page.
+  uploadDocument: (siteId, file, { onProgress, signal } = {}) => {
+    const form = new FormData();
+    form.append('document', file);
+    return api.post(`/template-sites/${siteId}/documents`, form, {
+      headers: { 'Content-Type': 'multipart/form-data' }, timeout: 300000, signal,
+      onUploadProgress: onProgress ? (event) => onProgress(event.total ? event.loaded / event.total : 0) : undefined
+    });
+  },
+  createDocumentFromUrl: (siteId, data) => api.post(`/template-sites/${siteId}/documents/from-url`, data, { timeout: 60000 }),
+  listDocuments: (siteId) => api.get(`/template-sites/${siteId}/documents`),
+  getDocument: (siteId, docId, { summary = false } = {}) => api.get(`/template-sites/${siteId}/documents/${docId}`, { params: summary ? { summary: 1 } : undefined, timeout: 60000 }),
+  getDocumentAsset: (siteId, docId, key) => api.get(`/template-sites/${siteId}/documents/${docId}/assets/${key}`, { responseType: 'blob', timeout: 120000 }),
+  cancelDocument: (siteId, docId) => api.post(`/template-sites/${siteId}/documents/${docId}/cancel`, {}),
+  retryDocument: (siteId, docId) => api.post(`/template-sites/${siteId}/documents/${docId}/retry`, {}),
+  deleteDocument: (siteId, docId) => api.delete(`/template-sites/${siteId}/documents/${docId}`),
+  integrateDocument: (siteId, docId, data) => api.post(`/template-sites/${siteId}/documents/${docId}/integrate`, data, { timeout: 120000 }),
   listImages: (siteId) => api.get(`/template-sites/${siteId}/images`),
   updateImage: (siteId, imageId, data) => api.patch(`/template-sites/${siteId}/images/${imageId}`, data),
   deleteImage: (siteId, imageId, { force = false } = {}) => api.delete(`/template-sites/${siteId}/images/${imageId}`, { params: force ? { force: true } : undefined }),

@@ -159,7 +159,12 @@ function addPage(files, { name, route, componentName, description = '' }) {
     const nav = arrayBlock(data, 'nav');
     if (nav) {
       const objects = topLevelObjects(nav.inner);
-      const entry = `{ label: ${JSON.stringify(name)}, to: ${JSON.stringify(route)} }`;
+      // The template's menus use the label as the React key: a label already in the menu would repeat the key, so the new one gets "page" added.
+      const taken = new Set([...nav.inner.matchAll(/\blabel\s*:\s*(['"`])((?:\\.|(?!\1).)*)\1/g)].map((match) => match[2].trim().toLowerCase()));
+      let label = name;
+      if (taken.has(label.trim().toLowerCase())) label = `${name} page`;
+      for (let number = 2; taken.has(label.trim().toLowerCase()); number += 1) label = `${name} page ${number}`;
+      const entry = `{ label: ${JSON.stringify(label)}, to: ${JSON.stringify(route)} }`;
       const last = objects[objects.length - 1];
       let updated;
       if (last) {

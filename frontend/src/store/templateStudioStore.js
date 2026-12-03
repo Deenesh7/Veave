@@ -48,6 +48,21 @@ export const PLACEMENT_OPTIONS = [
 ];
 
 // What a file is, so the same file picked twice (or retried) is recognised before it is sent.
+const DOC_KEY = (siteId) => `veave_doc_review_${siteId}`;
+const savedDocumentOf = (siteId) => { try { return localStorage.getItem(DOC_KEY(siteId)) || ''; } catch { return ''; } };
+const DOC_EXT = /\.(pdf|pptx?|docx?|xlsx?|html?)$/i;
+const DOC_MIME = /^(application\/(pdf|msword|vnd\.ms-powerpoint|vnd\.ms-excel|vnd\.openxmlformats-officedocument\.(presentationml\.presentation|wordprocessingml\.document|spreadsheetml\.sheet))|text\/html)$/;
+const SCAN_EXT = /\.(png|jpe?g|webp)$/i;
+export const isDocumentFile = (file) => Boolean(file) && (DOC_EXT.test(file.name || '') || DOC_MIME.test(file.type || ''));
+export const DOCUMENT_TYPES = ['.pdf', '.ppt', '.pptx', '.doc', '.docx', '.xls', '.xlsx', '.html', '.htm', 'application/pdf', 'application/vnd.ms-powerpoint', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'text/html'];
+export const SCAN_TYPES = ['.png', '.jpg', '.jpeg', '.webp', 'image/png', 'image/jpeg', 'image/webp'];
+export const MAX_DOCUMENT_BYTES = 60 * 1024 * 1024;
+const validateDocumentFile = (file, { scan = false } = {}) => {
+  if (!isDocumentFile(file) && !(scan && (SCAN_EXT.test(file?.name || '') || /^image\/(png|jpe?g|webp)$/.test(file?.type || '')))) return 'Add a PDF, a Word, Excel or PowerPoint file, an HTML file, or a picture of a document (PNG, JPG, WEBP).';
+  if (!file.size) return 'That file is empty.';
+  if (file.size > MAX_DOCUMENT_BYTES) return `The document is larger than ${Math.round(MAX_DOCUMENT_BYTES / 1048576)} MB.`;
+  return '';
+};
 const fileKey = (file) => `${file.name}:${file.size}:${file.lastModified}`;
 let uploadRun = null;
 let uploadAbort = null; // aborts the upload that is running (when its row is dismissed or the site changes)
@@ -209,7 +224,7 @@ export const useTemplateStudioStore = create((set, get) => ({
   selectSite: async (siteId, { restore = false } = {}) => {
     if (!siteId) return;
     get().stopPolling();
-    set({ versionsOpen: false, compareState: null, branches: [], versionHistory: { entries: [], versions: [], dirty: false, loaded: false, loading: false, error: null, filter: 'all' }, activeSiteId: siteId, siteLoading: true, siteError: null, job: null, jobPageId: null, revisions: [], revisionPreview: null, images: [], imagesLoaded: false, imagesError: null, uploads: [], pageSections: {}, sectionsError: {}, sectionsLoading: false, editedPageIds: {}, componentRegistry: EMPTY_REGISTRY, ...loadWork(siteId) });
+    set({ documentReview: null, versionsOpen: false, compareState: null, branches: [], versionHistory: { entries: [], versions: [], dirty: false, loaded: false, loading: false, error: null, filter: 'all' }, activeSiteId: siteId, siteLoading: true, siteError: null, job: null, jobPageId: null, revisions: [], revisionPreview: null, images: [], imagesLoaded: false, imagesError: null, uploads: [], pageSections: {}, sectionsError: {}, sectionsLoading: false, editedPageIds: {}, componentRegistry: EMPTY_REGISTRY, ...loadWork(siteId) });
     uploadAbort?.abort();
     uploadRun = null;
     try {
@@ -230,7 +245,12 @@ export const useTemplateStudioStore = create((set, get) => ({
       remember(get());
       if (pick) { get().loadRevisions(pick.id); get().loadSections(pick.id); }
       get().loadImages();
-      if (activeJob && !TERMINAL.includes(activeJob.status)) get().followJob(activeJob.id);
+      // The document the owner was reading is still open after a refresh (with what was ticked in it).
+      if (!get().documentReview) { const savedDoc = savedDocumentOf(siteId); if (savedDoc) set({ documentReview: { docId: savedDoc, uploading: false, progress: 1, name: '', error: null } }); }
+      if (activeJob && !TERMINAL.includes(activeJob.status)) {
+        if (activeJob.sourceDocument) set({ documentUpdate: { jobId: activeJob.id, pageId: activeJob.pageId, documentName: activeJob.sourceDocument.name || '', baseVersionId: activeJob.baseVersionId, status: 'running' } });
+        get().followJob(activeJob.id);
+      }
     } catch (error) {
       if (get().activeSiteId !== siteId) return;
       const gone = [403, 404].includes(error?.response?.status);
@@ -483,7 +503,8 @@ export const useTemplateStudioStore = create((set, get) => ({
   stopPolling: () => { pollRun += 1; },
 
   /** Follows a job until it ends. Survives short network errors; stops for good when the job is gone or no longer yours. */
-  followJob: async (jobId) => {
+  followJob: async (firstJobId) => {
+    let jobId = firstJobId;
     pollRun += 1;
     const run = pollRun;
     let failures = 0;
@@ -495,7 +516,7 @@ export const useTemplateStudioStore = create((set, get) => ({
         const res = await templateSiteService.getJob(jobId);
         if (run !== pollRun) return;
         failures = 0; permanent = 0;
-        const job = res.data?.job;
+        let job = res.data?.job;
         if (!job) throw new Error('The server answered without a job.');
         set({ job });
         // Whole-website generation: when another page is saved (or fails), show it: new statuses, and the preview reloads with that page.
@@ -511,7 +532,30 @@ export const useTemplateStudioStore = create((set, get) => ({
             if (pageId) { get().loadRevisions(pageId); get().loadSections(pageId); }
           }
         }
-        if (TERMINAL.includes(job.status)) { await get().jobFinished(job); return; }
+        if (TERMINAL.includes(job.status)) {
+          // Content added from a document is written in parts: when a part is saved, the next one is followed (the page shows each part as it lands).
+          if (job.status === 'completed' && job.queue && job.queue.index + 1 < job.queue.total) {
+            let current = job;
+            for (let wait = 0; wait < 20 && !current.queue.nextJobId && !current.queue.error && current.queue.index + 1 < current.queue.total; wait += 1) {
+              await new Promise((resolve) => setTimeout(resolve, 1000));
+              if (run !== pollRun) return;
+              current = (await templateSiteService.getJob(jobId)).data?.job || current;
+            }
+            if (current.queue.nextJobId) {
+              await get().refreshPages().catch(() => {});
+              set((state) => ({ previewKey: state.previewKey + 1, documentUpdate: state.documentUpdate ? { ...state.documentUpdate, jobId: current.queue.nextJobId } : state.documentUpdate }));
+              const pageId = get().activePageId;
+              if (pageId) { get().loadRevisions(pageId); get().loadSections(pageId); }
+              jobId = current.queue.nextJobId;
+              continue;
+            }
+            if (current.queue.error) get().flash('error', current.queue.error);
+            job = current;
+            set({ job: current });
+          }
+          await get().jobFinished(job);
+          return;
+        }
         set((state) => (job.pageId ? { pages: state.pages.map((page) => (page.id === job.pageId && page.status !== 'generating' ? { ...page, status: 'generating' } : page)) } : {}));
       } catch (error) {
         if (run !== pollRun) return;
@@ -829,9 +873,14 @@ export const useTemplateStudioStore = create((set, get) => ({
   },
 
   /** Checks the chosen files, queues them and uploads them one after another (several at once would race on the site's files). */
+  // PDF and PowerPoint files do not go to the photo library: they open the document review (a document is read first, nothing is
+  // added to the website until the owner has chosen what to use).
   uploadFiles: (fileList) => {
     const siteId = get().activeSiteId;
-    const files = Array.from(fileList || []);
+    const all = Array.from(fileList || []);
+    const documents = all.filter(isDocumentFile);
+    if (documents.length) { get().openDocumentFromFile(documents[0]); if (documents.length > 1) get().flash('info', 'Documents are added one at a time. The first one was opened.'); }
+    const files = all.filter((file) => !isDocumentFile(file));
     if (!siteId || !files.length) return;
     const known = new Set(get().uploads.filter((item) => item.status === 'queued' || item.status === 'uploading').map((item) => item.key));
     const added = [];
@@ -848,6 +897,69 @@ export const useTemplateStudioStore = create((set, get) => ({
     if (!added.length) return;
     set((state) => ({ uploads: [...state.uploads.filter((item) => !added.some((entry) => entry.key === item.key)), ...added] }));
     get().runUploads(siteId);
+  },
+
+  /* ---- documents (PDF, PowerPoint) ---- */
+  // The open document review: { docId, uploading, progress, name, error } or null.
+  documentReview: null,
+  closeDocumentReview: () => set({ documentReview: null }),
+  openDocument: (docId) => set({ documentReview: { docId, uploading: false, progress: 1, name: '', error: null } }),
+  // `scan`: the file is a picture of a document (its text is read), not a photo for the website.
+  openDocumentFromFile: async (file, { scan = false } = {}) => {
+    const siteId = get().activeSiteId;
+    if (!siteId) return;
+    const problem = validateDocumentFile(file, { scan });
+    if (problem) { get().flash('error', problem); return; }
+    set({ documentReview: { docId: null, uploading: true, progress: 0, name: file.name, error: null } });
+    try {
+      const res = await templateSiteService.uploadDocument(siteId, file, { onProgress: (progress) => set((state) => (state.documentReview?.uploading ? { documentReview: { ...state.documentReview, progress } } : {})) });
+      if (!get().documentReview) return; // closed while uploading
+      set({ documentReview: { docId: res.data.document.id, uploading: false, progress: 1, name: file.name, error: null } });
+    } catch (error) {
+      if (get().documentReview?.uploading) set({ documentReview: { docId: null, uploading: false, progress: 0, name: file.name, error: apiMessage(error, 'The document could not be uploaded.'), file, scan } });
+    }
+  },
+  // A web address: a page or a whole site (several pages), or a link to a document. Read in the background like an uploaded file.
+  openDocumentFromUrl: async (url, options = {}) => {
+    const siteId = get().activeSiteId;
+    if (!siteId) return false;
+    set({ documentReview: { docId: null, uploading: true, progress: 0, name: url, error: null, fetching: true } });
+    try {
+      const res = await templateSiteService.createDocumentFromUrl(siteId, { url, ...options });
+      if (!get().documentReview) return true;
+      set({ documentReview: { docId: res.data.document.id, uploading: false, progress: 1, name: url, error: null } });
+      return true;
+    } catch (error) {
+      if (get().documentReview) set({ documentReview: { docId: null, uploading: false, progress: 0, name: url, error: apiMessage(error, 'That address could not be read.'), retryUrl: { url, options } } });
+      return false;
+    }
+  },
+  // The owner's selection from a document goes to the page writer; the website is saved by that job, and can be undone from the review banner.
+  documentUpdate: null, // { jobId, pageId, documentName, baseVersionId, status: 'running' | 'review' | 'kept' | 'undone' }
+  integrateDocument: async (docId, { itemIds, pageId, note = '', sectionNumber = null, sectionName = '', sectionMode = '', mode = 'auto' }) => {
+    const siteId = get().activeSiteId;
+    if (!siteId || !pageId) return false;
+    if (get().busy?.regenerate) return false;
+    get().setBusy('regenerate', true);
+    try {
+      const res = await templateSiteService.integrateDocument(siteId, docId, { itemIds, pageId, note, ...(sectionNumber ? { sectionNumber, sectionName } : {}), ...(sectionMode ? { sectionMode } : {}), ...(mode && mode !== 'auto' ? { mode } : {}), idempotencyKey: `doc-${docId}-${pageId}-${Date.now()}` });
+      const job = res.data.job;
+      if (res.data.droppedDuplicates) get().flash('info', `${res.data.droppedDuplicates} repeated picture${res.data.droppedDuplicates === 1 ? ' was' : 's were'} left out: each picture is used once.`);
+      else if (res.data.mode === 'replace') get().flash('info', 'Rewriting the page from the selected content.');
+      set((state) => ({ activePageId: pageId, job, jobPageId: pageId, lastRequest: { pageId, instruction: job.instruction, attachments: [], focusSection: '', focusSource: null, typed: null }, documentUpdate: { jobId: job.id, pageId, documentName: job.sourceDocument?.name || '', baseVersionId: job.baseVersionId, status: 'running' }, pages: state.pages.map((page) => (page.id === pageId ? { ...page, status: 'generating', lastError: null } : page)) }));
+      get().loadImages?.();
+      get().followJob(job.id);
+      return true;
+    } catch (error) { get().flash('error', apiMessage(error, 'The selected content could not be added.')); return false; }
+    finally { get().setBusy('regenerate', false); }
+  },
+  keepDocumentUpdate: () => set((state) => (state.documentUpdate ? { documentUpdate: { ...state.documentUpdate, status: 'kept' } } : {})),
+  undoDocumentUpdate: async () => {
+    const update = get().documentUpdate;
+    if (!update?.baseVersionId) return false;
+    const done = await get().restoreVersion(update.baseVersionId);
+    if (done) set({ documentUpdate: { ...update, status: 'undone' } });
+    return done;
   },
 
   runUploads: async (siteId) => {
@@ -1018,5 +1130,15 @@ useTemplateStudioStore.subscribe((state, previous) => {
     const drafts = Object.fromEntries(Object.entries(state.drafts).filter(([, text]) => String(text || '').trim()));
     const selection = Object.fromEntries(Object.entries(state.selection).filter(([, chosen]) => Object.keys(chosen || {}).length));
     localStorage.setItem(WORK_KEY(state.activeSiteId), JSON.stringify({ drafts, selection }));
+  } catch { /* storage may be unavailable */ }
+});
+
+// The open document is remembered per website, so a refresh brings it back; closing or removing it forgets it.
+useTemplateStudioStore.subscribe((state, previous) => {
+  try {
+    const now = state.documentReview?.docId || '';
+    const before = previous.documentReview?.docId || '';
+    if (now && now !== before && state.activeSiteId) localStorage.setItem(DOC_KEY(state.activeSiteId), now);
+    else if (!now && before && state.activeSiteId && state.activeSiteId === previous.activeSiteId) localStorage.removeItem(DOC_KEY(state.activeSiteId));
   } catch { /* storage may be unavailable */ }
 });

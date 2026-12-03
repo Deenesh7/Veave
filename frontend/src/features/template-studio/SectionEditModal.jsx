@@ -9,7 +9,7 @@ import { sectionEditScript } from './sectionEditScripts';
 import { sectionOutline } from './sectionOutline';
 import { pagePhotos, matchSection, parseYouTubeUrl, cleanSource, pageAnchorLine } from './panelLogic';
 import { useImageSrc } from './imageUtils';
-import { IMAGE_BUTTON_SCRIPT, YOUTUBE_STILL_SCRIPT } from './previewScripts';
+import { IMAGE_BUTTONS_ALWAYS_SCRIPT, YOUTUBE_STILL_SCRIPT } from './previewScripts';
 import ImageChangeModal from './ImageChangeModal';
 
 const MAX_TEXT = 4000;
@@ -22,7 +22,7 @@ const pad = (n) => String(n).padStart(2, '0');
 function buildDocument(payload, { youtube = false } = {}) {
   return `<!doctype html><html class="${esc(payload.htmlClass)}"><head><meta charset="utf-8">${payload.head}
 <style>html,body{margin:0;background:transparent}[data-studio-edit]{outline:1px dashed rgba(94,123,95,.65);outline-offset:2px;cursor:text;min-width:1ch}[data-studio-edit]:hover{background:rgba(94,123,95,.08)}[data-studio-edit]:focus{outline:2px solid #5E7B5F;background:rgba(94,123,95,.12)}[style*="opacity: 0"]:not([data-veave-bg] *){opacity:1!important}${youtube ? 'iframe[src*="youtube"]{display:none!important}' : ''}</style></head>
-<body class="${esc(payload.bodyClass)}"><div id="studio-edit-root">${payload.html}</div><script>(${sectionEditScript.toString()})();</script>${IMAGE_BUTTON_SCRIPT}${youtube ? '' : YOUTUBE_STILL_SCRIPT}</body></html>`;
+<body class="${esc(payload.bodyClass)}"><div id="studio-edit-root">${payload.html}</div><script>(${sectionEditScript.toString()})();</script>${IMAGE_BUTTONS_ALWAYS_SCRIPT}${youtube ? '' : YOUTUBE_STILL_SCRIPT}</body></html>`;
 }
 
 /**
@@ -97,7 +97,7 @@ export default function SectionEditModal({ payload, onClose }) {
       if (data.type === 'sec-edit-change') setEdits(Array.isArray(data.edits) ? data.edits.map((item) => ({ old: String(item.old || ''), next: String(item.next || ''), source: cleanSource(item.source) })) : []);
       if (data.type === 'sec-edit-height') setHeight(Math.max(120, Math.min(Number(data.height) || 160, 4000)));
       if (data.type === 'sec-edit-ready') setReady(true);
-      if (data.type === 'studio-image-edit') setImageEdit({ src: String(data.src || ''), alt: String(data.alt || ''), width: Number(data.width) || 0, height: Number(data.height) || 0 });
+      if (data.type === 'studio-image-edit') setImageEdit({ placeholder: Boolean(data.placeholder), src: String(data.src || ''), alt: String(data.alt || ''), width: Number(data.width) || 0, height: Number(data.height) || 0 });
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
@@ -392,7 +392,7 @@ export default function SectionEditModal({ payload, onClose }) {
           </div>
         </div>
       </div>
-      {imageEdit ? <ImageChangeModal key={imageEdit.src} target={imageEdit} zClass="z-[90]" onClose={() => setImageEdit(null)} onDone={() => setReloading((n) => n + 1)} onVideo={(media) => chooseBackground(media || null)} /> : null}
+      {imageEdit ? <ImageChangeModal key={`${imageEdit.src}|${imageEdit.alt}`} target={imageEdit} zClass="z-[90]" onClose={() => setImageEdit(null)} onDone={() => setReloading((n) => n + 1)} onVideo={(media) => chooseBackground(media || null)} /> : null}
       {bgPicker ? <ImageChangeModal key="bg" target={{ src: '' }} mode="background" zClass="z-[90]" onClose={() => setBgPicker(false)} onPick={(media) => chooseBackground(media || null)} /> : null}
     </div>,
     document.body

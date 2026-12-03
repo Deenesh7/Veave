@@ -38,7 +38,7 @@ const page = (doc) => ({
 });
 
 const job = (doc) => ({
-  id: doc.jobId, siteId: String(doc.siteId), pageId: doc.pageId ? String(doc.pageId) : null, type: doc.type, status: doc.status, progress: doc.progress,
+  id: doc.jobId, updatedAt: doc.updatedAt, siteId: String(doc.siteId), pageId: doc.pageId ? String(doc.pageId) : null, baseVersionId: doc.baseVersionId ? String(doc.baseVersionId) : null, sourceDocument: doc.sourceDocument ? { documentId: doc.sourceDocument.documentId, name: doc.sourceDocument.documentName } : null, queue: doc.sourceDocument?.queue ? { id: doc.sourceDocument.queue.id, index: doc.sourceDocument.queue.index, total: doc.sourceDocument.queue.total, labels: doc.sourceDocument.queue.steps.map((step) => step.label), nextJobId: doc.sourceDocument.queue.nextJobId || null, error: doc.sourceDocument.queue.error || null } : null, type: doc.type, status: doc.status, progress: doc.progress,
   stepName: doc.stepName, error: doc.error, errorCode: doc.errorCode, result: doc.result, instruction: doc.instruction,
   attachments: doc.attachments || [], imageResearch: doc.imageResearch ? { ...doc.imageResearch, records: (doc.imageResearch.records || []).map(({ hash, ...record }) => record), missing: require('../services/ai/research/imageResearch').missingSections(doc.imageResearch.records || [], doc.imageResearch.selected || [], doc.imageResearch.mappings || {}) } : null, researchQueue: doc.researchQueue || null, stages: doc.stages || null, missingPictures: doc.missingPictures || [], contentValidation: doc.contentValidation || null, research: doc.research || null, plan: Array.isArray(doc.plan) ? doc.plan.map(({ pageId, name, route, state, error, revision }) => ({ pageId, name, route, state, error, revision })) : [], createdAt: doc.createdAt, completedAt: doc.completedAt
 });
@@ -364,3 +364,31 @@ exports.createBranch = wrap(async (req, res) => {
 exports.listBranches = wrap(async (req, res) => send(res, { branches: await branchService.listBranches(req.user, req.params.siteId) }));
 exports.promoteBranch = wrap(async (req, res) => send(res, await branchService.promoteBranch({ user: req.user, siteId: req.params.siteId })));
 exports.assetVersions = wrap(async (req, res) => send(res, await versionService.assetVersions(req.user, req.params.siteId, req.params.imageId)));
+
+/* PDF and PowerPoint documents: read in the background, reviewed by the owner, and the selected content handed to the page writer. */
+const documents = require('../services/templateSites/documents/documentService');
+exports.uploadDocument = wrap(async (req, res) => {
+  const result = await documents.create({ user: req.user, siteId: req.params.siteId, buffer: req.file?.buffer, originalName: req.file?.originalname });
+  send(res, result, result.reused ? 200 : 202);
+});
+exports.uploadDocumentFromUrl = wrap(async (req, res) => {
+  const { url, ...options } = req.body || {};
+  const result = await documents.createFromUrl({ user: req.user, siteId: req.params.siteId, url, options });
+  send(res, result, result.reused ? 200 : 202);
+});
+exports.documentEngines = wrap(async (req, res) => { await siteService.getSite(req.user, req.params.siteId); send(res, await documents.engineStatus()); });
+exports.listDocuments = wrap(async (req, res) => send(res, { documents: await documents.list(req.user, req.params.siteId) }));
+exports.getDocument = wrap(async (req, res) => { res.set('Cache-Control', 'no-store'); send(res, { document: await documents.get(req.user, req.params.siteId, req.params.docId, { full: req.query.summary !== '1' }) }); });
+exports.documentAsset = wrap(async (req, res) => {
+  const file = await documents.assetOf(req.user, req.params.siteId, req.params.docId, req.params.key);
+  const original = req.params.key === 'original';
+  res.set({ 'Content-Type': file.mime, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox", ...(original ? { 'Content-Disposition': `inline; filename="${encodeURIComponent(file.name)}"` } : {}) });
+  res.send(file.buffer);
+});
+exports.cancelDocument = wrap(async (req, res) => send(res, { document: await documents.cancel(req.user, req.params.siteId, req.params.docId) }));
+exports.retryDocument = wrap(async (req, res) => send(res, { document: await documents.retry(req.user, req.params.siteId, req.params.docId) }, 202));
+exports.deleteDocument = wrap(async (req, res) => send(res, await documents.remove(req.user, req.params.siteId, req.params.docId)));
+exports.integrateDocument = wrap(async (req, res) => {
+  const result = await documents.integrate({ user: req.user, siteId: req.params.siteId, docId: req.params.docId, pageId: req.body?.pageId, itemIds: req.body?.itemIds, note: req.body?.note, sectionNumber: req.body?.sectionNumber, sectionName: req.body?.sectionName, sectionMode: req.body?.sectionMode, mode: req.body?.mode, split: req.body?.split, idempotencyKey: req.body?.idempotencyKey });
+  send(res, { job: job(result.job), stored: result.stored, itemCount: result.itemCount, parts: result.parts, mode: result.mode, droppedDuplicates: result.droppedDuplicates }, 202);
+});

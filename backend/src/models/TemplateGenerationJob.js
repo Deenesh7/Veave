@@ -33,6 +33,10 @@ const templateGenerationJobSchema = new mongoose.Schema({
   // Facts looked up on the web for this job (what was found and from which pages), when the owner asked for a search.
   research: { type: mongoose.Schema.Types.Mixed, default: null },
   attachmentPlacements: { type: mongoose.Schema.Types.Mixed, default: [] },
+  // Content the owner selected from an uploaded PDF or presentation: { documentId, documentName, itemIds, assets, pages }.
+  sourceDocument: { type: mongoose.Schema.Types.Mixed, default: null },
+  // Set on a job that carries one page of a request about several pages: the job that was asked first.
+  fanOutOf: { type: String, default: null },
   status: { type: String, enum: STATUSES, default: 'queued', index: true },
   progress: { type: Number, min: 0, max: 100, default: 0 },
   stepName: { type: String, default: 'Queued' },

@@ -66,3 +66,7 @@ backend/test/*
 .env.*
 backend/.env*
 frontend/.env*
+
+# Python engines
+backend/python/.venv/
+__pycache__/

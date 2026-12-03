@@ -42,7 +42,7 @@ function photoBlock(attachments) {
       photo.width && photo.height ? `${photo.width}x${photo.height}px, ${photo.width >= photo.height ? 'landscape' : 'portrait'}` : '',
       photo.caption ? `shows: ${photo.caption}` : '',
       photo.tags?.length ? `subjects: ${photo.tags.join(', ')}` : '',
-      photo.placement ? `OWNER WANTS IT AS: ${String(photo.placement).startsWith('section:') ? `placed in the "${String(photo.placement).slice(8)}" section of this page (only in that section; if the owner note says "background", use it as that section's background)` : (PLACEMENT_LABEL[photo.placement] || photo.placement)}` : '',
+      photo.placement ? `OWNER WANTS IT AS: ${String(photo.placement).startsWith('section-background:') ? `the BACKGROUND of the "${String(photo.placement).slice(19)}" section of this page only: one full-bleed layer behind that section's content (object-cover is right for a background), with a dark or light overlay so the text stays readable; every other section stays as it is` : String(photo.placement).startsWith('section:') ? `placed in the "${String(photo.placement).slice(8)}" section of this page (only in that section; if the owner note says "background", use it as that section's background)` : (PLACEMENT_LABEL[photo.placement] || photo.placement)}` : '',
       photo.note ? `owner note: "${photo.note}"` : ''
     ].filter(Boolean).join('; ');
     if (photo.kind === 'video') return `- <video src="${photo.path}" ...>  (VIDEO file "${photo.name}"${photo.durationSeconds ? `, ${photo.durationSeconds}s` : ''}${details ? `; ${details}` : ''})`;
@@ -135,7 +135,7 @@ ${'16. DESIGN: build the page like a professionally designed institutional websi
  * @param {object} p.repair        { diagnostics: string[], candidate: [{path, content}] } when a previous attempt was rejected
  * @param {string} p.conversionBlock what converting the page to another kind of website means for it (templateContentAudit.conversionBlock)
  */
-function buildPageMessages({ template, page, otherPages = [], instruction, ownedFiles, sharedFiles = [], entityBlock = '', attachments = [], repair = null, siteContext = null, siteWide = false, intent = null, policy = null, researchBlock = '', sectionFiles = [], usageBlock = '', workList = [], conversionBlock = '' }) {
+function buildPageMessages({ template, page, otherPages = [], instruction, ownedFiles, sharedFiles = [], entityBlock = '', attachments = [], repair = null, siteContext = null, siteWide = false, intent = null, policy = null, researchBlock = '', sectionFiles = [], usageBlock = '', workList = [], conversionBlock = '', sourceMaterial = '' }) {
   const mode = siteContext?.mode === 'website' && siteContext?.plan ? 'website' : 'edit';
   const system = `${mode === 'website' ? `${TRANSFORM_PREAMBLE}\n\n` : ''}${siteWide && mode !== 'website' ? SITE_WIDE_RULES : rulesFor(mode)}
 
@@ -169,6 +169,8 @@ ${tokenSummary(template)}`;
     policy ? require('../ai/intentUnderstandingService').planBlock(intent, policy) : '',
     conversionBlock || '',
     workList.length ? `WORK LIST (made from this page for the instruction below; do EVERY item, in order, and before you answer check each item against your code: an item that is not done means the work is not done):\n${require('./templateWorkList').asText(workList)}` : '',
+    // Material the owner chose from a document: the writer's source, kept apart from the instruction so that checks of "what was asked" never demand it word for word.
+    sourceMaterial ? String(sourceMaterial).trim() : '',
     `USER INSTRUCTION:\n${String(instruction).trim()}`
   ];
   if (repair) {

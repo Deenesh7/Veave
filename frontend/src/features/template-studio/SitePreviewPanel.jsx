@@ -7,7 +7,7 @@ import { useTemplateStudioStore, readUi, writeUi } from '../../store/templateStu
 import { templateSiteService, apiMessage } from '../../services/templateSiteService';
 import { ASSET_BASE_PLACEHOLDER } from '../../services/previewService';
 import ThemePanel from './ThemePanel';
-import { THEME_LISTENER, TEXT_EDIT_SCRIPT, FOCUS_SCRIPT, IMAGE_BUTTON_SCRIPT, YOUTUBE_LIVE_SCRIPT } from './previewScripts';
+import { THEME_LISTENER, TEXT_EDIT_SCRIPT, FOCUS_SCRIPT, IMAGE_BUTTONS_ALWAYS_SCRIPT, YOUTUBE_LIVE_SCRIPT } from './previewScripts';
 import ImageChangeModal, { pathInCode } from './ImageChangeModal';
 import { cleanSource } from './panelLogic';
 import { ConfirmModal, PanelHeader, EmptyState, ErrorNote, IconButton, Spinner, Skeleton, GhostButton, PrimaryButton, ink, muted, line } from './ui';
@@ -210,7 +210,7 @@ export default function SitePreviewPanel({ className = '' }) {
       }
       if (event.data?.type === 'studio-section-html') window.dispatchEvent(new CustomEvent('studio-section-html', { detail: { key: event.data.key, html: String(event.data.html || ''), head: String(event.data.head || ''), htmlClass: String(event.data.htmlClass || ''), bodyClass: String(event.data.bodyClass || '') } }));
       if (event.data?.type === 'studio-nav-section') window.dispatchEvent(new CustomEvent('studio-nav-section', { detail: { domId: String(event.data.domId || ''), name: String(event.data.name || '') } }));
-      if (event.data?.type === 'studio-image-edit' && revisionPreview?.status !== 'ready') setImageEdit({ src: String(event.data.src || ''), alt: String(event.data.alt || ''), width: Number(event.data.width) || 0, height: Number(event.data.height) || 0, section: event.data.section && event.data.section.name ? event.data.section : null });
+      if (event.data?.type === 'studio-image-edit' && revisionPreview?.status !== 'ready') setImageEdit({ placeholder: Boolean(event.data.placeholder), src: String(event.data.src || ''), alt: String(event.data.alt || ''), width: Number(event.data.width) || 0, height: Number(event.data.height) || 0, section: event.data.section && event.data.section.name ? event.data.section : null });
       if (event.data?.type === 'studio-image-remove' && revisionPreview?.status !== 'ready') setImageRemove({ src: String(event.data.src || ''), alt: String(event.data.alt || '') });
       if (event.data?.type === 'studio-text-typed' && revisionPreview?.status !== 'ready') {
         const picked = useTemplateStudioStore.getState().selectedText;
@@ -241,7 +241,12 @@ export default function SitePreviewPanel({ className = '' }) {
   const sectionName = job && job.pageId && lastRequest && lastRequest.pageId === job.pageId ? String(lastRequest.focusSection || '').trim() : '';
   // While the AI writes ONE section, only that section is blurred in the page; while it writes a whole page (or the website), the whole preview is.
   const blurSection = Boolean(regenerating && sectionName && job?.pageId === activePageId);
-  const blurPage = Boolean(regenerating && !sectionName && (!job?.pageId || job.pageId === activePageId));
+  // While the AI writes, the page is blurred, for content added from a document too. A job that has not moved for a long time (its server
+  // stopped) never keeps the page blurred: the blur follows a job that is really working.
+  const fromDocument = Boolean(job?.sourceDocument);
+  const stuck = Boolean(job?.updatedAt && Date.now() - new Date(job.updatedAt).getTime() > 10 * 60 * 1000);
+  const preparing = Boolean(busy?.regenerate && !regenerating); // the pictures and text of a request are being made ready
+  const blurPage = Boolean(preparing || (regenerating && !stuck && !sectionName && (!job?.pageId || job.pageId === activePageId)));
   busyRef.current = blurSection ? [{ name: sectionName }] : [];
   // When the AI has finished, the whole website is shown clear again: no blurred or dimmed section is left behind.
   const wasRegenerating = useRef(false);
@@ -262,7 +267,7 @@ export default function SitePreviewPanel({ className = '' }) {
   const old = revisionPreview?.status === 'ready' ? revisionPreview : null;
   const oldHtml = old ? old.html.split(ASSET_BASE_PLACEHOLDER).join(`${window.location.origin}/api/preview-assets/${old.token}`) : '';
   const raw = old ? oldHtml : state.html;
-  const injected = THEME_LISTENER + `<script>(${blocksScript.toString()})();</script>` + TEXT_EDIT_SCRIPT + FOCUS_SCRIPT + `<script>(${penScript.toString()})();</script>` + IMAGE_BUTTON_SCRIPT + YOUTUBE_LIVE_SCRIPT;
+  const injected = THEME_LISTENER + `<script>(${blocksScript.toString()})();</script>` + TEXT_EDIT_SCRIPT + FOCUS_SCRIPT + `<script>(${penScript.toString()})();</script>` + '<script>window.__studioImgNeedsMode=true;</script>' + IMAGE_BUTTONS_ALWAYS_SCRIPT + YOUTUBE_LIVE_SCRIPT;
   const frameKey = old ? `rev-${old.number}` : `${state.hash}:${manualKey}`;
   useEffect(() => { setYtLayers({ items: [], bg: '#fff' }); }, [frameKey]);
   // A rebuilt website (after a finished job, a refresh) starts ON the page being edited instead of Home. The route is fixed per frame, so
@@ -337,13 +342,18 @@ export default function SitePreviewPanel({ className = '' }) {
           </div>
         ) : null}
         {themeOpen && site ? <ThemePanel key={site.id} onCss={pushCss} onClose={closeTheme} /> : null}
+        {preparing ? (
+          <div className="pointer-events-none absolute inset-x-0 top-0 flex justify-center p-3" role="status">
+            <span className={`flex items-center gap-2 rounded-full border ${line} bg-[#FBF9F4]/95 px-3 py-1.5 text-xs shadow ${ink}`}><Spinner className="h-3 w-3 text-[#5E7B5F]" />Preparing the selected content…</span>
+          </div>
+        ) : null}
         {regenerating ? (
           <div className="pointer-events-none absolute inset-x-0 top-0 flex justify-center p-3" role="status">
-            <span className={`flex items-center gap-2 rounded-full border ${line} bg-[#FBF9F4]/95 px-3 py-1.5 text-xs shadow ${ink}`}><Spinner className="h-3 w-3 text-[#5E7B5F]" />{job.pageId ? (sectionName ? `Updating the section “${sectionName}”. The rest of the page stays as it is.` : 'Regenerating a page. This is the current saved version.') : 'Writing the pages. This is the current saved version.'}</span>
+            <span className={`flex items-center gap-2 rounded-full border ${line} bg-[#FBF9F4]/95 px-3 py-1.5 text-xs shadow ${ink}`}><Spinner className="h-3 w-3 text-[#5E7B5F]" />{fromDocument ? `Adding content from “${job.sourceDocument.name || 'the document'}”${job.queue && job.queue.total > 1 ? `, part ${job.queue.index + 1} of ${job.queue.total}` : ''}${job.stepName ? `: ${job.stepName}` : ''}. The website below is the saved version.` : job.pageId ? (sectionName ? `Updating the section “${sectionName}”. The rest of the page stays as it is.` : 'Regenerating a page. This is the current saved version.') : 'Writing the pages. This is the current saved version.'}</span>
           </div>
         ) : null}
       </div>
-      {imageEdit ? <ImageChangeModal key={imageEdit.src} target={imageEdit} onClose={() => setImageEdit(null)} /> : null}
+      {imageEdit ? <ImageChangeModal key={`${imageEdit.src}|${imageEdit.alt}|${imageEdit.section?.name || ''}`} target={imageEdit} onClose={() => setImageEdit(null)} /> : null}
       <ConfirmModal open={Boolean(imageRemove)} danger busy={removeBusy} title="Delete this image?" confirmLabel="Delete"
         message="The image is removed from this page's code and deleted from your library. No AI is used. You can undo it from the page history."
         onClose={() => { if (!removeBusy) setImageRemove(null); }}

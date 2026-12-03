@@ -223,6 +223,8 @@ const cleanPlacement = (value) => {
   // A named section of the page (chosen from the page's own section list): "section:<name>".
   const named = /^section:(.+)$/i.exec(raw);
   if (named) { const name = named[1].replace(/\s+/g, ' ').trim().slice(0, 80); return name ? `section:${name}` : ''; }
+  const behind = /^section-background:(.+)$/i.exec(raw);
+  if (behind) { const name = behind[1].replace(/\s+/g, ' ').trim().slice(0, 80); return name ? `section-background:${name}` : ''; }
   const text = raw.toLowerCase();
   return PLACEMENTS.includes(text) ? text : '';
 };

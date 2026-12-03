@@ -14,6 +14,14 @@ const singleMedia = (req, res, next) => mediaUpload.single('photo')(req, res, (e
   const tooBig = error.code === 'LIMIT_FILE_SIZE';
   return res.status(tooBig ? 413 : 400).json({ success: false, error: { message: tooBig ? `The file is too large (pictures up to 8 MB, videos up to ${Math.round(VIDEO_LIMIT / 1048576)} MB).` : 'The upload could not be read.', statusCode: tooBig ? 413 : 400 } });
 });
+// A PDF or presentation is much larger than a picture (the limit is DOCUMENT_MAX_BYTES, 60 MB by default).
+const DOCUMENT_LIMIT = Number.parseInt(process.env.DOCUMENT_MAX_BYTES, 10) || 60 * 1024 * 1024;
+const documentUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: DOCUMENT_LIMIT, files: 1 } });
+const singleDocument = (req, res, next) => documentUpload.single('document')(req, res, (error) => {
+  if (!error) return next();
+  const tooBig = error.code === 'LIMIT_FILE_SIZE';
+  return res.status(tooBig ? 413 : 400).json({ success: false, error: { message: tooBig ? `The document is too large (the limit is ${Math.round(DOCUMENT_LIMIT / 1048576)} MB).` : 'The upload could not be read.', statusCode: tooBig ? 413 : 400 } });
+});
 const singlePhoto = (req, res, next) => upload.single('photo')(req, res, (error) => {
   if (!error) return next();
   const tooBig = error.code === 'LIMIT_FILE_SIZE';
@@ -81,6 +89,16 @@ sites.post('/:siteId/pages/:pageId/revisions/:number/restore', controller.restor
 sites.get('/:siteId/pages/:pageId/revisions/:number/preview', controller.previewRevision);
 
 sites.post('/:siteId/uploads', uploadLimiter, singleMedia, controller.uploadPhoto);
+sites.post('/:siteId/documents', uploadLimiter, singleDocument, controller.uploadDocument);
+sites.post('/:siteId/documents/from-url', uploadLimiter, controller.uploadDocumentFromUrl);
+sites.get('/:siteId/documents/engines', controller.documentEngines);
+sites.get('/:siteId/documents', controller.listDocuments);
+sites.get('/:siteId/documents/:docId', controller.getDocument);
+sites.get('/:siteId/documents/:docId/assets/:key', controller.documentAsset);
+sites.post('/:siteId/documents/:docId/cancel', controller.cancelDocument);
+sites.post('/:siteId/documents/:docId/retry', controller.retryDocument);
+sites.post('/:siteId/documents/:docId/integrate', aiLimiter, controller.integrateDocument);
+sites.delete('/:siteId/documents/:docId', controller.deleteDocument);
 sites.get('/:siteId/images', controller.listImages);
 sites.post('/:siteId/images/:imageId/enhance', aiLimiter, controller.enhanceImage);
 sites.post('/:siteId/images/:imageId/enhancement', controller.chooseEnhancement);

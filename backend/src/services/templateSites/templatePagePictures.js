@@ -116,10 +116,24 @@ function asReplacements(pictures, { existing, unnamed, ownerWords, website, max 
   if (!existing.length) return pictures;
   const taken = new Set(pictures.map((item) => item.replaces).filter(Boolean));
   const order = [...existing.filter((item) => PLACEHOLDER.test(item.src)), ...existing.filter((item) => !PLACEHOLDER.test(item.src))];
-  const nextFree = () => { const item = order.find((candidate) => !taken.has(candidate)); if (item) taken.add(item); return item || null; };
+  // Each picture takes the free picture of the page whose alt text it matches best (placeholders first), so a picture made for "bone marrow
+  // transplant" lands where the page says bone marrow transplant, not in whichever slot is next.
+  const wordsOf = (value) => new Set(String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter((word) => word.length >= 4));
+  const fit = (picture, candidate) => { const wanted = wordsOf(`${picture.alt || ''} ${picture.subject || ''}`); const have = wordsOf(`${candidate.alt || ''} ${candidate.section || ''}`); let n = 0; for (const word of have) if (wanted.has(word)) n += 1; return n; };
+  const nextFree = (picture) => {
+    const free = order.filter((candidate) => !taken.has(candidate));
+    let item = free[0] || null;
+    if (picture && free.length > 1) {
+      const holders = free.filter((candidate) => PLACEHOLDER.test(candidate.src));
+      const pool = holders.length ? holders : free;
+      item = pool.reduce((top, candidate) => (fit(picture, candidate) > fit(picture, top) ? candidate : top), pool[0]);
+    }
+    if (item) taken.add(item);
+    return item;
+  };
   const out = [];
   for (const picture of pictures) {
-    const replaces = picture.replaces || nextFree();
+    const replaces = picture.replaces || nextFree(picture);
     if (!replaces) continue;
     out.push({ ...picture, replaces, background: picture.background || replaces.kind === 'video', aspect: replaces.kind === 'computed' ? '4:3' : picture.aspect });
   }

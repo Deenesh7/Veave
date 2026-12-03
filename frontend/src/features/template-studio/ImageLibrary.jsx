@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { UploadCloud, Check, X, RotateCcw, AlertCircle, ImageOff, Sparkles, SplitSquareHorizontal, MapPin, ChevronDown, Film } from 'lucide-react';
-import { useTemplateStudioStore, MEDIA_TYPES, MAX_ATTACH } from '../../store/templateStudioStore';
+import { useTemplateStudioStore, MEDIA_TYPES, DOCUMENT_TYPES, MAX_ATTACH } from '../../store/templateStudioStore';
 import { ConfirmModal, Spinner, Skeleton, IconButton, inputClass, ink, muted, line } from './ui';
 import { pagePhotos, imageFilesOf, isRetryable } from './panelLogic';
 import { useImageSrc, formatBytes, dimensionsOf } from './imageUtils';
@@ -139,8 +139,8 @@ export default function ImageLibrary({ disabled = false }) {
   // Where a photo can go: only the sections that are on this page.
   const pageSectionNames = (Array.isArray(pageSections?.[activePageId]) ? pageSections[activePageId] : []).map((section) => String(section?.name ?? section).trim()).filter(Boolean);
   const placementOptionsFor = (current) => {
-    const options = [{ value: '', label: 'Let the page decide', hint: 'The AI picks the best spot on this page' }, { value: 'page-background', label: 'Background of this page only', hint: 'The picture sits behind every section of this page. Other pages are not changed' }, ...[...new Set(pageSectionNames)].map((name) => ({ value: `section:${name}`, label: name, hint: 'Place it in this section of the page' }))];
-    if (current && !options.some((option) => option.value === current)) options.push({ value: current, label: current.replace(/^section:/, ''), hint: 'Chosen earlier' });
+    const options = [{ value: '', label: 'Let the page decide', hint: 'The AI picks the best spot on this page' }, { value: 'page-background', label: 'Background of this page only', hint: 'The picture sits behind every section of this page. Other pages are not changed' }, ...[...new Set(pageSectionNames)].map((name) => ({ value: `section:${name}`, label: name, hint: 'Place it in this section of the page' })), ...[...new Set(pageSectionNames)].map((name) => ({ value: `section-background:${name}`, label: `Background of ${name}`, hint: 'The picture fills the back of this section only' }))];
+    if (current && !options.some((option) => option.value === current)) options.push({ value: current, label: current.replace(/^section(-background)?:/, (match, behind) => (behind ? 'Background of ' : '')), hint: 'Chosen earlier' });
     return options;
   };
   // A finished upload disappears from the queue once its picture shows in the library.
@@ -161,8 +161,8 @@ export default function ImageLibrary({ disabled = false }) {
         className={`rounded-md border border-dashed px-3 py-2.5 text-center transition-colors ${dragging ? 'border-[#5E7B5F] bg-[#E8F0E8]' : 'border-[#CFC8B6] bg-white hover:border-[#B9B2A2]'} ${disabled ? 'opacity-60' : ''}`}
       >
         <p className={`flex items-center justify-center gap-1.5 text-xs ${ink}`}><UploadCloud className={`h-4 w-4 shrink-0 ${dragging ? 'text-[#5E7B5F]' : muted}`} aria-hidden="true" />Drop photos or videos, or <button type="button" disabled={disabled} onClick={() => input.current?.click()} className="font-medium text-[#5E7B5F] underline underline-offset-2 hover:text-[#506B52] disabled:no-underline disabled:opacity-60">browse</button></p>
-        <p className={`mt-0.5 text-[10px] ${muted}`}>PNG, JPEG, WebP, GIF, AVIF · 8 MB each · MP4 or WebM video · 25 MB</p>
-        <input ref={input} type="file" multiple accept={MEDIA_TYPES.join(',')} className="hidden" aria-label="Choose photos or videos to upload" onChange={(event) => { accept(event.target.files); event.target.value = ''; }} />
+        <p className={`mt-0.5 text-[10px] ${muted}`}>PNG, JPEG, WebP, GIF, AVIF · 8 MB each · MP4 or WebM video · 25 MB · PDF or PowerPoint documents open for review</p>
+        <input ref={input} type="file" multiple accept={[...MEDIA_TYPES, ...DOCUMENT_TYPES].join(',')} className="hidden" aria-label="Choose photos, videos, PDFs or presentations to upload" onChange={(event) => { accept(event.target.files); event.target.value = ''; }} />
       </div>
 
       {queue.length ? (

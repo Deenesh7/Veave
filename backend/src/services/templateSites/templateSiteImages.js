@@ -83,9 +83,9 @@ async function generateSiteImages({ userId, projectId, plan, deps = {}, signal, 
       }
       if (entry.status === 'ready') { await progress?.(images, entry); return; }
     }
-    // A real organisation's website shows its real photographs: when none fits a slot, a neutral placeholder stays (an AI picture of "a campus"
-    // would be presented as the organisation's own). TEMPLATE_AI_IMAGES_FOR_ORGS=true allows generated pictures there as before.
-    if (String(process.env.TEMPLATE_AI_IMAGES_FOR_ORGS || 'false').toLowerCase() !== 'true' && deps.requestImage === undefined && require('./templateBrowserResearch').realOrganisationOf(plan, deps)) {
+    // When the browser research finds no real photograph for a slot, the image model makes one (no empty slot, no placeholder).
+    // TEMPLATE_AI_IMAGES_FOR_ORGS=false keeps a real organisation's slots empty instead.
+    if (String(process.env.TEMPLATE_AI_IMAGES_FOR_ORGS || 'true').toLowerCase() === 'false' && deps.requestImage === undefined && require('./templateBrowserResearch').realOrganisationOf(plan, deps)) {
       entry.status = 'missing'; entry.error = entry.diagnostics?.reason || 'No real photograph of the organisation fits this picture (generated pictures are not used for a real organisation).';
       await progress?.(images, entry); return;
     }

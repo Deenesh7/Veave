@@ -206,7 +206,7 @@ const describe = (problems) => problems.map((item) => `[${item.stage}] ${item.me
  * @param {object} [p.deps]    { callModel, localizeImages, discoverImages, buildGate }
  * @param {function} [p.onState] (state, detail) => void   states: generating, validating, repairing
  */
-async function regeneratePage({ template, page, pages, files, instruction, attachments = [], deps = {}, signal, onState = () => {}, onTiming = () => {}, repairRounds = REPAIR_ROUNDS(), siteContext = null, history = [], onIntent = () => {}, onResearch = () => {}, nlu = null }) {
+async function regeneratePage({ template, page, pages, files, instruction, sourceMaterial = '', attachments = [], deps = {}, signal, onState = () => {}, onTiming = () => {}, repairRounds = REPAIR_ROUNDS(), siteContext = null, history = [], onIntent = () => {}, onResearch = () => {}, nlu = null }) {
   const callModel = deps.callModel || defaultCallModel(siteContext?.mode === 'website' ? 'website' : 'edit');
   const callText = deps.callText || (deps.callModel ? null : defaultCallText(siteContext?.mode === 'website' ? 'website' : 'edit'));
   const localizeImages = deps.localizeImages || defaultLocalizeImages;
@@ -319,7 +319,7 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
   // The facts the page may state: the owner's brief and what the research found (a researched figure is not "a fact nobody provided").
   const briefWithResearch = [siteContext?.brief || '', research?.block || ''].filter(Boolean).join('\n');
   const promptFor = (repair, current = files) => buildPageMessages({
-    template, page, otherPages, instruction: text, ownedFiles: scope.ownedList.map((path) => current.find((file) => file.path === path)).filter(Boolean), sharedFiles, siteWide,
+    template, page, otherPages, instruction: text, sourceMaterial, ownedFiles: scope.ownedList.map((path) => current.find((file) => file.path === path)).filter(Boolean), sharedFiles, siteWide,
     entityBlock: entity?.block || '', researchBlock: research?.block || '', sectionFiles: scope.sectionFiles || [], attachments, repair, siteContext, intent: intentResult?.intent || null, policy, usageBlock, workList, conversionBlock
   });
 
@@ -327,7 +327,7 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
   // incremental editor does: in the plain <FILE>/<PATCH> format, then with a compact prompt (only this page's own files) and a larger budget.
   const DELIMITER_RETRY = `${aiProtocol.DELIMITER_INSTRUCTIONS}\n\nRETRY REQUIREMENT: your previous answer could not be read as file operations. Answer ONLY with <FILE path="..."> blocks holding COMPLETE files (or <PATCH> blocks whose SEARCH text is copied exactly from the files shown). No explanations, no thinking out loud, no code fences.`;
   // The compact request: only this page's own files, no shared sources, research or usage notes (also the answer to "request too large").
-  const compactMessages = (current) => buildPageMessages({ template, page, otherPages: [], instruction: text, ownedFiles: (scope.ownOnly || [page.componentPath]).map((path) => current.find((file) => file.path === path)).filter(Boolean), sharedFiles: [], siteWide, attachments, siteContext, intent: intentResult?.intent || null, policy, workList, conversionBlock, repair: repair ? { ...repair, candidate: null } : null });
+  const compactMessages = (current) => buildPageMessages({ template, page, otherPages: [], instruction: text, sourceMaterial, ownedFiles: (scope.ownOnly || [page.componentPath]).map((path) => current.find((file) => file.path === path)).filter(Boolean), sharedFiles: [], siteWide, attachments, siteContext, intent: intentResult?.intent || null, policy, workList, conversionBlock, repair: repair ? { ...repair, candidate: null } : null });
   const askUsable = async (messages, current) => {
     let first;
     try { first = await callModel(messages, { signal }); }
@@ -355,6 +355,11 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
   let repair = null;
   let problems = [];
   let dropped = [];
+  // What is left after the repairs is judged as advice, not as a reason to throw a working page away: layout plans of the whole site, a repeated
+  // arrangement, a missing picture, researched facts that the page did not use (leaving a fact out is not inventing one), and, for a request
+  // about several pages, a final reading that still wants more from the OTHER pages. The page is kept (it built and works) and the owner is told what to look at.
+  const wideRequest = Boolean(sourceMaterial || siteWide || ['entire_website', 'multiple_pages'].includes(intentResult?.intent?.scope) || ['entire_website', 'multiple_pages'].includes(nlu?.intent?.scope));
+  const advisory = (item) => item.stage === 'semantic-review' || contentHealer.isSoft(item) || item.stage === 'assets' || item.stage === 'asset' || (['semantic', 'research'].includes(item.stage) && /not built with their layouts|repeats one arrangement|sections look the same|Researched records are missing from the page|items found online/i.test(String(item.message))) || (wideRequest && item.stage === 'intent');
   let reviewNotes = [];
   let attempts = 0;
   let allowPatch = true;
@@ -421,7 +426,7 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
     // What really changed (a file the model returned unchanged is not a change).
     changedPaths = store.diffFiles(baseline, working).changed.map((item) => item.path);
     // A picture of another page, or one that does not exist, becomes the neutral photo placeholder: it never fails the page.
-    const neutral = require('./templateImagePlaceholders').neutralizePictures({ files: working, plan: siteContext?.plan, route: page.route, changedPaths, keepPaths: (attachments || []).map((photo) => photo.path) });
+    const neutral = require('./templateImagePlaceholders').neutralizePictures({ files: working, plan: siteContext?.plan, route: page.route, changedPaths, baseline, keepPaths: (attachments || []).map((photo) => photo.path) });
     if (neutral.count) {
       working = neutral.files;
       changedPaths = store.diffFiles(baseline, working).changed.map((item) => item.path);
@@ -534,7 +539,7 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
     if (!problems.length) break;
     // Remarks from the relevance reviewer are advice, not a reason to throw the page away: one correction is tried, then the page is kept and flagged for review.
     // Polish (pictures, unused code, layout markers) never fails a page: after one repair it is kept as it is and the owner is told.
-    if (problems.every((item) => item.stage === 'semantic-review' || contentHealer.isSoft(item)) && (round >= 1 || round === repairRounds)) {
+    if (problems.every(advisory) && (round >= 1 || round === repairRounds)) {
       for (const item of problems.filter((entry) => contentHealer.isSoft(entry))) notices.push(`Kept as it is (not a reason to stop): ${String(item.message).slice(0, 220)}`);
       reviewNotes = problems.filter((item) => !contentHealer.isSoft(item));
       break;
@@ -583,7 +588,7 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
       const notes = [];
       for (let tryNumber = 1; tryNumber <= GATE_REPAIR_TRIES; tryNumber += 1) {
         const gateRepairPrompt = buildPageMessages({
-          template, page, otherPages, instruction: text, ownedFiles: gateScope.ownedList.map((path) => current.find((file) => file.path === path)).filter(Boolean), sharedFiles, siteWide,
+          template, page, otherPages, instruction: text, sourceMaterial, ownedFiles: gateScope.ownedList.map((path) => current.find((file) => file.path === path)).filter(Boolean), sharedFiles, siteWide,
           entityBlock: '', attachments, repair: { diagnostics: [generationPipeline.formatDiagnostics(diagnostics), ...notes], candidate: null }, siteContext, intent: intentResult?.intent || null, policy, researchBlock: research?.block || '', usageBlock, workList, conversionBlock
         });
         try {
@@ -719,7 +724,9 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
     for (const original of candidate) if (!finalFiles.some((file) => file.path === original.path)) finalFiles = [...finalFiles, original];
     const finalChanged = store.diffFiles(baseline, finalFiles).changed.map((item) => item.path);
     const finalProblems = validation.checkCandidate({ baseline, candidate: finalFiles, scope, page, pages, template, changedPaths: finalChanged, attachments, instruction: text, siteWide, rewrite: siteContext?.mode === 'website', policy, originalFiles: originals }).concat(gateProblems(finalFiles));
-    if (finalProblems.length) throw new PageGenerationError(`The validated version of the ${page.name} page failed the final checks: ${finalProblems[0].message}`, { code: 'FINAL_CHECK_FAILED', issues: finalProblems, report });
+    const blockingFinal = finalProblems.filter((item) => !advisory(item));
+    for (const item of finalProblems.filter(advisory)) notices.push(`Check this page: ${String(item.message).slice(0, 220)}`);
+    if (blockingFinal.length) throw new PageGenerationError(`The validated version of the ${page.name} page failed the final checks: ${blockingFinal[0].message}`, { code: 'FINAL_CHECK_FAILED', issues: blockingFinal, report });
     changedPaths = finalChanged;
     // The build's own repairs can undo or alter the change: what is left must still be a change, and still what was asked.
     if (!finalChanged.some((path) => scope.owned.has(path))) throw new PageGenerationError('The AI could not make this change work: the build checks removed it again, so nothing was changed. Your page is exactly as it was.', { code: 'NO_EFFECTIVE_CHANGE', report });
@@ -728,7 +735,11 @@ async function regeneratePage({ template, page, pages, files, instruction, attac
       const finalVerdict = await timed('final intent review', () => review({ baseline, candidate: finalFiles, changedPaths: finalChanged }));
       usage = sumUsage(usage, finalVerdict.usage);
       verdict = finalVerdict;
-      if (finalVerdict.met === false) throw new PageGenerationError(`The AI could not do what you asked. ${finalVerdict.unmet.join(' ') || 'The requested result is not in the final page.'} Your page is exactly as it was.`, { code: 'INTENT_NOT_MET', report });
+      if (finalVerdict.met === false && wideRequest) {
+        // The request covers more than this page: what this page still lacks is told to the owner, and the page that was built is kept.
+        notices.push(`Check this page against your request: ${finalVerdict.unmet.join(' ').slice(0, 400) || 'part of the request is not visible on this page.'}`);
+        reviewNotes = [...reviewNotes, validation.issue('intent', finalVerdict.unmet.join(' ') || 'part of the request is not visible on this page', { path: page.componentPath, route: page.route })];
+      } else if (finalVerdict.met === false) throw new PageGenerationError(`The AI could not do what you asked. ${finalVerdict.unmet.join(' ') || 'The requested result is not in the final page.'} Your page is exactly as it was.`, { code: 'INTENT_NOT_MET', report });
     }
   }
 

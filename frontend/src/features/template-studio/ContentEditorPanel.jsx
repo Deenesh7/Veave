@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ImagePlus, Sparkles, X, ChevronsLeft, ChevronsRight, ChevronLeft, ChevronRight, Pencil, Check, RotateCcw, LayoutList, ArrowRight, Type, Loader2, Trash2 } from 'lucide-react';
-import { useTemplateStudioStore, CONTENT_MIN, CONTENT_MAX, readUi, writeUi } from '../../store/templateStudioStore';
+import { ImagePlus, Sparkles, X, ChevronsLeft, ChevronsRight, ChevronLeft, ChevronRight, Pencil, Check, RotateCcw, LayoutList, ArrowRight, Type, Loader2, Trash2, Plus, FileText, Presentation, Image as ImageLucide, Globe, ScanLine } from 'lucide-react';
+import { useTemplateStudioStore, MEDIA_TYPES, DOCUMENT_TYPES, SCAN_TYPES, CONTENT_MIN, CONTENT_MAX, readUi, writeUi } from '../../store/templateStudioStore';
 import { FAILURE_TITLES } from '../../store/generationJobStore';
 import { PanelHeader, EmptyState, IconButton, ConfirmModal, PrimaryButton, GhostButton, Spinner, Skeleton, inputClass, ink, muted, line } from './ui';
 import ImageLibrary from './ImageLibrary';
 import TemplateResearchStatus from './TemplateResearchStatus';
 import VoiceInputButton from './VoiceInputButton';
+import DocumentUpdateReview from './DocumentUpdateReview';
+import DocumentPanel from './DocumentPanel';
 import { sectionOutline } from './sectionOutline';
-import { calmMessage } from '../../services/templateSiteService';
+import { calmMessage, templateSiteService } from '../../services/templateSiteService';
 import { parseYouTubeUrl, pagePhotos, numberPrefix, expandSectionNumbers, tickedNumbers, tickedIds, withContextWithin } from './panelLogic';
 
 const STEP = { queued: 'Waiting to start', processing: 'Writing the page', validating: 'Building the site and testing every page', repairing: 'Fixing a problem the checks found', committing: 'Saving the new version', completed: 'Saved', failed: 'Failed', cancelled: 'Cancelled' };
@@ -78,6 +80,20 @@ export default function ContentEditorPanel({ className = '' }) {
   const loaded = activePageId ? pageSections[activePageId] : undefined;
   const sections = Array.isArray(loaded) ? loaded : [];
   const [showAllSections, setShowAllSections] = useState(false);
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [linkForm, setLinkForm] = useState(null); // the address form of the + menu: { url, depth, documents }
+  const [earlierDocs, setEarlierDocs] = useState(null); // documents added to this site before: null while loading
+  const plusRef = useRef(null);
+  useEffect(() => {
+    if (!plusOpen) return undefined;
+    let stop = false;
+    setEarlierDocs(null);
+    if (store.activeSiteId) templateSiteService.listDocuments(store.activeSiteId).then((res) => { if (!stop) setEarlierDocs(res.data.documents || []); }).catch(() => { if (!stop) setEarlierDocs([]); });
+    const close = (event) => { if (plusRef.current && !plusRef.current.contains(event.target)) setPlusOpen(false); };
+    const onKey = (event) => { if (event.key === 'Escape') setPlusOpen(false); };
+    document.addEventListener('mousedown', close); window.addEventListener('keydown', onKey);
+    return () => { stop = true; document.removeEventListener('mousedown', close); window.removeEventListener('keydown', onKey); };
+  }, [plusOpen, store.activeSiteId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setShowAllSections(false); }, [activePageId]);
   // Remembered by id, read as the numbers the panel shows: a tick never moves to another section when one is added or removed.
   const checkedNumbers = tickedNumbers(activePageId ? picked[activePageId] : [], sections);
@@ -389,8 +405,49 @@ export default function ContentEditorPanel({ className = '' }) {
                 ) : null}
                 <textarea id="page-instruction" aria-label="Instruction for this page" value={instruction} onChange={(event) => setDraft(page.id, event.target.value)} maxLength={TYPED_MAX} rows={4} disabled={running}
                   className={`block min-h-[6rem] w-full resize-none rounded-md border-0 bg-transparent px-3 py-2 text-sm leading-relaxed ${ink} placeholder:text-xs placeholder:text-[#A59E90] focus:outline-none focus:ring-0`} />
-                <div className="flex items-center justify-end gap-2 px-2 pb-2">
-                  <VoiceInputButton disabled={running} onText={(text) => setDraft(page.id, `${instruction}${instruction && !/\s$/.test(instruction) ? ' ' : ''}${text}`.slice(0, TYPED_MAX))} />
+                <div className="flex items-center justify-between gap-2 px-2 pb-2">
+                  <input id="page-instruction-files" type="file" multiple accept={[...MEDIA_TYPES, ...DOCUMENT_TYPES].join(',')} className="hidden" aria-label="Choose photos, videos, PDFs or presentations" onChange={(event) => { store.uploadFiles(event.target.files); event.target.value = ''; setPlusOpen(false); }} />
+                  <input id="page-instruction-docs" type="file" accept={DOCUMENT_TYPES.join(',')} className="hidden" aria-label="Choose a PDF, Word, Excel, PowerPoint or HTML file" onChange={(event) => { store.uploadFiles(event.target.files); event.target.value = ''; setPlusOpen(false); }} />
+                  <input id="page-instruction-scan" type="file" accept={SCAN_TYPES.join(',')} className="hidden" aria-label="Choose a picture of a document" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; setPlusOpen(false); if (file) store.openDocumentFromFile(file, { scan: true }); }} />
+                  <span ref={plusRef} className="relative">
+                    <button type="button" disabled={running} onClick={() => setPlusOpen((value) => !value)} aria-haspopup="menu" aria-expanded={plusOpen} aria-label="Add photos, videos or documents" title="Add photos, videos or documents" className={`inline-flex h-8 w-8 items-center justify-center rounded-full border ${line} bg-white ${muted} hover:bg-[#EFEBE1] disabled:opacity-50`}><Plus className="h-4 w-4" /></button>
+                    {plusOpen ? (
+                      <div role="menu" className={`absolute bottom-full left-0 z-30 mb-1.5 w-64 rounded-lg border ${line} bg-white p-1 shadow-lg`}>
+                        <button type="button" role="menuitem" onClick={() => document.getElementById('page-instruction-files')?.click()} className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs ${ink} hover:bg-[#EFEBE1]`}><ImageLucide className="h-4 w-4 text-[#5E7B5F]" />Photos or videos</button>
+                        <button type="button" role="menuitem" onClick={() => document.getElementById('page-instruction-docs')?.click()} className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs ${ink} hover:bg-[#EFEBE1]`}><FileText className="h-4 w-4 text-[#5E7B5F]" /><span>Document<span className={`block text-[10px] ${muted}`}>PDF, Word, Excel, PowerPoint, HTML. Read it, then choose what to use</span></span></button>
+                        <button type="button" role="menuitem" onClick={() => document.getElementById('page-instruction-scan')?.click()} className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs ${ink} hover:bg-[#EFEBE1]`}><ScanLine className="h-4 w-4 text-[#5E7B5F]" /><span>Picture of a document<span className={`block text-[10px] ${muted}`}>A scan or screenshot: its text is read</span></span></button>
+                        <button type="button" role="menuitem" onClick={() => setLinkForm((value) => (value ? null : { url: '', depth: 0, documents: false, section: '' }))} aria-expanded={Boolean(linkForm)} className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs ${ink} hover:bg-[#EFEBE1]`}><Globe className="h-4 w-4 text-[#5E7B5F]" /><span>Website or document link<span className={`block text-[10px] ${muted}`}>A page, a whole site, or a link to a file</span></span></button>
+                        {linkForm ? (
+                          <form className={`mx-1 mb-1 space-y-1.5 rounded-md border ${line} bg-[#FBF9F4] p-2`} onSubmit={(event) => { event.preventDefault(); if (!linkForm.url.trim()) return; setPlusOpen(false); const depth = Number(linkForm.depth); store.openDocumentFromUrl(linkForm.url.trim(), { depth, maxPages: depth ? 15 : 1, sameDomain: true, includeDocuments: linkForm.documents, ...(linkForm.section.trim() ? { section: linkForm.section.trim() } : {}) }); setLinkForm(null); }}>
+                            <input autoFocus value={linkForm.url} onChange={(event) => setLinkForm({ ...linkForm, url: event.target.value })} placeholder="https://example.org/page" aria-label="Web address" className={`w-full rounded border ${line} bg-white px-2 py-1 text-xs`} />
+                            <label className={`flex items-center justify-between gap-2 text-[11px] ${ink}`}>Also read linked pages of this site
+                              <select value={linkForm.depth} onChange={(event) => setLinkForm({ ...linkForm, depth: Number(event.target.value) })} className={`rounded border ${line} bg-white px-1 py-0.5 text-[11px]`} aria-label="How far to follow links"><option value={0}>No</option><option value={1}>1 level</option><option value={2}>2 levels</option></select>
+                            </label>
+                            <input value={linkForm.section} onChange={(event) => setLinkForm({ ...linkForm, section: event.target.value })} placeholder="Only this part of the page (optional): #facilities" aria-label="Only read this part of the page" className={`w-full rounded border ${line} bg-white px-2 py-1 text-[11px]`} />
+                            <label className={`flex items-center gap-1.5 text-[11px] ${ink}`}><input type="checkbox" checked={linkForm.documents} onChange={(event) => setLinkForm({ ...linkForm, documents: event.target.checked })} className="accent-[#5E7B5F]" />Also read linked PDF and Office files</label>
+                            <PrimaryButton type="submit" className="w-full !py-1 text-xs" disabled={!linkForm.url.trim()}>Read it</PrimaryButton>
+                          </form>
+                        ) : null}
+                        <div className={`mt-1 border-t ${line} px-2.5 pb-1 pt-2`}>
+                          <p className={`text-[10px] font-semibold uppercase tracking-wider ${muted}`}>Earlier documents</p>
+                          {earlierDocs === null ? <p className={`py-1.5 text-[11px] ${muted}`}>Loading…</p> : !earlierDocs.length ? <p className={`py-1.5 text-[11px] ${muted}`}>None yet.</p> : (
+                            <ul className="mt-1 max-h-44 space-y-0.5 overflow-y-auto">
+                              {earlierDocs.map((entry) => (
+                                <li key={entry.id}><button type="button" role="menuitem" onClick={() => { useTemplateStudioStore.getState().openDocument(entry.id); setPlusOpen(false); }} className={`flex w-full items-center gap-2 rounded px-1.5 py-1.5 text-left text-xs ${ink} hover:bg-[#EFEBE1]`}>
+                                  {entry.format === 'web' ? <Globe className="h-3.5 w-3.5 shrink-0 text-[#5E7B5F]" /> : entry.format === 'pptx' || entry.format === 'ppt' ? <Presentation className="h-3.5 w-3.5 shrink-0 text-[#5E7B5F]" /> : <FileText className="h-3.5 w-3.5 shrink-0 text-[#5E7B5F]" />}
+                                  <span className="min-w-0 flex-1"><span className="block truncate">{entry.name}</span><span className={`block text-[10px] ${muted}`}>{entry.status === 'ready' ? `${entry.pageCount} ${entry.unit || 'pages'}` : entry.status === 'failed' ? 'Could not be read' : entry.status === 'cancelled' ? 'Cancelled' : `Reading… ${entry.progress}%`}</span></span>
+                                </button></li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      </div>
+                    ) : null}
+                  </span>
+                  <span className="flex items-center gap-2">
+                    <VoiceInputButton disabled={running} onText={(text) => setDraft(page.id, `${instruction}${instruction && !/\s$/.test(instruction) ? ' ' : ''}${text}`.slice(0, TYPED_MAX))} />
+                    <button type="submit" disabled={!canSend} aria-label="Send to the AI" title="Send to the AI" className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#5E7B5F] text-white hover:bg-[#4E694F] disabled:cursor-not-allowed disabled:opacity-40">{busy.regenerate || running ? <Spinner className="h-3.5 w-3.5" /> : <ArrowRight className="h-4 w-4" />}</button>
+                  </span>
                 </div>
               </div>
             </div>
@@ -401,7 +458,10 @@ export default function ContentEditorPanel({ className = '' }) {
               <ImageLibrary disabled={running} />
             </div>
 
+            <DocumentPanel />
+
             <div className="space-y-2">
+              <DocumentUpdateReview />
               <PrimaryButton type="submit" className="w-full !py-2.5" disabled={!canSend}>
                 {busy.regenerate || running ? <Spinner /> : <Sparkles className="h-4 w-4" />}{running && mine ? (focusName ? 'Updating section…' : 'Regenerating…') : 'Regenerate Page'}
               </PrimaryButton>

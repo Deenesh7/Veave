@@ -80,7 +80,7 @@ function buildWorkList({ instruction, page, files, scope, policy = null, intent 
   const required = require('./templateBehaviorTests').requiredTexts(instruction);
   if (required.length) add(`Use these exact texts, as written: ${required.map((text) => JSON.stringify(text)).join(', ')}.`);
   for (const photo of attachments.filter((item) => item.record)) add(`Set the picture of the record "${photo.record}" (${photo.recordsPath || 'its data file'}) to ${photo.path}${photo.alt ? `, alt="${photo.alt}"` : ''}.`);
-  for (const photo of attachments.filter((item) => !item.record)) add(`Place the picture ${photo.path}${String(photo.placement || '').startsWith('section:') ? ` in the "${photo.placement.slice(8)}" section` : ' where the instruction asks for it'}${photo.alt ? `, alt="${photo.alt}"` : ''}.`);
+  for (const photo of attachments.filter((item) => !item.record)) add(`Place the picture ${photo.path}${String(photo.placement || '').startsWith('section-background:') ? ` as the background of the "${photo.placement.slice(19)}" section` : String(photo.placement || '').startsWith('section:') ? ` in the "${photo.placement.slice(8)}" section` : ' where the instruction asks for it'}${photo.alt ? `, alt="${photo.alt}"` : ''}.`);
   return items.length >= 2 ? items : [];
 }
 

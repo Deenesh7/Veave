@@ -74,17 +74,8 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
       await loadImages();
       choose(photo.id);
       setPrompt('');
-      // The new picture is in the library; it also replaces this one on the page (or becomes the section background) right away.
-      if (background) { onPick?.([{ ...photo, overlay }]); onClose(); return; }
-      try {
-        await templateSiteService.swapImage(siteId, fromPath, photo.id);
-        useTemplateStudioStore.setState((state) => ({ previewKey: state.previewKey + 1 }));
-        flash('success', 'The new picture was made, added to your library and now shows on the page.');
-        onDone?.();
-        onClose();
-      } catch (failure) {
-        setError(apiMessage(failure, 'The picture was made and added to your library, but it could not be placed on the page. Select it and press Use this image.'));
-      }
+      // The new picture is in the library and selected: the owner looks at it, and can make another or choose a different one, then confirms.
+      flash('success', 'The picture was made and added to your library. It is selected: press the button below to use it.');
     } catch (failure) {
       setError(apiMessage(failure, 'The picture could not be made. Please try again.'));
     } finally {
@@ -153,6 +144,16 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
     if (!chosenId || busy) return;
     if (chosenIsVideo && onVideo) { onVideo(chosen); onClose(); return; }
     if (chosenIsVideo) { await putBehindSection({ ...chosen, overlay }); return; }
+    if (target.placeholder) {
+      // An empty picture frame names no file in the code, so the AI puts the chosen picture into that frame (only in its section).
+      const name = target.section?.name || '';
+      const wording = `Put this picture in the empty picture frame${target.alt ? ` described as "${target.alt.replace(/"/g, "'").slice(0, 120)}"` : ''}${name ? ` in the "${name.replace(/"/g, "'")}" section` : ''}. Fill the frame with it whole (object-contain or its own proportions, never stretched), keep the section's text and layout, and change nothing else.`;
+      setApplying(true);
+      const started = await regenerate(wording, [{ path: chosen.path, placement: name ? `section:${name}` : 'section', note: 'Fills the empty picture frame' }], name);
+      setApplying(false);
+      if (started) onClose(); else setError('The picture could not be placed. Please try again.');
+      return;
+    }
     setError(null); setApplying(true);
     try {
       await templateSiteService.swapImage(siteId, fromPath, chosenId);
