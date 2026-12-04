@@ -286,7 +286,7 @@ export default function ContentEditorPanel({ className = '' }) {
     ) : null}
     <section ref={panel} aria-label="Content editor" onPointerDownCapture={foldMenu} onFocusCapture={foldMenu} style={{ '--content-width': focusLayout ? 'calc((100% - 3rem) * 0.3)' : `${contentWidth}px` }}
       className={`${className} ${collapsed ? 'lg:!hidden' : ''} relative w-full shrink-0 flex-col border-r ${line} bg-[#FBF9F4] lg:w-[var(--content-width)] ${resizing ? '' : 'lg:transition-[width] lg:duration-200'}`}>
-      <PanelHeader title="Content" action={<IconButton label="Hide Content" className="hidden lg:block" onClick={() => setCollapsed(true)}><ChevronsLeft className="h-4 w-4" /></IconButton>} />
+      <PanelHeader title={<>Content{site && page ? <span className={`ml-2 font-sans text-sm ${muted}`} title={page.route || undefined}>· {page.name}</span> : null}</>} action={<IconButton label="Hide Content" className="hidden lg:block" onClick={() => setCollapsed(true)}><ChevronsLeft className="h-4 w-4" /></IconButton>} />
 
       {siteLoading && !site ? <div className="space-y-3 p-5"><Skeleton className="h-6 w-2/3" /><Skeleton className="h-4 w-1/3" /><Skeleton className="h-28" /></div> : null}
       {!siteLoading && !site ? <EmptyState title="Nothing to edit yet">Create or pick a site, then choose a page.</EmptyState> : null}

@@ -854,6 +854,10 @@ class TemplateJobManager {
   }
 
   async writePage({ job, signal, site, pages, files, template, page, adapted, nlu = null }) {
+    // "Rewrite the page from the PDF" with no document attached: the AI would invent the content (or search the web for it). Stop and ask instead.
+    if (!job.sourceDocument && require('./templateValidationService').wantsMissingDocument(job.instruction)) {
+      throw new generator.PageGenerationError('Your request refers to a PDF or document, but no document reached this job, so there is nothing to take the content from. Nothing was changed. Upload the file in the Documents panel, choose the content you want and use it on this page from there.', { code: 'NEEDS_CLARIFICATION' });
+    }
     // Retrying a page of a planned website also makes the pictures planned for it that are still missing.
     const missing = (job.rewrite && !adapted) && site.plan?.images ? site.plan.images.filter((item) => item.page === page.route && item.status !== 'ready') : [];
     if (missing.length) {

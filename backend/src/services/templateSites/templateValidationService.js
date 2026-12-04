@@ -312,6 +312,10 @@ function keepRatioFor({ instruction, attachments = [], siteWide = false, rewrite
 const CONTEXT_MARK = /\n\n(?:SECTION(?: \d+)? CONTENT|PAGE CONTENT|PAGE CONTEXT|\(The owner|\(A previous try|This applies to the text)/;
 const ownerWords = (instruction) => { const text = String(instruction || ''); const at = text.search(CONTEXT_MARK); return at >= 0 ? text.slice(0, at) : text; };
 
+const DOCUMENT_CONTENT = /\b(?:rewi?r?i?te|replace|update|fill|use|write|build|make|create|take|copy|extract|based on|from|like|per|according to)\b[^.\n]{0,80}\b(?:pdf|pptx?|docx?|powerpoint|word document|(?:uploaded|attached|given|provided) (?:document|file|content))\b/i;
+/** The owner asks for content "from the PDF" (or another document): used when no document was attached to the job. */
+const wantsMissingDocument = (instruction) => DOCUMENT_CONTENT.test(ownerWords(instruction));
+
 /** The section numbers the owner ticked: the panel sends 'In section 02 ("Name"), section 05 ("Name"): ...'. */
 function selectedSectionNumbers(instruction) {
   const lead = String(instruction || '').match(/^In ((?:and |, )?section \d+ \("[^"]*"\)(?:,? ?(?:and )?)?)+:/i);
@@ -797,4 +801,4 @@ function finalSiteChecks(files, pages) {
   return found;
 }
 
-module.exports = { wantsSharedParts, appConnectionProblems, internalLinks, genericWords, isTickedEdit, wantsRemoval, finalSiteChecks, pageScope, wantsSiteWide, ownerWords, filterOperations, checkCandidate, wantsAiAnswers, selectedSectionNumbers, untouchedSectionProblem, isPictureOnlyEdit, keepRatioFor, imageProblems, runBuildGate, pageWords, routeMatches, videoUseProblem, namedSections, behaviourFailureOnly, strictModeProblem, relaxSelectors, ownedWordSet, keptShareOwned, visibleWording, wordingOf, issue, sha, MIN_PAGE_WORDS, affectedRoutes, gateScope };
+module.exports = { wantsMissingDocument, wantsSharedParts, appConnectionProblems, internalLinks, genericWords, isTickedEdit, wantsRemoval, finalSiteChecks, pageScope, wantsSiteWide, ownerWords, filterOperations, checkCandidate, wantsAiAnswers, selectedSectionNumbers, untouchedSectionProblem, isPictureOnlyEdit, keepRatioFor, imageProblems, runBuildGate, pageWords, routeMatches, videoUseProblem, namedSections, behaviourFailureOnly, strictModeProblem, relaxSelectors, ownedWordSet, keptShareOwned, visibleWording, wordingOf, issue, sha, MIN_PAGE_WORDS, affectedRoutes, gateScope };

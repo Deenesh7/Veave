@@ -360,7 +360,7 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   // about several pages, a final reading that still wants more from the OTHER pages. The page is kept (it built and works) and the owner is told what to look at.
   // A long "build this whole page" request (research, many sections, pictures) is judged as advice as well: what the reviewer still misses is
   // told to the owner and the page that was built is kept, instead of throwing every section away over one picture or one old wording.
-  const wholePageBuild = ['entire_page'].includes(intentResult?.intent?.scope) && (String(text || '').length > 400 || Boolean(siteContext?.research));
+  const wholePageBuild = ['entire_page'].includes(intentResult?.intent?.scope) && (require('./templateValidationService').ownerWords(text).length > 400 || Boolean(siteContext?.research));
   const wideRequest = Boolean(sourceMaterial || siteWide || wholePageBuild || ['entire_website', 'multiple_pages'].includes(intentResult?.intent?.scope) || ['entire_website', 'multiple_pages'].includes(nlu?.intent?.scope));
   const advisory = (item) => item.stage === 'semantic-review' || contentHealer.isSoft(item) || item.stage === 'assets' || item.stage === 'asset' || (['semantic', 'research'].includes(item.stage) && /not built with their layouts|repeats one arrangement|sections look the same|Researched records are missing from the page|items found online/i.test(String(item.message))) || (wideRequest && item.stage === 'intent');
   let reviewNotes = [];
