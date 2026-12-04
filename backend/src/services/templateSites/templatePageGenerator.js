@@ -216,6 +216,12 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   if (!text) throw new PageGenerationError('Describe the change you want for this page.', { code: 'EMPTY_INSTRUCTION' });
 
   const baseline = files;
+  // A word the owner wrote in the request or in the uploaded document is the owner's own wording, never a leftover of the template.
+  if (siteContext?.plan?.avoidTerms?.length) {
+    const ownerText = `${text}\n${sourceMaterial || ''}`.toLowerCase();
+    const kept = siteContext.plan.avoidTerms.filter((term) => !new RegExp(`(?<![a-z0-9])${String(term).trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:s|es)?(?![a-z0-9])`).test(ownerText));
+    if (kept.length !== siteContext.plan.avoidTerms.length) siteContext = { ...siteContext, plan: { ...siteContext.plan, avoidTerms: kept } };
+  }
   // How long each slow part takes, reported to the job so it can be seen what is slow.
   const timed = async (label, fn) => { const started = Date.now(); try { return await fn(); } finally { try { onTiming({ label, ms: Date.now() - started }); } catch { /* timing is optional */ } } };
   let usage = null;
@@ -362,7 +368,8 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   // told to the owner and the page that was built is kept, instead of throwing every section away over one picture or one old wording.
   const wholePageBuild = ['entire_page'].includes(intentResult?.intent?.scope) && (require('./templateValidationService').ownerWords(text).length > 400 || Boolean(siteContext?.research));
   const wideRequest = Boolean(sourceMaterial || siteWide || wholePageBuild || ['entire_website', 'multiple_pages'].includes(intentResult?.intent?.scope) || ['entire_website', 'multiple_pages'].includes(nlu?.intent?.scope));
-  const advisory = (item) => item.stage === 'semantic-review' || contentHealer.isSoft(item) || item.stage === 'assets' || item.stage === 'asset' || (['semantic', 'research'].includes(item.stage) && /not built with their layouts|repeats one arrangement|sections look the same|Researched records are missing from the page|items found online/i.test(String(item.message))) || (wideRequest && item.stage === 'intent');
+  // Old wording left on a page the owner asked to rewrite as a whole (or from a document) is told to the owner; it does not throw the new page away.
+  const advisory = (item) => item.stage === 'semantic-review' || (wideRequest && item.stage === 'semantic' && item.leaks?.length > 0) || contentHealer.isSoft(item) || item.stage === 'assets' || item.stage === 'asset' || (['semantic', 'research'].includes(item.stage) && /not built with their layouts|repeats one arrangement|sections look the same|Researched records are missing from the page|items found online/i.test(String(item.message))) || (wideRequest && item.stage === 'intent');
   let reviewNotes = [];
   let attempts = 0;
   let allowPatch = true;
