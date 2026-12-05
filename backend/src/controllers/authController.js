@@ -44,7 +44,13 @@ const generateTokens = (userId) => {
 };
 
 // Invitations sent to this email join their groups the moment the person signs in or up (no "accept" step).
-const joinPendingGroups = (user) => (user && user.status !== 'suspended' ? require('../services/collaboration/invitationService').autoAcceptPending(user) : Promise.resolve([]));
+const joinPendingGroups = async (user) => {
+  if (!user || user.status === 'suspended') return [];
+  const joined = await require('../services/collaboration/invitationService').autoAcceptPending(user);
+  // Accounts that came through a watched account (testveave@gmail.com ...) are on the Post Paid Plan, including ones that joined before.
+  await require('../services/billing/postPaidOnInvite').ensureForUser(await User.findById(user._id).select('name email role plan').lean());
+  return joined;
+};
 
 const suspendedBody = { success: false, error: { message: 'This account has been suspended. Contact support.', statusCode: 403, code: 'ACCOUNT_SUSPENDED' } };
 

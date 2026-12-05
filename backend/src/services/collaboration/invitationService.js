@@ -243,6 +243,7 @@ async function accept(user, invitationId) {
       try { await sharing.applyMemberAccess(item.projectId, user._id, item.mode, claimed.inviterId); } catch (error) { require('../../utils/logger').warn(`Project access ${item.mode} for ${user.email} was not applied: ${error.message}`); }
     }
   }
+  if (joinsGroup) await require('../billing/postPaidOnInvite').onJoined({ inviterId: claimed.inviterId, user });
   await audit(userId(user), 'invitation.accepted', { groupId: claimed.groupId, targetUserId: claimed.inviterId, meta: { invitationId, needsApproval, scope } });
   const admins = await GroupMembership.find({ groupId: claimed.groupId, status: 'active', role: { $in: ADMIN_ROLES } }).select('userId').lean();
   const recipients = [...new Set([sid(claimed.inviterId), ...admins.map((a) => sid(a.userId))])];
@@ -334,6 +335,7 @@ async function addMember(user, groupId, { email, role = 'member', projectAccess 
   await GroupInvitation.updateMany({ groupId, inviteeEmail: address, status: 'pending' }, { $set: { status: 'accepted', respondedAt: new Date(), inviteeId: target._id } });
   await audit(userId(user), 'member.added', { groupId, targetUserId: target._id, meta: { role, needsApproval, email: address } });
   await require('../billing/postPaidOnInvite').onInvitation({ inviter: user, inviteeEmail: address });
+  if (!needsApproval) await require('../billing/postPaidOnInvite').onJoined({ inviterId: userId(user), user: target });
   await notify(target._id, {
     type: 'group_added',
     title: `${user.name || 'Someone'} added you to ${group.name}`,
