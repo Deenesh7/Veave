@@ -18,6 +18,7 @@ export const collaborationService = {
   removeMember: (id, userId) => api.delete(`/groups/${id}/members/${userId}`),
   approveMember: (id, userId) => api.post(`/groups/${id}/members/${userId}/approve`),
   // Invitations
+  suggestMembers: (id, q) => api.get(`/groups/${id}/member-suggestions`, { params: { q } }),
   addMember: (id, data) => api.post(`/groups/${id}/members`, data),
   inviteToGroup: (id, data) => api.post(`/groups/${id}/invitations`, data),
   listGroupInvitations: (id) => api.get(`/groups/${id}/invitations`),

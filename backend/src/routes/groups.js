@@ -3,6 +3,9 @@ const router = express.Router();
 const controller = require('../controllers/collaborationController');
 const auth = require('../middleware/auth');
 
+// Typing in "Add member" asks for matching accounts: a short window keeps it from being used to list everyone.
+const suggestLimiter = require('express-rate-limit')({ windowMs: 60 * 1000, max: process.env.NODE_ENV === 'production' ? 90 : 1000, standardHeaders: true, legacyHeaders: false, message: { success: false, error: { message: 'Too many searches. Wait a moment.' } } });
+
 // Every collaboration endpoint needs a logged-in user; access to a specific group is then checked in the service layer.
 router.use(auth);
 
@@ -18,6 +21,7 @@ router.get('/:groupId/subgroups', controller.listSubgroups);
 router.post('/:groupId/subgroups', controller.createSubgroup);
 
 router.get('/:groupId/members', controller.listMembers);
+router.get('/:groupId/member-suggestions', suggestLimiter, controller.suggestUsers);
 router.post('/:groupId/members', controller.addMember);
 router.get('/:groupId/members/:userId/access', controller.memberAccessOverview);
 router.patch('/:groupId/members/:userId', controller.setMemberRole);

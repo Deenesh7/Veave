@@ -30,6 +30,7 @@ exports.removeMember = wrap((req) => groupService.removeMember(req.user, req.par
 exports.approveMember = wrap((req) => groupService.approveMember(req.user, req.params.groupId, req.params.userId));
 
 // Invitations
+exports.suggestUsers = wrap((req) => invitationService.suggestUsers(req.user, req.params.groupId, req.query.q));
 exports.addMember = wrap((req) => invitationService.addMember(req.user, req.params.groupId, req.body || {}), 201);
 exports.inviteToGroup = wrap((req) => invitationService.invite(req.user, req.params.groupId, req.body || {}), 201);
 exports.listGroupInvitations = wrap((req) => invitationService.listForGroup(req.user, req.params.groupId));

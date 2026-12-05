@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X, History, Globe } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
 import { useTemplateStudioStore, readUi, writeUi } from '../../store/templateStudioStore';
 import PagesPanel from './PagesPanel';
 import ContentEditorPanel from './ContentEditorPanel';
@@ -21,10 +22,16 @@ export default function TemplateStudio() {
   const [tab, setTabState] = useState(() => (TABS.some(([id]) => id === readUi().tab) ? readUi().tab : 'preview'));
   const setTab = (id) => { writeUi({ tab: id }); setTabState(id); };
 
+  // The root administrator opens someone else's site with /template-studio?site=<id>; the server decides whether that is allowed.
+  const [searchParams] = useSearchParams();
+  const requestedSite = searchParams.get('site');
   useEffect(() => {
-    if (!useTemplateStudioStore.getState().sitesLoaded) init();
+    const store = useTemplateStudioStore.getState();
+    if (requestedSite) {
+      store.loadSites().then(() => store.selectSite(requestedSite));
+    } else if (!store.sitesLoaded) init();
     return () => stopPolling();
-  }, [init, stopPolling]);
+  }, [init, stopPolling, requestedSite]);
 
   // While the AI is working on the site, the app's menu sidebar folds away so the preview gets the room. It is opened again afterwards,
   // but only if this closed it: a sidebar the owner closed themselves stays closed.

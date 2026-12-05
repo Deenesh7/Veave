@@ -665,9 +665,36 @@ function AddMemberDialog({ open, group, onClose, onAdded }) {
   const [error, setError] = useState(null);
   const [projects, setProjects] = useState(null);
   const [projectAccess, setProjectAccess] = useState({});
+  const [suggestions, setSuggestions] = useState([]);
+  const [searching, setSearching] = useState(false);
+  const [highlight, setHighlight] = useState(-1);
+  const [picked, setPicked] = useState(null);
   const isOwner = group.myRole === 'owner';
   const isAdmin = ['owner', 'admin'].includes(group.myRole);
   const roles = isOwner ? ['member', 'editor', 'admin'] : ['member'];
+
+  // While typing, the Veave accounts that match are listed under the box (after a short pause), so the right person can be picked.
+  useEffect(() => {
+    const text = email.trim();
+    if (!open || text.length < 3 || (picked && picked.email === text)) { setSuggestions([]); setSearching(false); return undefined; }
+    let alive = true;
+    setSearching(true);
+    const timer = setTimeout(() => {
+      svc.suggestMembers(group.id, text)
+        .then((res) => { if (alive) { setSuggestions(res.data.data || []); setHighlight(-1); } })
+        .catch(() => { if (alive) setSuggestions([]); })
+        .finally(() => { if (alive) setSearching(false); });
+    }, 250);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [email, open, group.id, picked]);
+  const pick = (person) => { setPicked(person); setEmail(person.email); setSuggestions([]); };
+  const onEmailKey = (event) => {
+    if (!suggestions.length) return;
+    if (event.key === 'ArrowDown') { event.preventDefault(); setHighlight((value) => (value + 1) % suggestions.length); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); setHighlight((value) => (value <= 0 ? suggestions.length - 1 : value - 1)); }
+    else if (event.key === 'Enter' && highlight >= 0) { event.preventDefault(); pick(suggestions[highlight]); }
+    else if (event.key === 'Escape') setSuggestions([]);
+  };
 
   // Group admins decide, project by project, what the new person may do (including whether they may use the AI).
   useEffect(() => {
@@ -679,7 +706,7 @@ function AddMemberDialog({ open, group, onClose, onAdded }) {
     return () => { alive = false; };
   }, [open, isAdmin, group.id]);
   // An admin of the group already manages every project, so the choice only matters for members and editors.
-  const askAccess = isAdmin && (!isOwner || role !== 'admin') && (projects || []).length > 0;
+  const askAccess = isAdmin && (!isOwner || role !== 'admin');
 
   const send = async (e) => {
     e.preventDefault();
@@ -701,6 +728,8 @@ function AddMemberDialog({ open, group, onClose, onAdded }) {
         ? `Invitation emailed to ${email}. They join as ${label} automatically when they sign up or sign in with that address.${d.inviteeRegistered ? '' : ' They need to create an account with that address first.'}`
         : `Invitation created for ${email} (they join as ${label}), but the email could not be sent. ${d.inviteeRegistered ? 'They still see it in the app.' : 'Ask them to sign up with that address.'}`);
       setEmail('');
+      setPicked(null);
+      setSuggestions([]);
       setRole('member');
       onClose();
     } catch (err) {
@@ -714,7 +743,24 @@ function AddMemberDialog({ open, group, onClose, onAdded }) {
     <Modal open={open} onClose={busy ? () => {} : onClose} title="Add a member" description={isOwner ? 'Add anyone by email and choose what they can do in this group.' : 'Add someone to this group as a member.'}>
       <form onSubmit={send} className="space-y-3">
         {error && <Notice onClose={() => setError(null)}>{error}</Notice>}
-        <Field label="Email address"><input type="email" className={inputClass} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="teammate@company.com" required autoFocus /></Field>
+        <div>
+          <Field label="Email address"><input type="email" autoComplete="off" role="combobox" aria-expanded={suggestions.length > 0} aria-autocomplete="list" className={inputClass} value={email} onChange={(e) => { setEmail(e.target.value); setPicked(null); }} onKeyDown={onEmailKey} placeholder="Type a name or email" required autoFocus /></Field>
+          {suggestions.length > 0 ? (
+            <ul role="listbox" aria-label="Matching Veave accounts" className="mt-1 max-h-48 overflow-y-auto rounded-xl border border-[#E2E5E8] bg-white p-1 shadow-sm">
+              {suggestions.map((person, index) => (
+                <li key={person.id} role="option" aria-selected={index === highlight}>
+                  <button type="button" onClick={() => pick(person)} onMouseEnter={() => setHighlight(index)} className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left ${index === highlight ? 'bg-zinc-100' : 'hover:bg-zinc-50'}`}>
+                    {person.avatar ? <img src={person.avatar} alt="" className="h-7 w-7 shrink-0 rounded-full object-cover" /> : <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-[11px] font-bold text-zinc-700">{(person.name || person.email || '?').slice(0, 1).toUpperCase()}</span>}
+                    <span className="min-w-0"><span className="block truncate text-xs font-semibold text-[#111827]">{person.name || person.email}</span><span className="block truncate text-[11px] text-zinc-500">{person.email}</span></span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : email.trim().length >= 3 && !searching && !picked ? (
+            <p className="mt-1 text-[11px] text-zinc-500">{/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ? 'No Veave account with this address yet. They get an email and are added when they sign up.' : 'No matching Veave account. Type their full email address to invite them.'}</p>
+          ) : null}
+          {picked ? <p className="mt-1 text-[11px] text-emerald-700">Veave account: {picked.name || picked.email}. They are added right away.</p> : null}
+        </div>
         {isOwner && (
           <div>
             <span className="block text-xs font-semibold text-[#111827] mb-1.5">Role</span>
@@ -723,18 +769,22 @@ function AddMemberDialog({ open, group, onClose, onAdded }) {
         )}
         {askAccess && (
           <div>
-            <span className="block text-xs font-semibold text-[#111827] mb-1.5">What they can do on each project</span>
-            <ul className="divide-y divide-zinc-100 rounded-xl border border-[#E2E5E8]">
-              {projects.map((project) => (
-                <li key={project._id} className="flex items-center justify-between gap-3 px-3 py-2">
-                  <span className="min-w-0 truncate text-xs font-medium text-[#111827]">{project.name}</span>
-                  <Dropdown aria-label={`Access to ${project.name}`} className="text-[11px] rounded-lg border border-[#E2E5E8] bg-white px-2 py-1 w-44" value={projectAccess[project._id] || 'default'} onChange={(e) => setProjectAccess((current) => ({ ...current, [project._id]: e.target.value }))}>
-                    {PROJECT_ACCESS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                  </Dropdown>
-                </li>
-              ))}
-            </ul>
-            <p className="mt-1 text-[11px] text-zinc-500">"Same as the group" keeps what the group was given. "Edit without AI" lets them change the project but not run the AI.</p>
+            <span className="block text-xs font-semibold text-[#111827] mb-1.5">Websites this person can use</span>
+            {projects === null ? <Spinner label="Loading websites..." /> : (projects.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-[#E2E5E8] px-3 py-2.5 text-[11px] text-zinc-500">This group has no websites yet. Add a website to the group on the Projects tab first, then you can choose what each person can do on it.</p>
+            ) : (
+              <ul className="max-h-56 divide-y divide-zinc-100 overflow-y-auto rounded-xl border border-[#E2E5E8]">
+                {projects.map((project) => (
+                  <li key={project._id} className="flex items-center justify-between gap-3 px-3 py-2">
+                    <span className="min-w-0 truncate text-xs font-medium text-[#111827]">{project.name}</span>
+                    <Dropdown aria-label={`Access to ${project.name}`} className="text-[11px] rounded-lg border border-[#E2E5E8] bg-white px-2 py-1 w-44" value={projectAccess[project._id] || 'default'} onChange={(e) => setProjectAccess((current) => ({ ...current, [project._id]: e.target.value }))}>
+                      {PROJECT_ACCESS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                    </Dropdown>
+                  </li>
+                ))}
+              </ul>
+            ))}
+            <p className="mt-1 text-[11px] text-zinc-500">Only the websites in this group are listed. "Same as the group" keeps what the group already gives its members; the other choices apply to this person only.</p>
           </div>
         )}
         <p className="text-[11px] text-zinc-500">{isOwner ? 'Admins manage members and projects; editors edit shared projects; members open them. ' : ''}Someone who already has a Veave account is added right away. Anyone else gets an email and is added automatically when they sign up or sign in with that address. You can change a member's role in this list afterwards.</p>

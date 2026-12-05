@@ -372,4 +372,22 @@ async function autoAcceptPending(user) {
   }
 }
 
-module.exports = { autoAcceptPending, addMember, invite, listForGroup, listMine, accept, reject, revoke, expireOverdue };
+const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Veave accounts that match what is being typed in "Add member", so the right person can be picked. Only for someone who may add people
+ * to this group; at least 3 characters, at most 6 answers, and nobody who is already in the group (or suspended) is offered.
+ */
+async function suggestUsers(user, groupId, query) {
+  const { group, membership } = await requireMember(user, groupId);
+  if (!ADMIN_ROLES.includes(membership.role) && !group.settings?.membersCanInvite) throw new ForbiddenError('Only group admins can add people.', 'GROUP_ADMIN_REQUIRED');
+  const text = String(query || '').trim().toLowerCase().slice(0, 80);
+  if (text.length < 3) return [];
+  const pattern = new RegExp(escapeRegex(text), 'i');
+  const inGroup = await GroupMembership.find({ groupId, status: { $in: ['active', 'pending'] } }).select('userId').lean();
+  const excluded = [userId(user), ...inGroup.map((row) => sid(row.userId))];
+  const rows = await User.find({ _id: { $nin: excluded }, status: { $ne: 'suspended' }, $or: [{ email: pattern }, { name: pattern }] }).select('name email avatar').sort({ email: 1 }).limit(6).lean();
+  return rows.map((row) => publicUser(row));
+}
+
+module.exports = { suggestUsers, autoAcceptPending, addMember, invite, listForGroup, listMine, accept, reject, revoke, expireOverdue };

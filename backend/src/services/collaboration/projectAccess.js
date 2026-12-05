@@ -3,6 +3,7 @@ const Project = require('../../models/Project');
 const ProjectSharing = require('../../models/ProjectSharing');
 const GroupMembership = require('../../models/GroupMembership');
 const Group = require('../../models/Group');
+const User = require('../../models/User');
 const { NotFoundError, ForbiddenError } = require('../../utils/errors');
 
 /**
@@ -44,6 +45,8 @@ async function levelForProject(project, userId) {
   if (!ownerId) return { level: 'owner', via: 'legacy-ownerless', ai: true }; // ownerless projects keep their old behaviour
   if (!uid) return { level: null, via: null, ai: false };
   if (ownerId === uid) return { level: 'owner', via: 'owner', ai: true };
+  // The root administrator can open, edit and use the AI on any project (its own unlimited credits pay for it).
+  if (await User.exists({ _id: asObjectId(uid), role: 'ADMIN', isRootAdmin: true, status: { $ne: 'suspended' } })) return { level: 'admin', via: { type: 'root' }, ai: true, pageIds: null };
 
   const memberships = await activeMemberships(uid);
   const roleByGroup = new Map(memberships.map((m) => [String(m.groupId), m.role]));

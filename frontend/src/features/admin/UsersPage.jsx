@@ -180,13 +180,16 @@ function UserCredits({ id, reloadKey }) {
 }
 
 function UserWebsites({ id }) {
+  const { admin } = useAdmin();
+  // Only the root administrator can open and edit another person's project.
+  const root = admin?.isRootAdmin === true || admin?.isRoot === true;
   const state = useAsync(() => adminService.userWebsites(id), [id]);
   return (
     <Async state={state} errorFallback={(error) => adminError(error)}>
       {({ templateSites, projects }) => (
         <div className="grid gap-4 lg:grid-cols-2">
-          <Card pad={false} title={`Template websites (${templateSites.length})`}>{templateSites.length ? <div className="px-3 pb-3"><Table><thead><tr><Th>Name</Th><Th>Template</Th><Th>Status</Th><Th>Created</Th></tr></thead><tbody>{templateSites.map((site) => <tr key={site.id}><Td className="font-medium">{site.name}</Td><Td>{site.templateId} <span className="text-[#7A7366]">v{site.templateVersion}</span></Td><Td><StatusBadge status={site.status} /></Td><Td>{dateOnly(site.createdAt)}</Td></tr>)}</tbody></Table></div> : <EmptyState title="No template websites" />}</Card>
-          <Card pad={false} title={`Other projects (${projects.length})`}>{projects.length ? <div className="px-3 pb-3"><Table><thead><tr><Th>Name</Th><Th>Status</Th><Th>Updated</Th></tr></thead><tbody>{projects.map((project) => <tr key={project.id}><Td className="font-medium">{project.name}</Td><Td><StatusBadge status={project.status || 'active'} /></Td><Td>{dateOnly(project.updatedAt)}</Td></tr>)}</tbody></Table></div> : <EmptyState title="No projects" />}</Card>
+          <Card pad={false} title={`Template websites (${templateSites.length})`}>{templateSites.length ? <div className="px-3 pb-3"><Table><thead><tr><Th>Name</Th><Th>Template</Th><Th>Status</Th><Th>Created</Th>{root ? <Th>Open</Th> : null}</tr></thead><tbody>{templateSites.map((site) => <tr key={site.id}><Td className="font-medium">{site.name}</Td><Td>{site.templateId} <span className="text-[#7A7366]">v{site.templateVersion}</span></Td><Td><StatusBadge status={site.status} /></Td><Td>{dateOnly(site.createdAt)}</Td>{root ? <Td><Link className="font-medium text-[#33503A] underline underline-offset-2" to={`/template-studio?site=${site.id}`}>Edit</Link></Td> : null}</tr>)}</tbody></Table></div> : <EmptyState title="No template websites" />}</Card>
+          <Card pad={false} title={`Other projects (${projects.length})`}>{projects.length ? <div className="px-3 pb-3"><Table><thead><tr><Th>Name</Th><Th>Status</Th><Th>Updated</Th>{root ? <Th>Open</Th> : null}</tr></thead><tbody>{projects.map((project) => <tr key={project.id}><Td className="font-medium">{project.name}</Td><Td><StatusBadge status={project.status || 'active'} /></Td><Td>{dateOnly(project.updatedAt)}</Td>{root ? <Td><Link className="font-medium text-[#33503A] underline underline-offset-2" to={`/editor/${project.id}`}>Edit</Link></Td> : null}</tr>)}</tbody></Table></div> : <EmptyState title="No projects" />}</Card>
         </div>
       )}
     </Async>
