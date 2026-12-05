@@ -182,6 +182,7 @@ async function inspectImage(session, book, url, ctx = {}) {
   book.set(url, record);
   book.shas.add(sha256);
   if (hash) book.hashes.push(hash);
+  if (!logo) require('../../../storage/researchImageStore').saveImageInBackground(record);
   return publicView(record);
 }
 

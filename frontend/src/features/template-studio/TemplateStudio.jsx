@@ -8,7 +8,7 @@ import VersionHistory from './VersionHistory';
 import VersionCompare from './VersionCompare';
 import PublishModal from './PublishModal';
 import TemplateImageReview from './TemplateImageReview';
-import { ink, muted, line } from './ui';
+import { ink, muted, line, ConfirmModal } from './ui';
 
 const TABS = [['pages', 'Pages'], ['content', 'Content'], ['preview', 'Preview']];
 
@@ -16,6 +16,7 @@ const TABS = [['pages', 'Pages'], ['content', 'Content'], ['preview', 'Preview']
 export default function TemplateStudio() {
   const { init, toast, dismissToast, site, stopPolling } = useTemplateStudioStore();
   const openVersions = useTemplateStudioStore((state) => state.openVersions);
+  const { cancelPrompt, dismissCancelPrompt, confirmCancelJob, busy } = useTemplateStudioStore();
   const [publishOpen, setPublishOpen] = useState(false);
   const [tab, setTabState] = useState(() => (TABS.some(([id]) => id === readUi().tab) ? readUi().tab : 'preview'));
   const setTab = (id) => { writeUi({ tab: id }); setTabState(id); };
@@ -81,6 +82,11 @@ export default function TemplateStudio() {
       ) : null}
       <TemplateImageReview />
       {publishOpen && site ? <PublishModal site={site} working={working} onClose={() => setPublishOpen(false)} /> : null}
+      <ConfirmModal
+        open={cancelPrompt} danger zClass="z-[70]" busy={Boolean(busy?.cancel)} title="Stop this generation?" confirmLabel="Stop generation"
+        message="Your website stays exactly as it is now. Nothing from this run will be saved."
+        onClose={dismissCancelPrompt} onConfirm={confirmCancelJob}
+      />
     </div>
   );
 }

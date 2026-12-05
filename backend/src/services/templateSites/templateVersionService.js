@@ -9,6 +9,7 @@
  *   - If a restore fails halfway, the files and pages are put back exactly as they were.
  */
 const crypto = require('node:crypto');
+const { ownerRequest } = require('./instructionText');
 const mongoose = require('mongoose');
 const Project = require('../../models/Project');
 const ProjectVersion = require('../../models/ProjectVersion');
@@ -152,7 +153,7 @@ async function history(user, siteId, { filter = 'all', limit = 200 } = {}) {
     const revisions = await TemplateRevision.find({ siteId: site._id, pageId: { $ne: null }, ...(filter === 'ai' ? { kind: 'regenerate' } : {}) }).sort({ createdAt: -1 }).limit(limit).select('-files -before').lean();
     entries.push(...revisions.filter((revision) => names.has(String(revision.pageId))).map((revision) => ({
       type: 'page', at: revision.createdAt, id: `${revision.pageId}:${revision.number}`, pageId: String(revision.pageId), pageName: names.get(String(revision.pageId)).name, route: names.get(String(revision.pageId)).route,
-      number: revision.number, kind: revision.kind, name: `${names.get(String(revision.pageId)).name} · revision ${revision.number}`, description: revision.instruction || '', origin: revision.kind === 'regenerate' ? 'ai' : 'system',
+      number: revision.number, kind: revision.kind, name: `${names.get(String(revision.pageId)).name} · revision ${revision.number}`, description: ownerRequest(revision.instruction), origin: revision.kind === 'regenerate' ? 'ai' : 'system',
       current: revision.number === names.get(String(revision.pageId)).currentRevision, jobId: revision.jobId || null, createdAt: revision.createdAt
     })));
   }

@@ -129,7 +129,7 @@ export default function BillingPage() {
         await changePlan('Free Tier');
       } else {
         // Paid plans go through the secure payment checkout
-        await startCheckout(plan.name);
+        await startCheckout(plan.name, 'yearly');
       }
     } catch {
       // Error handled by store
@@ -177,7 +177,7 @@ export default function BillingPage() {
     {
       name: 'Plus Plan',
       price: '₹2999',
-      period: 'per month',
+      period: 'per year',
       description: 'For creators & scaling websites.',
       features: [
         { text: '250 Included Credits', type: 'check' },
@@ -195,7 +195,7 @@ export default function BillingPage() {
       name: 'Pro Plan',
       badge: 'MOST POPULAR',
       price: '₹5999',
-      period: 'per month',
+      period: 'per year',
       description: 'For businesses & professionals.',
       features: [
         { text: '750 Included Credits', type: 'check' },
@@ -229,8 +229,9 @@ export default function BillingPage() {
     },
   ];
 
+  const isCurrent = (plan) => plan.name === currentPlan;
   const getButtonProps = (plan) => {
-    const isActive = plan.name === currentPlan;
+    const isActive = isCurrent(plan);
     const isWorking = activeActionPlan === plan.name;
 
     if (plan.isEnterprise && isActive) {
@@ -265,7 +266,7 @@ export default function BillingPage() {
     }
 
     return {
-      label: `Upgrade for ${plan.amount}`,
+      label: `Upgrade for ${plan.amount} / year`,
       style: 'pay',
       disabled: isWorking || isChangingPlan || isProcessingPayment,
       onClick: () => handlePlanAction(plan),
@@ -349,7 +350,7 @@ export default function BillingPage() {
               {renewsAt && (
                 <p className="text-xs text-zinc-500 mt-1 flex items-center gap-1.5">
                   <Calendar className="w-3 h-3" />
-                  Renews on {renewsAt}
+                  {overview?.plan?.planEndsAt ? `Yearly plan valid until ${new Date(overview.plan.planEndsAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })} · credits refill ${renewsAt}` : `Renews on ${renewsAt}`}
                 </p>
               )}
             </div>
@@ -406,7 +407,7 @@ export default function BillingPage() {
       <div className="grid lg:grid-cols-4 gap-4">
         {plans.map((p, idx) => {
           const btn = getButtonProps(p);
-          const isActive = p.name === currentPlan;
+          const isActive = isCurrent(p);
           const isWorking = activeActionPlan === p.name;
 
           return (

@@ -18,6 +18,7 @@ export const collaborationService = {
   removeMember: (id, userId) => api.delete(`/groups/${id}/members/${userId}`),
   approveMember: (id, userId) => api.post(`/groups/${id}/members/${userId}/approve`),
   // Invitations
+  addMember: (id, data) => api.post(`/groups/${id}/members`, data),
   inviteToGroup: (id, data) => api.post(`/groups/${id}/invitations`, data),
   listGroupInvitations: (id) => api.get(`/groups/${id}/invitations`),
   revokeInvitation: (id, invitationId) => api.delete(`/groups/${id}/invitations/${invitationId}`),
@@ -35,6 +36,9 @@ export const collaborationService = {
   listSharedWithMe: () => api.get('/projects/shared-with-me'),
   getProjectRevision: (projectId) => api.get(`/projects/${projectId}/revision`),
   // Project sharing
+  listMemberAccess: (projectId) => api.get(`/projects/${projectId}/member-access`),
+  setMemberAccess: (projectId, userId, mode, pageIds = []) => api.put(`/projects/${projectId}/member-access/${userId}`, { mode, pageIds }),
+  memberAccessOverview: (groupId, userId) => api.get(`/groups/${groupId}/members/${userId}/access`),
   listShares: (projectId) => api.get(`/projects/${projectId}/shares`),
   shareProject: (projectId, data) => api.post(`/projects/${projectId}/shares`, data),
   updateShare: (projectId, shareId, permission) => api.patch(`/projects/${projectId}/shares/${shareId}`, { permission }),

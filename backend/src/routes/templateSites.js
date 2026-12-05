@@ -43,6 +43,8 @@ const requireAccount = (req, res, next) => (req.user
   : res.status(401).json({ success: false, error: { message: 'Log in to use the template workspace.', statusCode: 401, code: 'LOGIN_REQUIRED' } }));
 
 sites.use(auth.optionalAuth, requireAccount);
+// What the project's admin allowed this member (AI on or off, only some pages) is checked before any route below runs.
+sites.use('/:siteId', require('../middleware/templateSiteGuard'));
 jobs.use(auth.optionalAuth, requireAccount);
 
 sites.post('/transcribe', aiLimiter, singleVoice, controller.transcribeVoice); // before /:siteId routes
@@ -89,6 +91,7 @@ sites.post('/:siteId/pages/:pageId/revisions/:number/restore', controller.restor
 sites.get('/:siteId/pages/:pageId/revisions/:number/preview', controller.previewRevision);
 
 sites.post('/:siteId/uploads', uploadLimiter, singleMedia, controller.uploadPhoto);
+sites.post('/:siteId/uploads/from-url', uploadLimiter, controller.uploadPhotoFromUrl);
 sites.post('/:siteId/documents', uploadLimiter, singleDocument, controller.uploadDocument);
 sites.post('/:siteId/documents/from-url', uploadLimiter, controller.uploadDocumentFromUrl);
 sites.get('/:siteId/documents/engines', controller.documentEngines);

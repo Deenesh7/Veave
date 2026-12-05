@@ -9,7 +9,9 @@ const subscriptionSchema = new mongoose.Schema({
   creditsRemaining: { type: Number, default: 50 },
   // Credits bought on top of the plan allowance; they also lift the monthly token cap (20,000 tokens each).
   bonusCredits: { type: Number, default: 0, min: 0 },
-  renewsAt: { type: Date }
+  renewsAt: { type: Date },
+  // A yearly plan is paid for until this date; after it the account returns to the Free Tier unless it is paid again.
+  planEndsAt: { type: Date }
 }, { _id: false });
 
 const userSchema = new mongoose.Schema({

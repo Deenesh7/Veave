@@ -53,6 +53,7 @@ export const adminService = {
   removeTemplateImage: (id, version, key) => api.delete(`/admin/templates/${id}/versions/${version}/images/${key}`).then(data),
   templateImageBlob: (id, version, key) => api.get(`/admin/templates/${id}/versions/${version}/images/${key}`, { responseType: 'blob' }).then((response) => response.data),
 
+  postPaid: (params) => api.get(`/admin/post-paid${qs(params)}`).then(data),
   plans: () => api.get('/admin/plans').then(data),
   updatePlan: (name, body) => api.put(`/admin/plans/${encodeURIComponent(name)}`, body).then(data),
   planUsers: (name, params) => api.get(`/admin/plans/${encodeURIComponent(name)}/users${qs(params)}`).then(data),

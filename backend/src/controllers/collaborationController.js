@@ -30,6 +30,7 @@ exports.removeMember = wrap((req) => groupService.removeMember(req.user, req.par
 exports.approveMember = wrap((req) => groupService.approveMember(req.user, req.params.groupId, req.params.userId));
 
 // Invitations
+exports.addMember = wrap((req) => invitationService.addMember(req.user, req.params.groupId, req.body || {}), 201);
 exports.inviteToGroup = wrap((req) => invitationService.invite(req.user, req.params.groupId, req.body || {}), 201);
 exports.listGroupInvitations = wrap((req) => invitationService.listForGroup(req.user, req.params.groupId));
 exports.revokeInvitation = wrap((req) => invitationService.revoke(req.user, req.params.groupId, req.params.invitationId));
@@ -52,6 +53,9 @@ exports.createGroupProject = wrap((req) => sharingService.createGroupProject(req
 exports.listShares = wrap((req) => sharingService.listShares(req.user, req.params.id));
 exports.shareProject = wrap((req) => sharingService.shareProject(req.user, req.params.id, req.body || {}), 201);
 exports.updateShare = wrap((req) => sharingService.updateSharePermission(req.user, req.params.id, req.params.shareId, req.body?.permission));
+exports.listMemberAccess = wrap((req) => sharingService.listMemberAccess(req.user, req.params.id));
+exports.setMemberAccess = wrap((req) => sharingService.setMemberAccess(req.user, req.params.id, req.params.userId, req.body?.mode, { pageIds: req.body?.pageIds }));
+exports.memberAccessOverview = wrap((req) => sharingService.memberAccessOverview(req.user, req.params.groupId, req.params.userId));
 exports.unshareProject = wrap((req) => sharingService.unshare(req.user, req.params.id, req.params.shareId));
 
 // Notifications (always scoped to the caller)

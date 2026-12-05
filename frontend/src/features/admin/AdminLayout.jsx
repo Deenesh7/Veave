@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { create } from 'zustand';
-import { Bell, Cpu, CreditCard, LayoutDashboard, LayoutTemplate, LineChart, Users, UsersRound, WalletCards } from 'lucide-react';
+import { Bell, Building2, Cpu, CreditCard, LayoutDashboard, LayoutTemplate, LineChart, Users, UsersRound, WalletCards } from 'lucide-react';
 import { adminService } from '../../services/adminService';
 import { useAuthStore } from '../../store/authStore';
 import { Spinner } from '../../components/ui/Spinner';
@@ -18,6 +18,7 @@ export const NAV = [
   { to: '/admin/credits', label: 'Credit Management', icon: WalletCards },
   { to: '/admin/ai-usage', label: 'AI Usage', icon: Cpu, full: true },
   { to: '/admin/plans', label: 'Subscriptions & Plans', icon: CreditCard, full: true },
+  { to: '/admin/post-paid', label: 'Post Paid', icon: Building2, full: true },
   { to: '/admin/analytics', label: 'Analytics', icon: LineChart, full: true },
   { to: '/admin/notifications', label: 'Notifications', icon: Bell, badge: true },
   { to: '/admin/admins', label: 'Admin Management', icon: UsersRound, full: true, root: true }

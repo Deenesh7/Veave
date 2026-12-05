@@ -9,6 +9,7 @@ const TemplateRevision = require('../../models/TemplateRevision');
 const versions = require('./templateVersionService');
 const store = require('./siteFileStore');
 const { extractHeadings } = require('./templatePageService');
+const { ownerRequest } = require('./instructionText');
 const { hydrateFiles } = require('../storage/s3BlobStorage');
 const { getSite, getPage, objectId } = require('./templateSiteService');
 const { NotFoundError, ValidationError } = require('../../utils/errors');
@@ -134,7 +135,7 @@ async function comparePageRevision(user, siteId, pageId, number) {
   const delta = lineDelta(old, now);
   const [before, after] = [extractHeadings(old), extractHeadings(now)];
   return {
-    page: { id: String(page._id), name: page.name, route: page.route }, revision: { number: revision.number, kind: revision.kind, createdAt: revision.createdAt, instruction: revision.instruction },
+    page: { id: String(page._id), name: page.name, route: page.route }, revision: { number: revision.number, kind: revision.kind, createdAt: revision.createdAt, instruction: ownerRequest(revision.instruction) },
     identical: old === now, linesAdded: delta.added, linesRemoved: delta.removed, headingsAdded: after.filter((item) => !before.includes(item)), headingsRemoved: before.filter((item) => !after.includes(item)),
     otherFiles: revision.files.filter((file) => file.path !== page.componentPath && !file.deleted).map((file) => file.path)
   };

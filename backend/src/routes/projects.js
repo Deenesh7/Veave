@@ -40,6 +40,8 @@ const requireAccount = (req, res, next) => (req.user
 router.get('/:id/shares', requireAccount, collaboration.listShares);
 router.post('/:id/shares', requireAccount, collaboration.shareProject);
 router.patch('/:id/shares/:shareId', requireAccount, collaboration.updateShare);
+router.get('/:id/member-access', requireAccount, collaboration.listMemberAccess);
+router.put('/:id/member-access/:userId', requireAccount, collaboration.setMemberAccess);
 router.delete('/:id/shares/:shareId', requireAccount, collaboration.unshareProject);
 
 module.exports = router;

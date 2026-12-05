@@ -80,7 +80,7 @@ async function runDualAgent({ runId, requireApproval = true, userId, projectId, 
   const buildTask = deps.buildTask || builder.buildTask;
 
   signal?.throwIfAborted();
-  await require('../collaboration/projectAccess').requireProjectAccess(projectId, userId, 'editor');
+  await require('../collaboration/projectAccess').requireProjectAccess(projectId, userId, 'editor', { needAi: true });
   const project = await Project.findById(projectId);
   if (!project) throw new NotFoundError('Project');
   project.files = await hydrateFiles(project.files);

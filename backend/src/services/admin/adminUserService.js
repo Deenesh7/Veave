@@ -134,6 +134,7 @@ async function setRole(admin, id, role, req, adminRole = 'admin') {
  * including support administrators. Moving back to a normal plan gives that plan's allowance.
  */
 async function setPlan(admin, id, plan, req) {
+  if (admin?.role !== 'ADMIN' || admin?.isRootAdmin !== true) throw new ForbiddenError('Only the root administrator can change a user\'s plan.', 'ROOT_ADMIN_REQUIRED');
   const plans = require('../billing/plans');
   if (!plans.PLAN_LIMITS[plan]) throw new ValidationError(`Choose one of: ${Object.keys(plans.PLAN_LIMITS).join(', ')}.`);
   const user = await User.findById(id).select(`${LIST_FIELDS}`).lean();

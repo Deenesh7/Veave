@@ -103,9 +103,17 @@ function toneCurve(p) {
  * Corrects the picture in place and returns what was done. `info` is { width, height, channels } of the raw buffer.
  * @returns {{ plan: object, before: object, after: object, changed: boolean }}
  */
-function finishPixels(data, info, { referenceSat = null } = {}) {
+function finishPixels(data, info, { referenceSat = null, referenceMeans = null } = {}) {
   const before = analyze(data, info);
   const p = plan(before);
+  // An AI result often drifts to a cooler (blue) or warmer tint than the photograph it was made from. The photographer's own colour balance
+  // is the reference: each channel is brought back to the share it had in the original (bounded, so a real correction is still possible).
+  if (referenceMeans) {
+    const share = (means) => { const mean = (means[0] + means[1] + means[2]) / 3 || 1; return means.map((value) => value / mean); };
+    const now = share(before.means);
+    const wanted = share(referenceMeans);
+    p.whiteBalance = now.map((value, index) => clamp(wanted[index] / Math.max(value, 0.05), 0.8, 1.2));
+  }
   const lut = toneCurve(p);
   const { channels } = info;
   const total = info.width * info.height;

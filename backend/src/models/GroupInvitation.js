@@ -15,6 +15,8 @@ const groupInvitationSchema = new mongoose.Schema({
   scope: { type: String, enum: ['group', 'project', 'both'], default: 'group' },
   projectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Project', default: null },
   projectPermission: { type: String, enum: ['viewer', 'editor'], default: 'viewer' },
+  // What the invited person may do on the group's projects once they join: [{ projectId, mode }] (modes of sharingService.MEMBER_ACCESS_MODES).
+  projectAccess: { type: [new mongoose.Schema({ projectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Project', required: true }, mode: { type: String, required: true } }, { _id: false })], default: [] },
   status: { type: String, enum: ['pending', 'accepted', 'rejected', 'revoked', 'expired'], default: 'pending' },
   expiresAt: { type: Date, required: true, default: () => new Date(Date.now() + INVITATION_TTL_MS) },
   respondedAt: { type: Date, default: null }

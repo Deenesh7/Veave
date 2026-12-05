@@ -288,6 +288,7 @@ class TemplateJobManager {
     if (!text) throw new ValidationError('Describe the change you want for this page.');
     if (text.length > 4000) throw new ValidationError('The instruction must be 4000 characters or fewer.');
     const { site, page } = await siteService.getPage(user, siteId, pageId);
+    await siteService.assertAiAllowed(user, site);
     const userId = siteService.idOf(user);
     const key = idempotencyKey ? String(idempotencyKey).slice(0, 120) : null;
     if (key) {
@@ -330,6 +331,7 @@ class TemplateJobManager {
    */
   async startCustomize({ user, siteId, brief, photos = [], idempotencyKey = null }) {
     const site = await siteService.getSite(user, siteId);
+    await siteService.assertAiAllowed(user, site);
     const text = String(brief ?? site.brief ?? '').trim();
     if (!text) throw new ValidationError('Describe the website you want.');
     if (text.length > 4000) throw new ValidationError('The description must be 4000 characters or fewer.');
@@ -931,7 +933,7 @@ class TemplateJobManager {
     for (let attemptNo = 1; attemptNo <= HEAL_TRIES; attemptNo += 1) {
       const attemptInstruction = (text) => (lastProblem ? `${text}\n\n(A previous try at this same instruction failed: ${lastProblem}. Take a different, simpler and safer way to make the same change: keep every import and component name valid, make sure every opening tag has its closing tag and the code builds. If the failure was a syntax or build error, return the complete file with "modify" instead of patches. If it was content of the old website, change exactly the file and text it names, or stop rendering that component on this page.)` : text);
       try {
-        result = await generator.regeneratePage({ template, page, pages, files, instruction: attemptInstruction(baseInstruction), sourceMaterial: sourceText, attachments: photos, deps: { ...this.deps, onResearchProgress }, signal, onState: this.onState(job), onTiming: (entry) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $push: { callTimings: { $each: [entry], $slice: -40 } } }).catch(() => {}); }, siteContext: siteContextFor(site, pages, [], { mode: (job.rewrite || adapted) ? 'website' : 'edit' }), history, onIntent, onResearch, nlu: adapted ? null : nlu });
+        result = await generator.regeneratePage({ template, page, pages, files, instruction: attemptInstruction(baseInstruction), sourceMaterial: sourceText, attachments: photos, deps: { ...this.deps, onResearchProgress }, signal, onState: this.onState(job), onTiming: (entry) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $push: { callTimings: { $each: [entry], $slice: -40 } } }).catch(() => {}); }, siteContext: { ...siteContextFor(site, pages, [], { mode: (job.rewrite || adapted) ? 'website' : 'edit' }), pageLocked: Boolean(await siteService.allowedPageIds({ _id: job.userId }, site)) }, history, onIntent, onResearch, nlu: adapted ? null : nlu });
         break;
       } catch (error) {
         if (signal?.aborted || !isHealable(error) || attemptNo === HEAL_TRIES) throw error;

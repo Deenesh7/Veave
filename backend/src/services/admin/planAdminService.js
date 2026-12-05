@@ -113,6 +113,18 @@ async function runRenewals(now = new Date()) {
     if (result.modifiedCount) initialised += 1;
   }
 
+  // A yearly plan that was not paid again ends: the account goes back to the Free Tier (credits capped to its allowance, bought credits kept).
+  const free = plansModule.PLAN_LIMITS['Free Tier'];
+  for await (const user of User.find({ 'subscription.billingCycle': 'yearly', 'subscription.planEndsAt': { $lte: now }, plan: { $ne: 'Free Tier' } }).select('plan credits subscription').lean().cursor()) {
+    try {
+      const before = ledger.balanceOf(user);
+      const bonus = Math.max(0, user.subscription?.bonusCredits || 0);
+      const kept = Math.min(before, free.credits + bonus);
+      const done = await User.findOneAndUpdate({ _id: user._id, 'subscription.planEndsAt': user.subscription.planEndsAt }, { $set: { plan: 'Free Tier', credits: kept, 'subscription.tier': 'Free Tier', 'subscription.billingCycle': 'monthly', 'subscription.creditsAllocated': free.credits, 'subscription.creditsRemaining': kept }, $unset: { 'subscription.planEndsAt': '' } }, { new: true }).select('_id').lean();
+      if (done) await ledger.recordApplied({ userId: user._id, previousBalance: before, newBalance: kept, type: 'CREDIT_ADJUSTMENT', reason: `Yearly ${user.plan} ended`, idempotencyKey: `yearly-end:${user._id}:${new Date(user.subscription.planEndsAt).toISOString().slice(0, 10)}` });
+    } catch (error) { require('../../utils/logger').warn(`Yearly plan end for ${user._id}: ${error.message}`); }
+  }
+
   const due = { status: { $ne: 'suspended' }, plan: { $nin: Object.keys(plansModule.PLAN_LIMITS).filter(plansModule.isUnlimitedPlan) }, 'subscription.status': { $in: ['active', 'trialing'] }, 'subscription.renewsAt': { $lte: now } };
   for await (const user of User.find(due).select('plan credits subscription').lean().cursor()) {
     try {

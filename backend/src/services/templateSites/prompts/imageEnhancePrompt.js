@@ -57,6 +57,7 @@ Apply these strongly, but without plastic skin, halos, blown highlights or inven
 - Improve color accuracy, contrast, and tonal balance.
 - Restore faded or dull colors naturally.
 - Maintain realistic skin tones and environmental colors.
+- Keep the ORIGINAL colour temperature: never add a blue, cool or teal tint to whites, walls or skin, and never a yellow or orange one. White and neutral surfaces stay as neutral as they are in the original.
 - Avoid excessive saturation, artificial HDR, and dramatic color filters.
 
 ## 6. Facial Identity Preservation

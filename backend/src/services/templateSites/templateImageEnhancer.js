@@ -37,7 +37,7 @@ function isEnabled() {
 const finishEnabled = () => String(process.env.IMAGE_ENHANCE_FINISH ?? 'true').toLowerCase() !== 'false';
 // When the AI result cannot be used the owner still gets a real improvement (lighting, colour, clarity) made locally from the original.
 const localFallbackEnabled = () => String(process.env.IMAGE_ENHANCE_LOCAL_FALLBACK ?? 'true').toLowerCase() !== 'false';
-const FALLBACK_CODES = new Set(['NO_IMAGE', 'UNCHANGED', 'SUBJECT_CHANGED', 'SHAPE_CHANGED', 'INVALID_OUTPUT']);
+const FALLBACK_CODES = new Set(['CONTENT_BLOCKED', 'NO_IMAGE', 'UNCHANGED', 'SUBJECT_CHANGED', 'SHAPE_CHANGED', 'INVALID_OUTPUT']);
 
 const autoEnabled = () => isEnabled() && String(process.env.IMAGE_ENHANCE_AUTO ?? 'false').toLowerCase() === 'true';
 
@@ -78,10 +78,14 @@ async function prepareOriginal(original) {
   return { sent, sentMime: turned ? orientedMime : (original.mime === 'image/webp' ? 'image/jpeg' : original.mime), oriented, width, height };
 }
 
-/** One request to the image model. Resolves to { response } (the raw provider answer). Retries once on a busy / network failure. */
-async function requestModel({ buffer, mime, signal }) {
+const fallbackModel = () => { const value = String(process.env.IMAGE_ENHANCE_FALLBACK_MODEL ?? 'openai/gpt-image-2.6-flare').trim(); return value && value !== model() ? value : ''; };
+/** The provider's safety filter refused the photo (it says nothing about the photo being bad). */
+const isModeration = (error) => /moderation|content[ _-]?(?:policy|filter)|safety|blocked|violat|responsible ai/i.test(`${error?.response?.data?.error?.message || ''} ${error?.response?.data?.error?.code || ''} ${error?.message || ''}`);
+
+/** One request to ONE image model. Retries once on a busy / network failure. */
+async function requestOne({ modelName, buffer, mime, signal }) {
   const body = {
-    model: model(),
+    model: modelName,
     modalities: ['image', 'text'],
     messages: [
       { role: 'system', content: IMAGE_ENHANCE_SYSTEM_PROMPT },
@@ -95,14 +99,26 @@ async function requestModel({ buffer, mime, signal }) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       // A dedicated image model is served by /images: the same instruction goes there with the photo as its reference picture.
-      return await require('./openrouterImages').requestPicture({ model: model(), chatBody: body, prompt: `${IMAGE_ENHANCE_SYSTEM_PROMPT}\n\n${IMAGE_ENHANCE_USER_PROMPT}`, references: [`data:${mime};base64,${buffer.toString('base64')}`], signal, timeout: timeoutMs() });
+      return await require('./openrouterImages').requestPicture({ model: modelName, chatBody: body, prompt: `${IMAGE_ENHANCE_SYSTEM_PROMPT}\n\n${IMAGE_ENHANCE_USER_PROMPT}`, references: [`data:${mime};base64,${buffer.toString('base64')}`], signal, timeout: timeoutMs() });
     } catch (error) {
+      if (isModeration(error)) throw Object.assign(new EnhanceError('CONTENT_BLOCKED', 'The AI model blocked this photo with its safety filter.'), { moderation: true });
       last = providerError(error);
       if (signal?.aborted || !['RATE_LIMIT', 'NETWORK', 'PROVIDER_ERROR'].includes(last.code) || attempt === 1) break;
       await new Promise((resolve) => setTimeout(resolve, 2000));
     }
   }
   throw last;
+}
+
+/** Asks the configured model; when its safety filter refuses the photo, the fallback model (IMAGE_ENHANCE_FALLBACK_MODEL) is asked instead. */
+async function requestModel({ buffer, mime, signal }) {
+  try {
+    return await requestOne({ modelName: model(), buffer, mime, signal });
+  } catch (error) {
+    if (!error?.moderation || !fallbackModel()) throw error;
+    logger.warn(`${model()} blocked the photo with its safety filter; trying ${fallbackModel()}`);
+    return requestOne({ modelName: fallbackModel(), buffer, mime, signal });
+  }
 }
 
 /** Finds the picture in a provider answer: base64 data URL (the usual case), a plain https URL, or raw base64. */
@@ -189,11 +205,14 @@ async function validateAndNormalize(output, original, { local = false } = {}) {
     const { data, info } = await pipeline.clone().toColourspace('srgb').raw().toBuffer({ resolveWithObject: true });
     // The AI's result is judged against the photographer's own colours (not against itself): see photoFinisher.
     let referenceSat = null;
+    let referenceMeans = null;
     if (!local) {
       const ref = await sharp(original.buffer).rotate().resize({ width: 480, height: 480, fit: 'inside' }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
-      referenceSat = finisher.analyze(ref.data, ref.info).sat;
+      const measured = finisher.analyze(ref.data, ref.info);
+      referenceSat = measured.sat;
+      referenceMeans = measured.means;
     }
-    const done = finisher.finishPixels(data, info, { referenceSat });
+    const done = finisher.finishPixels(data, info, { referenceSat, referenceMeans });
     image = sharp(data, { raw: { width: info.width, height: info.height, channels: info.channels } })
       .sharpen({ sigma: done.plan.sharpenSigma, m1: 0.7, m2: done.plan.sharpenAmount });
     finishReport = { brightness: [Number(done.before.mean.toFixed(3)), Number(done.after.mean.toFixed(3))], shadows: [Number(done.before.shadowShare.toFixed(3)), Number(done.after.shadowShare.toFixed(3))], detail: [Number(done.before.detail.toFixed(4)), Number(done.after.detail.toFixed(4))] };

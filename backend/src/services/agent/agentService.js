@@ -26,7 +26,7 @@ class AgentService {
   async processMessage(userId, projectId, userMessage, imageBase64 = null, signal, selectedElement = null) {
     signal?.throwIfAborted();
     // Collaborators with edit rights can run the AI on a shared project; viewers and outsiders cannot.
-    await projectAccess.requireProjectAccess(projectId, userId, 'editor');
+    await projectAccess.requireProjectAccess(projectId, userId, 'editor', { needAi: true });
     const project = await Project.findById(projectId);
     if (!project) throw new NotFoundError('Project');
     project.files = await hydrateFiles(project.files);
@@ -77,7 +77,7 @@ class AgentService {
   async processStreamingMessage(userId, projectId, userMessage, imageBase64, onChunk, signal, selectedElement = null, onStatus = () => {}) {
     signal?.throwIfAborted();
     // Collaborators with edit rights can run the AI on a shared project; viewers and outsiders cannot.
-    await projectAccess.requireProjectAccess(projectId, userId, 'editor');
+    await projectAccess.requireProjectAccess(projectId, userId, 'editor', { needAi: true });
     const project = await Project.findById(projectId);
     if (!project) throw new NotFoundError('Project');
     project.files = await hydrateFiles(project.files);
@@ -202,7 +202,7 @@ class AgentService {
 
   async handleErrorRecovery(userId, projectId, error, retryCount = 0, signal) {
     if (retryCount >= 3) throw new AIError('Max retries reached for error recovery');
-    await projectAccess.requireProjectAccess(projectId, userId, 'editor');
+    await projectAccess.requireProjectAccess(projectId, userId, 'editor', { needAi: true });
     const project = await Project.findById(projectId);
     if (!project) throw new NotFoundError('Project');
     

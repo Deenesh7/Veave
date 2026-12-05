@@ -43,6 +43,9 @@ const generateTokens = (userId) => {
   return { accessToken, refreshToken };
 };
 
+// Invitations sent to this email join their groups the moment the person signs in or up (no "accept" step).
+const joinPendingGroups = (user) => (user && user.status !== 'suspended' ? require('../services/collaboration/invitationService').autoAcceptPending(user) : Promise.resolve([]));
+
 const suspendedBody = { success: false, error: { message: 'This account has been suspended. Contact support.', statusCode: 403, code: 'ACCOUNT_SUSPENDED' } };
 
 const sendAuthResponse = (res, user, statusCode = 200) => {
@@ -84,7 +87,9 @@ exports.register = async (req, res, next) => {
     if (!(await settings.get('platform')).registrationOpen) throw new ValidationError('New registrations are closed right now.');
     const user = await User.create({ name, email, password });
     await require('../services/admin/newUserService').onUserCreated(user);
-    return sendAuthResponse(res, await User.findById(user._id), 201);
+    const fresh = await User.findById(user._id);
+    await joinPendingGroups(fresh);
+    return sendAuthResponse(res, fresh, 201);
   } catch (error) {
     next(error);
   }
@@ -112,6 +117,7 @@ exports.login = async (req, res, next) => {
       throw new AuthError('Invalid credentials');
     }
 
+    await joinPendingGroups(user);
     return sendAuthResponse(res, user, 200);
   } catch (error) {
     next(error);
@@ -221,6 +227,7 @@ exports.googleAuthCallback = async (req, res, next) => {
     if (user.status === 'suspended') return res.redirect(`${clientUrl}/login?error=${encodeURIComponent(suspendedBody.error.message)}`);
     User.updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date(), lastActiveAt: new Date() } }).catch(() => {});
     if (user.role === 'ADMIN') require('../services/admin/auditService').record(user, 'ADMIN_LOGIN', { resourceType: 'user', resourceId: user._id });
+    await joinPendingGroups(user);
     // Generate token and redirect to frontend
     const { accessToken } = generateTokens(user._id);
 
@@ -256,6 +263,7 @@ exports.googleAuthVerify = async (req, res, next) => {
       avatar: googleProfile.avatar
     });
 
+    await joinPendingGroups(user);
     return sendAuthResponse(res, user, 200);
   } catch (error) {
     next(error);
@@ -323,6 +331,7 @@ exports.appleAuthCallback = async (req, res, next) => {
       name: userName
     });
 
+    await joinPendingGroups(user);
     const { accessToken } = generateTokens(user._id);
 
     res.cookie('token', accessToken, {
@@ -356,6 +365,7 @@ exports.appleAuthVerify = async (req, res, next) => {
       name: name || ''
     });
 
+    await joinPendingGroups(user);
     return sendAuthResponse(res, user, 200);
   } catch (error) {
     next(error);

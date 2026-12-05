@@ -88,11 +88,11 @@ export const useBillingStore = create((set, get) => ({
   /**
    * Secure checkout flow
    */
-  startCheckout: async (planName) => {
+  startCheckout: async (planName, billingCycle = 'monthly') => {
     set({ isProcessingPayment: true, error: null, paymentSuccess: null });
     try {
       // 1. Create order on the backend
-      const orderRes = await billingService.createOrder(planName);
+      const orderRes = await billingService.createOrder(planName, billingCycle);
       const orderData = orderRes.data?.data;
 
       if (!orderData) {
@@ -114,7 +114,7 @@ export const useBillingStore = create((set, get) => ({
             amount: orderData.amount,
             currency: orderData.currency || 'INR',
             name: 'Veave AI',
-            description: `${planName} Subscription`,
+            description: `${planName} ${billingCycle === 'yearly' ? 'Yearly' : 'Monthly'} Subscription`,
             order_id: orderData.orderId,
             prefill: {
               name: currentUser?.name || '',

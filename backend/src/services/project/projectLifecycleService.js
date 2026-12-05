@@ -117,7 +117,7 @@ async function getInfo(user, projectId) {
     framework: project.settings?.framework || null,
     revision: project.revision || 0,
     shared: shareCount > 0,
-    access: { level: ctx.level, isOwner: ctx.isOwner, canEdit: ctx.canEdit, canManage: ctx.canManage },
+    access: { level: ctx.level, isOwner: ctx.isOwner, canEdit: ctx.canEdit, canUseAi: ctx.canUseAi, canManage: ctx.canManage },
     lastBuild: lastJob ? { at: lastJob.completedAt || lastJob.createdAt, type: lastJob.type } : null,
     lastDeployment: deployment ? { version: deployment.version, at: deployment.finishedAt } : null,
     published

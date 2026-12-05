@@ -243,6 +243,11 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
       logger.warn(`Intent understanding was skipped: ${error.message}`);
     }
   }
+  // A picture added from the web for the AI to place: the reading may call it "a picture only" change, but the owner also wants the words that go with it.
+  if (validation.AUTO_PLACE.test(text)) {
+    if (intentResult?.intent) { intentResult.intent.pictures_only = false; intentResult.intent.content_change = true; intentResult.intent.wants_pictures = false; }
+    policy = { ...(policy || {}), pictureOnly: false, rewrite: false, refinement: false, maxKeep: undefined, wholeFile: false, transform: false, removal: false, keepRatio: 0.7, targeted: false };
+  }
   // The owner ticked sections: whatever the words say, the change is made in those sections. It is never a rewrite of the whole page
   // (that would demand new wording in the sections that must stay as they are) and never a change of the whole website.
   const ticked = isTicked(text);
@@ -279,7 +284,9 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   }
   // Whether the shared parts (header, menu, footer, shared components) may change: from the reading's scope and target when the model read
   // the instruction; the word rule only without a reading.
-  const siteWide = readByModel ? (Boolean(policy?.siteWide) && !ticked) || validation.wantsSharedParts(intentResult.intent, text, files) : validation.wantsSiteWide(text, files) || Boolean(policy?.siteWide);
+  // A member who was given only some pages of the website may change only those pages: never the shared parts (menu, footer, layout).
+  const pageLocked = Boolean(siteContext?.pageLocked);
+  const siteWide = pageLocked ? false : readByModel ? (Boolean(policy?.siteWide) && !ticked) || validation.wantsSharedParts(intentResult.intent, text, files) : validation.wantsSiteWide(text, files) || Boolean(policy?.siteWide);
   const originals = (() => { try { return new Map(require('../templates/templateService').instantiateFiles(template).map((file) => [file.path, file.content])); } catch { return null; } })();
   // "Rewrite this page for Saveetha" on a page an earlier change already wrote for it (it was edited before and no longer reads like the
   // template): this is a refinement (keep what fits, change what still speaks about the old subject), not another full replacement of its wording.
@@ -289,7 +296,7 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
     logger.info(`The ${page.name} page was already rewritten away from the template: this rewrite is treated as a refinement.`);
   }
   const sectionPhrases = ticked ? quotedPhrases(text) : [];
-  const scope = validation.pageScope({ files, page, pages, template, siteWide, includeSharedContent: Boolean(policy?.rewrite), sectionNames: validation.namedSections(text), sectionPhrases });
+  const scope = validation.pageScope({ files, page, pages, template, siteWide, includeSharedContent: Boolean(policy?.rewrite) && !pageLocked, sectionNames: validation.namedSections(text), sectionPhrases });
   const get = (path) => files.find((file) => file.path === path);
   if (!get(page.componentPath)) throw new PageGenerationError(`The page file ${page.componentPath} is missing from the site.`, { code: 'PAGE_FILE_MISSING' });
   const ownedFiles = scope.ownedList.map(get).filter(Boolean);

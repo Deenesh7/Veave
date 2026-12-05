@@ -25,7 +25,7 @@ export default function PricingSection() {
     {
       name: 'Plus Plan',
       price: '₹2999',
-      period: 'per month',
+      period: 'per year',
       description: 'For creators & scaling websites.',
       features: [
         { text: '250 Included Credits', ok: true },
@@ -45,7 +45,7 @@ export default function PricingSection() {
       badge: 'MOST POPULAR',
       popular: true,
       price: '₹5999',
-      period: 'per month',
+      period: 'per year',
       description: 'For businesses & professionals.',
       features: [
         { text: '750 Included Credits', ok: true },

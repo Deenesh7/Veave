@@ -272,9 +272,12 @@ function pageWords(files, componentPath) {
  * "Add images / use these photos" is a picture-only edit: the words of the page must stay. A rewrite, a removal or a new subject is
  * not picture-only, so the instruction must name pictures and must not ask for any change of the text.
  */
+/** The studio's own request for a picture added from the web: the AI chooses the place and the size and writes the content that goes with it. */
+const AUTO_PLACE = /\[AUTO-PLACE PHOTO\]/;
 const PICTURE_WORDS = /\b(images?|photos?|pictures?|photographs?|gallery|banner|logo)s?\b/i;
 const TEXT_CHANGE_WORDS = /\b(rewrite|re-?write|remove|delete|replace the (?:text|heading|content|copy)|(?:change|edit|update|shorten|lengthen|translate) the (?:text|heading|title|content|copy|wording)|text|heading|title|content|copy|wording|about|instead|for (?:a|an|the|my) |turn|convert|transform|redesign|rebuild|new section)\b/i;
 function isPictureOnlyEdit(instruction, attachments = [], policy = null) {
+  if (AUTO_PLACE.test(String(instruction || ''))) return false; // a picture the AI places AND writes content for is not a picture-only change
   // The NLU reading decides when there is one (it also says when pictures AND other changes were asked for); the words otherwise.
   if (typeof policy?.pictureOnly === 'boolean') return policy.pictureOnly;
   const text = ownerWords(instruction);
@@ -801,4 +804,4 @@ function finalSiteChecks(files, pages) {
   return found;
 }
 
-module.exports = { wantsMissingDocument, wantsSharedParts, appConnectionProblems, internalLinks, genericWords, isTickedEdit, wantsRemoval, finalSiteChecks, pageScope, wantsSiteWide, ownerWords, filterOperations, checkCandidate, wantsAiAnswers, selectedSectionNumbers, untouchedSectionProblem, isPictureOnlyEdit, keepRatioFor, imageProblems, runBuildGate, pageWords, routeMatches, videoUseProblem, namedSections, behaviourFailureOnly, strictModeProblem, relaxSelectors, ownedWordSet, keptShareOwned, visibleWording, wordingOf, issue, sha, MIN_PAGE_WORDS, affectedRoutes, gateScope };
+module.exports = { AUTO_PLACE, wantsMissingDocument, wantsSharedParts, appConnectionProblems, internalLinks, genericWords, isTickedEdit, wantsRemoval, finalSiteChecks, pageScope, wantsSiteWide, ownerWords, filterOperations, checkCandidate, wantsAiAnswers, selectedSectionNumbers, untouchedSectionProblem, isPictureOnlyEdit, keepRatioFor, imageProblems, runBuildGate, pageWords, routeMatches, videoUseProblem, namedSections, behaviourFailureOnly, strictModeProblem, relaxSelectors, ownedWordSet, keptShareOwned, visibleWording, wordingOf, issue, sha, MIN_PAGE_WORDS, affectedRoutes, gateScope };

@@ -9,7 +9,7 @@ import { useAuthStore } from '../store/authStore';
 import ProjectsTable from '../features/collaboration/ProjectsTable';
 import ProjectAdminDialog from '../features/collaboration/ProjectAdminDialog';
 import {
-  PageHeader, Btn, Card, EmptyState, Spinner, RoleBadge, StatusBadge, Notice, Modal, ConfirmDialog, Field, inputClass, useFlash, timeAgo, RoleSelect, roleLabel
+  PageHeader, Btn, Card, EmptyState, Spinner, RoleBadge, StatusBadge, Notice, Modal, ConfirmDialog, Field, inputClass, useFlash, timeAgo, RoleSelect, RoleCards, roleLabel, PROJECT_ACCESS_OPTIONS, projectAccessLabel
 } from '../features/collaboration/ui';
 import Dropdown from '../components/ui/Dropdown';
 import CreateGroupDialog from '../features/collaboration/CreateGroupDialog';
@@ -242,11 +242,34 @@ function ProjectMembersDialog({ project, group, onClose }) {
   }, [pid, group.id]);
   const adminIds = new Set((project?.admins || []).map((a) => String(a.id)));
   const access = project?.groupPermission || 'viewer';
+  const canManage = ['owner', 'admin'].includes(group.myRole);
+  const [modes, setModes] = useState({});
+  const [saving, setSaving] = useState(null);
+  const [notice, setNotice] = useState(null);
+  useEffect(() => {
+    if (!pid || !canManage) return undefined;
+    let alive = true;
+    setModes({});
+    svc.listMemberAccess(pid).then((res) => { if (alive) setModes(res.data.data?.access || {}); }).catch(() => {});
+    return () => { alive = false; };
+  }, [pid, canManage]);
+  const changeMode = async (member, mode) => {
+    setSaving(member.userId);
+    setNotice(null);
+    try {
+      await svc.setMemberAccess(pid, member.userId, mode);
+      setModes((current) => ({ ...current, [member.userId]: mode }));
+      setNotice({ kind: 'success', text: `${member.user?.name || 'This person'}: ${projectAccessLabel(mode).toLowerCase()}.` });
+    } catch (err) {
+      setNotice({ kind: 'error', text: apiErrorMessage(err, 'Could not change their access.') });
+    } finally { setSaving(null); }
+  };
 
   return (
     <Modal open={Boolean(project)} onClose={onClose} wide title={project?.name || 'Project'} description={`Members with access to this project through ${group.name}.`}
       footer={<><Btn variant="outline" onClick={onClose}>Close</Btn><Btn onClick={() => navigate(`/editor/${pid}`)}>Open project</Btn></>}>
       {error && <Notice>{error}</Notice>}
+      {notice && <Notice kind={notice.kind === 'success' ? 'success' : undefined} onClose={() => setNotice(null)}>{notice.text}</Notice>}
       {!error && members === null ? <Spinner label="Loading members..." /> : members && (
         <div className="overflow-x-auto rounded-lg border border-[#E2E5E8]">
           <table className="w-full text-left text-xs">
@@ -260,7 +283,15 @@ function ProjectMembersDialog({ project, group, onClose }) {
                   <td className="px-3 py-2 font-semibold text-[#111827]">{m.user?.name || '-'}</td>
                   <td className="px-3 py-2 text-zinc-600">{m.user?.email || '-'}</td>
                   <td className="px-3 py-2"><RoleBadge role={m.role} /></td>
-                  <td className="px-3 py-2">{String(m.userId) === String(project.owner?.id) ? 'Owner' : adminIds.has(String(m.userId)) ? 'Admin' : roleLabel(access)}</td>
+                  <td className="px-3 py-2">
+                    {String(m.userId) === String(project.owner?.id) ? 'Owner'
+                      : adminIds.has(String(m.userId)) || ['owner', 'admin'].includes(m.role) ? 'Admin'
+                        : canManage ? (
+                          <Dropdown aria-label={`Access of ${m.user?.name || 'member'}`} disabled={saving === m.userId} className="text-[11px] rounded-lg border border-[#E2E5E8] bg-white px-2 py-1 w-40" value={modes[m.userId] || 'default'} onChange={(e) => changeMode(m, e.target.value)}>
+                            {PROJECT_ACCESS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.value === 'default' ? `Same as group (${roleLabel(access)})` : option.label}</option>)}
+                          </Dropdown>
+                        ) : (modes[m.userId] ? projectAccessLabel(modes[m.userId]) : roleLabel(access))}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -373,6 +404,7 @@ function MembersTab({ group, onChanged }) {
   const [selected, setSelected] = useState(null);
   const [confirmTransfer, setConfirmTransfer] = useState(null);
   const [leaving, setLeaving] = useState(false);
+  const [adding, setAdding] = useState(false);
   const isOwner = group.myRole === 'owner';
   const isAdmin = ['owner', 'admin'].includes(group.myRole);
 
@@ -394,8 +426,15 @@ function MembersTab({ group, onChanged }) {
   const pending = (members || []).filter((m) => m.status === 'pending');
   const active = (members || []).filter((m) => m.status === 'active');
 
+  const canAdd = isAdmin || Boolean(group.settings?.membersCanInvite);
+
   return (
     <div className="space-y-4">
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="text-xs font-bold text-[#111827]">Members ({active.length})</h3>
+        {canAdd && <Btn icon={Plus} onClick={() => setAdding(true)} aria-label="Add a member">Add member</Btn>}
+      </div>
+      <AddMemberDialog open={adding} group={group} onClose={() => setAdding(false)} onAdded={async (text) => { setFlash(text); await load(); onChanged?.(); }} />
       {error && <Notice onClose={() => setError(null)}>{error}</Notice>}
       {flash && <Notice kind="success">{flash}</Notice>}
 
@@ -451,7 +490,7 @@ function MembersTab({ group, onChanged }) {
         </Card>
       )}
 
-      <Modal open={!!selected} onClose={() => setSelected(null)} title={selected?.user?.name || 'Member'} description={selected?.user?.email}>
+      <Modal open={!!selected} onClose={() => setSelected(null)} wide title={selected?.user?.name || 'Member'} description={selected?.user?.email}>
         {selected && (
           <dl className="grid grid-cols-[110px_1fr] gap-y-2 text-sm">
             <dt className="text-zinc-500">Role</dt><dd><RoleBadge role={selected.role} /></dd>
@@ -462,6 +501,7 @@ function MembersTab({ group, onChanged }) {
             <dd>{{ owner: 'Everything, including deleting the group', admin: 'Manage members and projects', editor: 'Edit shared projects', member: 'Open shared projects' }[selected.role]}</dd>
           </dl>
         )}
+        {selected && selected.status === 'active' && <MemberProjectAccess key={selected.userId} group={group} member={selected} />}
       </Modal>
 
       {group.myRole !== 'owner' && !group.inherited && (
@@ -490,6 +530,105 @@ function MembersTab({ group, onChanged }) {
   );
 }
 
+
+const MODE_TONE = { none: 'bg-red-50 text-red-700', viewer: 'bg-zinc-100 text-zinc-700', editor_no_ai: 'bg-amber-50 text-amber-700', editor: 'bg-emerald-50 text-emerald-700', default: 'bg-zinc-100 text-zinc-700' };
+
+/** What one member may do on each project of the group, and on which pages. Project admins can change it here. */
+function MemberProjectAccess({ group, member }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [saving, setSaving] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const [pageDrafts, setPageDrafts] = useState({});
+  const [openPages, setOpenPages] = useState({});
+
+  const load = useCallback(async () => {
+    try {
+      const res = await svc.memberAccessOverview(group.id, member.userId);
+      setData(res.data.data);
+      setPageDrafts({});
+    } catch (err) { setError(apiErrorMessage(err, 'Could not load their project access.')); }
+  }, [group.id, member.userId]);
+  useEffect(() => { load(); }, [load]);
+
+  const save = async (project, mode, pageIds = []) => {
+    setSaving(project.projectId);
+    setNotice(null);
+    try {
+      await svc.setMemberAccess(project.projectId, member.userId, mode, pageIds);
+      setNotice({ kind: 'success', text: `${project.name}: ${projectAccessLabel(mode).toLowerCase()}${pageIds.length ? `, ${pageIds.length} page${pageIds.length === 1 ? '' : 's'}` : ''}.` });
+      await load();
+    } catch (err) { setNotice({ kind: 'error', text: apiErrorMessage(err, 'Could not change their access.') }); } finally { setSaving(null); }
+  };
+
+  if (error) return <Notice>{error}</Notice>;
+  if (!data) return <Spinner label="Loading project access..." />;
+  if (!data.projects.length) return <p className="text-xs text-zinc-500">This group has no projects yet.</p>;
+
+  return (
+    <div>
+      <h4 className="text-xs font-bold text-[#111827] mb-2">Project access</h4>
+      {notice && <div className="mb-2"><Notice kind={notice.kind === 'success' ? 'success' : undefined} onClose={() => setNotice(null)}>{notice.text}</Notice></div>}
+      <ul className="divide-y divide-zinc-100 rounded-xl border border-[#E2E5E8]">
+        {data.projects.map((project) => {
+          const fixed = project.managed;
+          const hasPages = project.pages.length > 1 && ['default', 'viewer', 'editor', 'editor_no_ai'].includes(project.mode) && project.level;
+          const draft = pageDrafts[project.projectId] ?? (project.pageIds.length ? project.pageIds : project.pages.map((page) => page.id));
+          const limited = project.pageIds.length > 0;
+          return (
+            <li key={project.projectId} className="px-3 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-semibold text-[#111827]">{project.name}</p>
+                  <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500">
+                    {fixed ? <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-zinc-700">{project.owner ? 'Owner' : 'Manages this project'}</span> : (
+                      <span className={`rounded-full px-2 py-0.5 ${MODE_TONE[!project.level ? 'none' : project.level === 'viewer' ? 'viewer' : project.canUseAi ? 'editor' : 'editor_no_ai']}`}>
+                        {!project.level ? 'No access' : project.level === 'viewer' ? 'View only' : project.canUseAi ? 'Can edit and use the AI' : 'Can edit, no AI'}
+                      </span>
+                    )}
+                    {limited ? <span>Only {project.pageIds.length} of {project.pages.length} pages</span> : project.pages.length > 1 ? <span>All pages</span> : null}
+                  </p>
+                </div>
+                {data.canChange && !fixed && (
+                  <Dropdown aria-label={`Access to ${project.name}`} disabled={saving === project.projectId} className="text-[11px] rounded-lg border border-[#E2E5E8] bg-white px-2 py-1 w-44" value={project.mode} onChange={(e) => save(project, e.target.value, e.target.value === 'none' || e.target.value === 'default' ? [] : project.pageIds)}>
+                    {PROJECT_ACCESS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.value === 'default' ? `Same as group (${roleLabel(project.groupPermission)})` : option.label}</option>)}
+                  </Dropdown>
+                )}
+              </div>
+              {data.canChange && !fixed && hasPages && project.mode !== 'default' && (
+                <div className="mt-2">
+                  <button type="button" onClick={() => setOpenPages((current) => ({ ...current, [project.projectId]: !current[project.projectId] }))} className="text-[11px] font-semibold text-zinc-700 underline underline-offset-2">{openPages[project.projectId] ? 'Hide pages' : 'Choose pages'}</button>
+                  {openPages[project.projectId] && (
+                    <div className="mt-1.5 rounded-lg bg-zinc-50 p-2">
+                      <ul className="grid gap-1 sm:grid-cols-2">
+                        {project.pages.map((page) => (
+                          <li key={page.id}>
+                            <label className="flex items-center gap-2 text-xs text-zinc-700">
+                              <input type="checkbox" checked={draft.includes(page.id)} onChange={(e) => setPageDrafts((current) => ({ ...current, [project.projectId]: e.target.checked ? [...draft, page.id] : draft.filter((id) => id !== page.id) }))} />
+                              <span className="truncate">{page.name} <span className="text-zinc-400">{page.route}</span></span>
+                            </label>
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="mt-2 flex items-center justify-between gap-2">
+                        <p className="text-[11px] text-zinc-500">They only see and change the ticked pages. All ticked = every page.</p>
+                        <Btn loading={saving === project.projectId} disabled={!draft.length} onClick={() => save(project, project.mode, draft)}>Save pages</Btn>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+              {data.canChange && !fixed && !hasPages && project.mode === 'default' && project.pages.length > 1 && (
+                <p className="mt-1.5 text-[11px] text-zinc-500">To choose pages, first pick an access above (not "Same as group").</p>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 function LeaveDialog({ open, onClose, group, onLeft }) {
   const fetchGroups = useCollabStore((s) => s.fetchGroups);
   const [needsUnshare, setNeedsUnshare] = useState(null);
@@ -514,6 +653,97 @@ function LeaveDialog({ open, onClose, group, onLeft }) {
     >
       {needsUnshare && <Notice>You own projects shared with this group. Confirm again to stop sharing them and leave.</Notice>}
     </ConfirmDialog>
+  );
+}
+
+
+/** The "Add member" popup of the Members tab: invites anyone by email with the role they should have once they accept. */
+function AddMemberDialog({ open, group, onClose, onAdded }) {
+  const [email, setEmail] = useState('');
+  const [role, setRole] = useState('member');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [projects, setProjects] = useState(null);
+  const [projectAccess, setProjectAccess] = useState({});
+  const isOwner = group.myRole === 'owner';
+  const isAdmin = ['owner', 'admin'].includes(group.myRole);
+  const roles = isOwner ? ['member', 'editor', 'admin'] : ['member'];
+
+  // Group admins decide, project by project, what the new person may do (including whether they may use the AI).
+  useEffect(() => {
+    if (!open || !isAdmin) return undefined;
+    let alive = true;
+    setProjects(null);
+    setProjectAccess({});
+    svc.listGroupProjects(group.id).then((res) => { if (alive) setProjects(res.data.data || []); }).catch(() => { if (alive) setProjects([]); });
+    return () => { alive = false; };
+  }, [open, isAdmin, group.id]);
+  // An admin of the group already manages every project, so the choice only matters for members and editors.
+  const askAccess = isAdmin && (!isOwner || role !== 'admin') && (projects || []).length > 0;
+
+  const send = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const chosen = askAccess ? Object.entries(projectAccess).filter(([, mode]) => mode && mode !== 'default').map(([projectId, mode]) => ({ projectId, mode })) : [];
+      const res = await svc.addMember(group.id, { email, role: isOwner ? role : 'member', ...(chosen.length ? { projectAccess: chosen } : {}) });
+      const d = res.data.data;
+      const label = { admin: 'an admin', editor: 'an editor', member: 'a member' }[isOwner ? role : 'member'];
+      if (d.mode === 'added') {
+        onAdded(d.status === 'pending' ? `${d.member?.name || email} was added as ${label}. An admin has to approve them before they get access.` : `${d.member?.name || email} was added to the group as ${label}.`);
+        setEmail('');
+        setRole('member');
+        onClose();
+        return;
+      }
+      onAdded(d.email?.sent
+        ? `Invitation emailed to ${email}. They join as ${label} automatically when they sign up or sign in with that address.${d.inviteeRegistered ? '' : ' They need to create an account with that address first.'}`
+        : `Invitation created for ${email} (they join as ${label}), but the email could not be sent. ${d.inviteeRegistered ? 'They still see it in the app.' : 'Ask them to sign up with that address.'}`);
+      setEmail('');
+      setRole('member');
+      onClose();
+    } catch (err) {
+      setError(apiErrorMessage(err, 'Could not add this person.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={busy ? () => {} : onClose} title="Add a member" description={isOwner ? 'Add anyone by email and choose what they can do in this group.' : 'Add someone to this group as a member.'}>
+      <form onSubmit={send} className="space-y-3">
+        {error && <Notice onClose={() => setError(null)}>{error}</Notice>}
+        <Field label="Email address"><input type="email" className={inputClass} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="teammate@company.com" required autoFocus /></Field>
+        {isOwner && (
+          <div>
+            <span className="block text-xs font-semibold text-[#111827] mb-1.5">Role</span>
+            <RoleCards value={role} onChange={setRole} options={roles} />
+          </div>
+        )}
+        {askAccess && (
+          <div>
+            <span className="block text-xs font-semibold text-[#111827] mb-1.5">What they can do on each project</span>
+            <ul className="divide-y divide-zinc-100 rounded-xl border border-[#E2E5E8]">
+              {projects.map((project) => (
+                <li key={project._id} className="flex items-center justify-between gap-3 px-3 py-2">
+                  <span className="min-w-0 truncate text-xs font-medium text-[#111827]">{project.name}</span>
+                  <Dropdown aria-label={`Access to ${project.name}`} className="text-[11px] rounded-lg border border-[#E2E5E8] bg-white px-2 py-1 w-44" value={projectAccess[project._id] || 'default'} onChange={(e) => setProjectAccess((current) => ({ ...current, [project._id]: e.target.value }))}>
+                    {PROJECT_ACCESS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  </Dropdown>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1 text-[11px] text-zinc-500">"Same as the group" keeps what the group was given. "Edit without AI" lets them change the project but not run the AI.</p>
+          </div>
+        )}
+        <p className="text-[11px] text-zinc-500">{isOwner ? 'Admins manage members and projects; editors edit shared projects; members open them. ' : ''}Someone who already has a Veave account is added right away. Anyone else gets an email and is added automatically when they sign up or sign in with that address. You can change a member's role in this list afterwards.</p>
+        <div className="flex justify-end gap-2 pt-1">
+          <Btn type="button" variant="outline" onClick={onClose} disabled={busy}>Cancel</Btn>
+          <Btn type="submit" loading={busy} disabled={!email}>Add member</Btn>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

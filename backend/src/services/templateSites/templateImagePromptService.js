@@ -23,6 +23,7 @@ async function generateFromPrompt({ user, siteId, prompt, aspect = '16:9', signa
   if (text.length > MAX) throw new ValidationError(`Keep the description under ${MAX} characters.`);
   if (!imageGen.isEnabled()) throw new ValidationError('AI picture generation is not available right now.');
   const site = await getSite(user, siteId);
+  await require('./templateSiteService').assertAiAllowed(user, site);
   const userId = idOf(user);
   const projectId = site.projectId;
   const credits = imageGen.creditsPerImage();

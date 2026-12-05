@@ -141,7 +141,7 @@ class ProjectService {
     const plainResult = lite || withAccess;
     const project = plainResult ? await Project.findById(id).lean() : await Project.findById(id);
     if (!project) throw new NotFoundError('Project');
-    const accessInfo = { level: ctx.level, canEdit: ctx.canEdit, canManage: ctx.canManage, isOwner: ctx.isOwner };
+    const accessInfo = { level: ctx.level, canEdit: ctx.canEdit, canUseAi: ctx.canUseAi, canManage: ctx.canManage, isOwner: ctx.isOwner };
     if (lite) {
       const view = await this.toEditorView(project);
       return withAccess ? { ...view, access: accessInfo } : view;
@@ -210,7 +210,7 @@ class ProjectService {
         logger.error(`Version snapshot failed for ${project._id}: ${versionErr.message}`);
       }
     }
-    const access = { level: ctx.level, canEdit: ctx.canEdit, canManage: ctx.canManage, isOwner: ctx.isOwner };
+    const access = { level: ctx.level, canEdit: ctx.canEdit, canUseAi: ctx.canUseAi, canManage: ctx.canManage, isOwner: ctx.isOwner };
     if (lite) return { ...(await this.toEditorView(project)), access };
     project.files = await hydrateFiles(project.files);
     return { ...project.toObject(), access };

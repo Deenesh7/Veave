@@ -41,7 +41,7 @@ function generateWithImagesApi({ model, prompt, aspect, references = [], signal,
   return post('/images', {
     model, prompt, n: 1,
     ...(ASPECTS.has(aspect) ? { aspect_ratio: aspect } : {}),
-    ...(references.length ? { input_references: references } : {})
+    ...(references.length ? { input_references: references.map((item) => (typeof item === 'string' ? { type: 'image_url', image_url: { url: item } } : item)) } : {})
   }, { signal, timeout });
 }
 

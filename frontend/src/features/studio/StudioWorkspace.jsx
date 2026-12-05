@@ -15,6 +15,7 @@ import { useProjectStore } from '../../store/projectStore';
 import { useEditorStore } from '../../store/editorStore';
 import { useGenerationJobStore, FAILURE_TITLES } from '../../store/generationJobStore';
 import GenerationNotice from '../../components/dashboard/GenerationNotice';
+import { toast } from '../../store/toastStore';
 
 export function StudioWorkspace() {
   const { id } = useParams();
@@ -152,6 +153,10 @@ export function StudioWorkspace() {
         })
         .catch((err) => {
           console.error('Failed to load project in studio:', err);
+          // Without the project nothing can be edited: say why, instead of leaving a prompt box that does nothing.
+          const reason = err?.response?.data?.error?.message || err?.message || 'The project could not be loaded.';
+          setStatusMessage(`This project could not be loaded: ${reason}`);
+          toast.error(`This project could not be loaded. ${reason}`);
         });
 
       // Fetch stateful conversation history & generation lineage from backend
@@ -269,7 +274,11 @@ export function StudioWorkspace() {
 
   // Natural language modification submission (Voice or Text) using persistent job
   const handleModificationSubmit = async (modificationText, chosenModel = 'Veave AI', uploadedFiles = [], options = {}) => {
-    if (!currentProject?._id || !modificationText.trim()) return;
+    if (!modificationText.trim()) return;
+    if (!currentProject?._id) {
+      toast.error('The project is not loaded, so the AI cannot edit it. Reload the page; if it keeps failing, the project\'s files may be missing from storage.');
+      return;
+    }
 
     setCelebrationVisible(false);
     setStatusMessage(`Applying modification: "${modificationText.slice(0, 35)}..."`);

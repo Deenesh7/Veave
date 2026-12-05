@@ -6,7 +6,14 @@ const projectSharingSchema = new mongoose.Schema({
   targetType: { type: String, enum: ['group', 'user'], required: true },
   groupId: { type: mongoose.Schema.Types.ObjectId, ref: 'Group', default: null },
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
-  permission: { type: String, enum: ['viewer', 'editor', 'admin'], default: 'viewer' },
+  // 'none' only appears on an override share: it takes away the access a member would otherwise get through a group.
+  permission: { type: String, enum: ['none', 'viewer', 'editor', 'admin'], default: 'viewer' },
+  // Whether this grant may run the AI on the project. Shares made before this field existed (no value) allow it.
+  aiAccess: { type: Boolean, default: true },
+  // On an override share: the pages of the website this person may open and change. Empty = every page.
+  pageIds: { type: [mongoose.Schema.Types.ObjectId], default: [] },
+  // A per-member share made by a project admin ("this person gets exactly this"): it replaces what the person would get through a group.
+  override: { type: Boolean, default: false },
   grantedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true }
 }, { timestamps: true });
 

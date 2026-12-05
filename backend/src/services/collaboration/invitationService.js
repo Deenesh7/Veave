@@ -46,7 +46,22 @@ async function expireOverdue(filter = {}) {
   await GroupInvitation.updateMany({ ...filter, status: 'pending', expiresAt: { $lte: new Date() } }, { $set: { status: 'expired', respondedAt: new Date() } });
 }
 
-async function invite(user, groupId, { email, userId: targetUserId, role = 'member', scope = 'group', projectId = null, projectPermission } = {}) {
+/** Checks a list of [{ projectId, mode }] the person adding a member chose: the adder administers each project and it is shared with the group. */
+async function cleanProjectAccess(user, groupId, list) {
+  if (!Array.isArray(list) || !list.length) return [];
+  const sharing = require('./sharingService');
+  const out = [];
+  for (const item of list.slice(0, 50)) {
+    if (!item?.projectId || !sharing.MEMBER_ACCESS_MODES.includes(item.mode)) throw new ValidationError('Choose a valid access for each project.');
+    if (item.mode === 'default') continue;
+    await access.requireProjectAccess(item.projectId, user, 'admin');
+    if (!(await ProjectSharing.exists({ projectId: item.projectId, targetType: 'group', groupId }))) throw new ValidationError('That project is not shared with this group.');
+    out.push({ projectId: item.projectId, mode: item.mode });
+  }
+  return out;
+}
+
+async function invite(user, groupId, { email, userId: targetUserId, role = 'member', scope = 'group', projectId = null, projectPermission, projectAccess = [] } = {}) {
   const { group, membership } = await requireMember(user, groupId);
   const isAdmin = ADMIN_ROLES.includes(membership.role);
   if (!isAdmin && !group.settings?.membersCanInvite) throw new ForbiddenError('Only group admins can invite people.', 'GROUP_ADMIN_REQUIRED');
@@ -64,6 +79,7 @@ async function invite(user, groupId, { email, userId: targetUserId, role = 'memb
     const inGroup = await ProjectSharing.exists({ projectId, targetType: 'group', groupId: group._id });
     if (!inGroup) throw new ValidationError('That project is not shared with this group.');
   }
+  const cleanedAccess = scope === 'project' ? [] : await cleanProjectAccess(user, groupId, projectAccess);
   const projPerm = scope === 'group' ? 'viewer' : (['viewer', 'editor'].includes(projectPermission) ? projectPermission : (role === 'editor' ? 'editor' : 'viewer'));
 
   let invitee = null;
@@ -89,7 +105,7 @@ async function invite(user, groupId, { email, userId: targetUserId, role = 'memb
   let invitation;
   try {
     invitation = await GroupInvitation.create({
-      groupId, inviterId: userId(user), inviteeId: invitee?._id || null, inviteeEmail, role, scope, projectId: scope === 'group' ? null : projectId, projectPermission: projPerm,
+      groupId, inviterId: userId(user), inviteeId: invitee?._id || null, inviteeEmail, role, scope, projectId: scope === 'group' ? null : projectId, projectPermission: projPerm, projectAccess: cleanedAccess,
       expiresAt: new Date(Date.now() + GroupInvitation.TTL_MS)
     });
   } catch (error) {
@@ -221,6 +237,12 @@ async function accept(user, invitationId) {
     await GroupInvitation.updateOne({ _id: claimed._id }, { $set: { status: 'pending', respondedAt: null } });
     throw error;
   }
+  if (joinsGroup && Array.isArray(claimed.projectAccess) && claimed.projectAccess.length) {
+    const sharing = require('./sharingService');
+    for (const item of claimed.projectAccess) {
+      try { await sharing.applyMemberAccess(item.projectId, user._id, item.mode, claimed.inviterId); } catch (error) { require('../../utils/logger').warn(`Project access ${item.mode} for ${user.email} was not applied: ${error.message}`); }
+    }
+  }
   await audit(userId(user), 'invitation.accepted', { groupId: claimed.groupId, targetUserId: claimed.inviterId, meta: { invitationId, needsApproval, scope } });
   const admins = await GroupMembership.find({ groupId: claimed.groupId, status: 'active', role: { $in: ADMIN_ROLES } }).select('userId').lean();
   const recipients = [...new Set([sid(claimed.inviterId), ...admins.map((a) => sid(a.userId))])];
@@ -272,4 +294,80 @@ async function revoke(user, groupId, invitationId) {
   return { invitation: toInvitation(claimed, { group }) };
 }
 
-module.exports = { invite, listForGroup, listMine, accept, reject, revoke, expireOverdue };
+/**
+ * "Add member" in a group: someone who already has a Veave account is added to the group straight away (with the chosen role, no
+ * invitation to accept); anyone else gets an emailed invitation, which adds them when they sign up and accept.
+ * Same rules as an invitation: who may add, only the owner can add an admin, at most MAX_ADMINS admins.
+ */
+async function addMember(user, groupId, { email, role = 'member', projectAccess = [] } = {}) {
+  const { group, membership } = await requireMember(user, groupId);
+  const isAdmin = ADMIN_ROLES.includes(membership.role);
+  const address = String(email || '').trim().toLowerCase();
+  if (!EMAIL.test(address)) throw new ValidationError('Enter a valid email address.');
+  const target = await User.findOne({ email: address }).select('name email avatar status');
+  if (!target) return { mode: 'invited', ...(await invite(user, groupId, { email: address, role, scope: 'group', projectAccess })) };
+
+  if (!isAdmin && !group.settings?.membersCanInvite) throw new ForbiddenError('Only group admins can add people.', 'GROUP_ADMIN_REQUIRED');
+  if (!['admin', 'editor', 'member'].includes(role)) throw new ValidationError('Role must be "admin", "editor" or "member".');
+  if (sid(target._id) === userId(user)) throw new ValidationError('You are already in this group.');
+  if (target.status === 'suspended') throw new ValidationError('That account is suspended and cannot be added.');
+  if (role === 'admin') {
+    if (membership.role !== 'owner') throw new ForbiddenError('Only the group owner can add someone as a group admin.', 'OWNER_REQUIRED');
+    const admins = await GroupMembership.countDocuments({ groupId, status: 'active', role: 'admin' });
+    if (admins >= MAX_ADMINS) throw new ConflictError(`A group can have at most ${MAX_ADMINS} admins (the owner is not counted).`, 'ADMIN_LIMIT');
+  }
+  if (role === 'editor' && !isAdmin) throw new ForbiddenError('Only group admins can add someone as an editor.', 'GROUP_ADMIN_REQUIRED');
+  const cleanedAccess = await cleanProjectAccess(user, groupId, projectAccess);
+  const existing = await GroupMembership.findOne({ groupId, userId: target._id });
+  if (existing?.status === 'active') throw new ConflictError(`${target.email} is already a member of this group.`, 'ALREADY_MEMBER');
+  // A member added by a plain member still needs an admin's approval when the group asks for it.
+  const needsApproval = !isAdmin && !!group.settings?.requireApproval;
+  await GroupMembership.findOneAndUpdate(
+    { groupId, userId: target._id },
+    { $set: { role, status: needsApproval ? 'pending' : 'active', invitedBy: userId(user), ...(needsApproval ? {} : { joinedAt: new Date() }) } },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
+  if (cleanedAccess.length) {
+    const sharing = require('./sharingService');
+    for (const item of cleanedAccess) await sharing.applyMemberAccess(item.projectId, target._id, item.mode, userId(user));
+  }
+  await GroupInvitation.updateMany({ groupId, inviteeEmail: address, status: 'pending' }, { $set: { status: 'accepted', respondedAt: new Date(), inviteeId: target._id } });
+  await audit(userId(user), 'member.added', { groupId, targetUserId: target._id, meta: { role, needsApproval, email: address } });
+  await require('../billing/postPaidOnInvite').onInvitation({ inviter: user, inviteeEmail: address });
+  await notify(target._id, {
+    type: 'group_added',
+    title: `${user.name || 'Someone'} added you to ${group.name}`,
+    message: needsApproval ? 'An admin has to approve your membership first.' : `You are now ${{ admin: 'an admin', editor: 'an editor', member: 'a member' }[role]} of the group.`,
+    data: { groupId: sid(group._id), groupName: group.name }
+  });
+  return { mode: 'added', member: publicUser(target), role, status: needsApproval ? 'pending' : 'active' };
+}
+
+/**
+ * Signing in (or signing up) with an email that has pending invitations joins those groups straight away: nobody has to press "accept"
+ * for an invitation that was sent to their own address. Never throws: signing in must not fail because of a group.
+ * @returns {Promise<string[]>} the names of the groups joined
+ */
+async function autoAcceptPending(user) {
+  try {
+    const email = String(user?.email || '').trim().toLowerCase();
+    if (!email || !user?._id) return [];
+    await expireOverdue({ inviteeEmail: email });
+    const rows = await GroupInvitation.find({ status: 'pending', expiresAt: { $gt: new Date() }, $or: [{ inviteeId: user._id }, { inviteeId: null, inviteeEmail: email }] }).sort({ createdAt: 1 }).select('invitationId').lean();
+    const joined = [];
+    for (const row of rows) {
+      try {
+        const result = await accept(user, row.invitationId);
+        if (result?.invitation?.groupName) joined.push(result.invitation.groupName);
+      } catch (error) {
+        require('../../utils/logger').warn(`Invitation ${row.invitationId} was not accepted automatically for ${email}: ${error.message}`);
+      }
+    }
+    return joined;
+  } catch (error) {
+    require('../../utils/logger').warn(`Pending invitations of ${user?.email} were not checked: ${error.message}`);
+    return [];
+  }
+}
+
+module.exports = { autoAcceptPending, addMember, invite, listForGroup, listMine, accept, reject, revoke, expireOverdue };

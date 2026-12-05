@@ -55,6 +55,8 @@ export const templateSiteService = {
       onUploadProgress: onProgress ? (event) => onProgress(event.total ? event.loaded / event.total : 0) : undefined
     });
   },
+  // A picture chosen on the web: the server downloads it from the public address and stores it like an upload.
+  uploadPhotoFromUrl: (siteId, url, { pageId = null } = {}) => api.post(`/template-sites/${siteId}/uploads/from-url`, { url, pageId }, { timeout: 120000 }),
   // PDF and PowerPoint documents: read in the background, reviewed, and the selected content added to a page.
   uploadDocument: (siteId, file, { onProgress, signal } = {}) => {
     const form = new FormData();

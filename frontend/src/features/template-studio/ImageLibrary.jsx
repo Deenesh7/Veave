@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { UploadCloud, Check, X, RotateCcw, AlertCircle, ImageOff, Sparkles, SplitSquareHorizontal, MapPin, ChevronDown, Film } from 'lucide-react';
+import { Globe, UploadCloud, Check, X, RotateCcw, AlertCircle, ImageOff, Sparkles, SplitSquareHorizontal, MapPin, ChevronDown, Film } from 'lucide-react';
 import { useTemplateStudioStore, MEDIA_TYPES, DOCUMENT_TYPES, MAX_ATTACH } from '../../store/templateStudioStore';
 import { ConfirmModal, Spinner, Skeleton, IconButton, inputClass, ink, muted, line } from './ui';
 import { pagePhotos, imageFilesOf, isRetryable } from './panelLogic';
@@ -126,7 +126,7 @@ function EnhancementBlock({ siteId, image, onCompare }) {
 }
 
 export default function ImageLibrary({ disabled = false }) {
-  const { site, pageSections, activePageId, images, imagesLoaded, imagesError, loadImages, uploads, selection, uploadFiles, retryUpload, dismissUpload, clearFinishedUploads, toggleImage, setImageChoice, removeImage, busy } = useTemplateStudioStore();
+  const { site, pageSections, activePageId, images, imagesLoaded, imagesError, loadImages, uploads, selection, uploadFiles, addPhotoFromUrl, autoPlace, setAutoPlace, retryUpload, dismissUpload, clearFinishedUploads, toggleImage, setImageChoice, removeImage, busy } = useTemplateStudioStore();
   const pages = useTemplateStudioStore((state) => state.pages);
   const [deleting, setDeleting] = useState(null);
   const [dragging, setDragging] = useState(false);
@@ -150,6 +150,29 @@ export default function ImageLibrary({ disabled = false }) {
   // Pictures already in the site's library that this page is not using yet: one click adds them (the same picture can serve several pages).
   const libraryRest = images.filter((image) => !chosenIds.includes(image.id));
   const accept = (files) => { if (!disabled) uploadFiles(files); };
+  const [address, setAddress] = useState('');
+  const [fetching, setFetching] = useState(false);
+  const addAddress = async (value) => {
+    const url = String(value || '').trim();
+    if (disabled || fetching || !/^(https?:\/\/|data:image\/)/i.test(url)) return;
+    setFetching(true);
+    if (await addPhotoFromUrl(url)) setAddress('');
+    setFetching(false);
+  };
+  const googleQuery = [site?.name, (pages || []).find((page) => page.id === activePageId)?.name].filter(Boolean).join(' ');
+  const browseGoogle = () => window.open(`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(googleQuery || 'photos')}`, '_blank', 'noopener');
+  // A picture copied in another tab (Google Images: "Copy image") is pasted anywhere in the studio; a copied picture address works too.
+  useEffect(() => {
+    const onPaste = (event) => {
+      if (disabled || event.defaultPrevented || /^(INPUT|TEXTAREA)$/.test(event.target?.tagName) || event.target?.isContentEditable) return;
+      const files = imageFilesOf(event.clipboardData?.files, { video: true });
+      if (files.length) { event.preventDefault(); uploadFiles(files, { autoPlace: true }); return; }
+      const text = event.clipboardData?.getData('text/plain') || '';
+      if (/^(https?:\/\/|data:image\/)\S+$/i.test(text.trim())) { event.preventDefault(); addAddress(text); }
+    };
+    document.addEventListener('paste', onPaste);
+    return () => document.removeEventListener('paste', onPaste);
+  });
 
   return (
     <div>
@@ -162,6 +185,13 @@ export default function ImageLibrary({ disabled = false }) {
       >
         <p className={`flex items-center justify-center gap-1.5 text-xs ${ink}`}><UploadCloud className={`h-4 w-4 shrink-0 ${dragging ? 'text-[#5E7B5F]' : muted}`} aria-hidden="true" />Drop photos or videos, or <button type="button" disabled={disabled} onClick={() => input.current?.click()} className="font-medium text-[#5E7B5F] underline underline-offset-2 hover:text-[#506B52] disabled:no-underline disabled:opacity-60">browse</button></p>
         <p className={`mt-0.5 text-[10px] ${muted}`}>PNG, JPEG, WebP, GIF, AVIF · 8 MB each · MP4 or WebM video · 25 MB · PDF or PowerPoint documents open for review</p>
+        <div className="mt-2 flex items-center gap-1.5">
+          <button type="button" disabled={disabled} onClick={browseGoogle} className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#CFC8B6] bg-white px-2 py-1 text-[11px] font-medium hover:bg-[#EFEBE1] disabled:opacity-60"><Globe className="h-3 w-3" aria-hidden="true" />Browse Google Images</button>
+          <input value={address} disabled={disabled || fetching} onChange={(event) => setAddress(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addAddress(address); } }} onPaste={(event) => { const text = event.clipboardData?.getData('text/plain') || ''; if (/^(https?:\/\/|data:image\/)\S+$/i.test(text.trim())) { event.preventDefault(); event.stopPropagation(); addAddress(text); } }} placeholder="Paste a picture address" aria-label="Picture address" className={`${inputClass} min-w-0 flex-1 !py-1 text-xs`} />
+          {fetching ? <Spinner className="h-3.5 w-3.5 text-[#5E7B5F]" /> : null}
+        </div>
+        <label className={`mt-1.5 flex items-center justify-center gap-1.5 text-[11px] ${ink}`}><input type="checkbox" checked={autoPlace} onChange={(event) => setAutoPlace(event.target.checked)} />Let the AI place pictures added from the web and write their content</label>
+        <p className={`mt-1 text-[10px] ${muted}`}>On Google: open a picture, then copy it (or its address) and paste here, or drag it onto this box. It is saved to your library and used on this page.</p>
         <input ref={input} type="file" multiple accept={[...MEDIA_TYPES, ...DOCUMENT_TYPES].join(',')} className="hidden" aria-label="Choose photos, videos, PDFs or presentations to upload" onChange={(event) => { accept(event.target.files); event.target.value = ''; }} />
       </div>
 

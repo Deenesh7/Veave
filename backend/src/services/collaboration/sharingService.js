@@ -228,4 +228,111 @@ async function setProjectAdmin(user, groupId, projectId, targetUserId, enable) {
   return { projectId: sid(projectId), userId: String(targetUserId), admin: Boolean(enable) };
 }
 
-module.exports = { setProjectAdmin, createGroupProject, listShares, shareProject, updateSharePermission, unshare, listSharedWithMe, listGroupProjects, PERMISSIONS };
+/* ------------------------------------------------ what each member may do on a project ------------------------------------------------ */
+
+// What a project admin can choose for one person. "default" removes the choice: the person gets what the group's share gives.
+const MEMBER_ACCESS = {
+  none: { permission: 'none', aiAccess: false },
+  viewer: { permission: 'viewer', aiAccess: false },
+  editor_no_ai: { permission: 'editor', aiAccess: false },
+  editor: { permission: 'editor', aiAccess: true }
+};
+const MEMBER_ACCESS_MODES = ['default', ...Object.keys(MEMBER_ACCESS)];
+
+function modeOf(share) {
+  if (!share || !share.override) return 'default';
+  if (share.permission === 'none') return 'none';
+  if (share.permission === 'viewer') return 'viewer';
+  return share.aiAccess === false ? 'editor_no_ai' : 'editor';
+}
+
+/** The write itself (no permission check: callers have made it). */
+async function applyMemberAccess(projectId, targetUserId, mode, grantedBy, pageIds = []) {
+  if (mode === 'default') {
+    await ProjectSharing.deleteOne({ projectId, targetType: 'user', userId: targetUserId, override: true });
+    return;
+  }
+  const wanted = MEMBER_ACCESS[mode];
+  await ProjectSharing.findOneAndUpdate(
+    { projectId, targetType: 'user', userId: targetUserId },
+    { $set: { permission: wanted.permission, aiAccess: wanted.aiAccess, override: true, grantedBy, pageIds: wanted.permission === 'none' ? [] : pageIds }, $setOnInsert: { projectId, targetType: 'user', userId: targetUserId } },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
+}
+
+/** Sets what one person may do on one project. Only a project admin may; never on the owner or on someone who manages the project. */
+/** The pages of the project's website that can be chosen for a person (empty when the project is not a website). */
+async function pagesOfProject(projectId) {
+  const TemplateSite = require('../../models/TemplateSite');
+  const TemplatePage = require('../../models/TemplatePage');
+  const sites = await TemplateSite.find({ projectId, status: 'active' }).select('_id').lean();
+  if (!sites.length) return [];
+  return TemplatePage.find({ siteId: { $in: sites.map((site) => site._id) } }).sort({ order: 1, createdAt: 1 }).select('name route').lean();
+}
+
+async function setMemberAccess(user, projectId, targetUserId, mode, { notifyTarget = true, pageIds = [] } = {}) {
+  if (!MEMBER_ACCESS_MODES.includes(mode)) throw new ValidationError('Access must be one of: default, none, viewer, editor_no_ai, editor.');
+  if (!mongoose.isValidObjectId(targetUserId)) throw new NotFoundError('User');
+  const { project, level } = await access.requireProjectAccess(projectId, user, 'admin');
+  if (sid(project.userId) === sid(targetUserId)) throw new ValidationError('The project owner always has full access.');
+  const target = await User.findById(targetUserId).select('name email');
+  if (!target) throw new NotFoundError('User');
+  const current = await access.levelForProject(project, sid(targetUserId));
+  if (current.level && access.LEVELS[current.level] >= access.LEVELS.admin && level !== 'owner') throw new ForbiddenError('Only the project owner can change what a project admin can do.', 'OWNER_REQUIRED');
+  const actorId = userId(user);
+  let pages = [];
+  if (Array.isArray(pageIds) && pageIds.length && mode !== 'default' && mode !== 'none') {
+    const valid = new Set((await pagesOfProject(projectId)).map((page) => sid(page._id)));
+    pages = [...new Set(pageIds.map(String))];
+    if (pages.some((id) => !valid.has(id))) throw new ValidationError('Choose pages of this project.');
+    if (pages.length === valid.size) pages = []; // every page is the same as no restriction
+  }
+  await applyMemberAccess(projectId, targetUserId, mode, actorId, pages);
+  await audit(actorId, 'project.member_access_set', { projectId, targetUserId, meta: { mode } });
+  if (notifyTarget) {
+    const text = { default: 'You now have the same access as the rest of the group.', none: 'You no longer have access to it.', viewer: 'You can now view it only.', editor_no_ai: 'You can now edit it, without the AI.', editor: 'You can now edit it and use the AI.' }[mode];
+    await notify(targetUserId, { type: 'project_access_changed', title: `Your access to ${project.name} changed`, message: text, data: { projectId: sid(projectId), mode } });
+  }
+  return { userId: sid(targetUserId), mode };
+}
+
+/** What each person has been given on a project by a project admin (people without a choice are "default"). */
+async function listMemberAccess(user, projectId) {
+  await access.requireProjectAccess(projectId, user, 'admin');
+  const rows = await ProjectSharing.find({ projectId, targetType: 'user', override: true }).select('userId permission aiAccess override pageIds').lean();
+  return { access: Object.fromEntries(rows.map((row) => [sid(row.userId), modeOf(row)])), pages: Object.fromEntries(rows.filter((row) => row.pageIds?.length).map((row) => [sid(row.userId), row.pageIds.map(sid)])) };
+}
+
+/**
+ * One member's access to every project of a group, for the member's page: what they have on each project (and which pages of it).
+ * Anyone in the group can read it; only project admins can change it (setMemberAccess).
+ */
+async function memberAccessOverview(user, groupId, targetUserId) {
+  const { membership } = await requireMember(user, groupId);
+  const target = await GroupMembership.findOne({ groupId, userId: targetUserId, status: 'active' }).select('role').lean();
+  if (!target) throw new NotFoundError('Member');
+  const shares = await ProjectSharing.find({ groupId, targetType: 'group' }).select('projectId permission').lean();
+  const projects = shares.length ? await Project.find({ _id: { $in: shares.map((share) => share.projectId) }, status: 'active' }).select('name userId').sort({ name: 1 }).lean() : [];
+  const overrides = projects.length ? await ProjectSharing.find({ projectId: { $in: projects.map((project) => project._id) }, targetType: 'user', userId: targetUserId, override: true }).select('projectId permission aiAccess override pageIds').lean() : [];
+  const byProject = new Map(overrides.map((row) => [sid(row.projectId), row]));
+  const groupPermission = new Map(shares.map((share) => [sid(share.projectId), share.permission]));
+  const canChange = ADMIN_ROLES.includes(membership.role);
+  const out = [];
+  for (const project of projects) {
+    const id = sid(project._id);
+    const managed = ['owner', 'admin'].includes(target.role) || sid(project.userId) === sid(targetUserId);
+    const row = byProject.get(id);
+    const pages = await pagesOfProject(project._id);
+    const level = await access.levelForProject(project, sid(targetUserId));
+    out.push({
+      projectId: id, name: project.name, managed, owner: sid(project.userId) === sid(targetUserId),
+      mode: modeOf(row), groupPermission: groupPermission.get(id) || 'viewer',
+      level: level.level, canUseAi: Boolean(level.ai),
+      pages: pages.map((page) => ({ id: sid(page._id), name: page.name, route: page.route })),
+      pageIds: row?.pageIds?.length ? row.pageIds.map(sid) : []
+    });
+  }
+  return { canChange, role: target.role, projects: out };
+}
+
+module.exports = { memberAccessOverview, applyMemberAccess, setMemberAccess, listMemberAccess, MEMBER_ACCESS_MODES, setProjectAdmin, createGroupProject, listShares, shareProject, updateSharePermission, unshare, listSharedWithMe, listGroupProjects, PERMISSIONS };

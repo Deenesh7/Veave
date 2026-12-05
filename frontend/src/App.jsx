@@ -32,6 +32,7 @@ const UserDetailPage = lazy(() => import('./features/admin/UsersPage').then((m) 
 const TemplatesPage = lazy(() => import('./features/admin/TemplatesPage'));
 const CreditsPage = lazy(() => import('./features/admin/CreditsPage'));
 const AiUsagePage = lazy(() => import('./features/admin/AiUsagePage'));
+const PostPaidPage = lazy(() => import('./features/admin/PostPaidPage'));
 const PlansPage = lazy(() => import('./features/admin/MorePages').then((m) => ({ default: m.PlansPage })));
 const AnalyticsPage = lazy(() => import('./features/admin/MorePages').then((m) => ({ default: m.AnalyticsPage })));
 const NotificationsPage = lazy(() => import('./features/admin/MorePages').then((m) => ({ default: m.NotificationsPage })));
@@ -77,6 +78,7 @@ export default function App() {
         <Route path="credits" element={<CreditsPage />} />
         <Route path="ai-usage" element={<AiUsagePage />} />
         <Route path="plans" element={<PlansPage />} />
+        <Route path="post-paid" element={<PostPaidPage />} />
         <Route path="analytics" element={<AnalyticsPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="admins" element={<AdminsPage />} />

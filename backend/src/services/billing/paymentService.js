@@ -99,8 +99,12 @@ async function applyToUser(payment) {
     if (!limits) throw new Error(`Payment ${key} is for an unknown plan "${payment.plan}".`);
     const renewsAt = new Date();
     renewsAt.setMonth(renewsAt.getMonth() + 1);
+    const yearly = payment.billingCycle === 'yearly';
+    const planEndsAt = new Date();
+    planEndsAt.setFullYear(planEndsAt.getFullYear() + 1);
     before = await User.findOneAndUpdate(guard, {
-      $set: { plan: payment.plan, credits: limits.credits, 'subscription.tier': payment.plan, 'subscription.status': 'active', 'subscription.creditsAllocated': limits.credits, 'subscription.creditsRemaining': limits.credits, 'subscription.bonusCredits': 0, 'subscription.renewsAt': renewsAt },
+      $set: { plan: payment.plan, credits: limits.credits, 'subscription.billingCycle': yearly ? 'yearly' : 'monthly', ...(yearly ? { 'subscription.planEndsAt': planEndsAt } : {}), 'subscription.tier': payment.plan, 'subscription.status': 'active', 'subscription.creditsAllocated': limits.credits, 'subscription.creditsRemaining': limits.credits, 'subscription.bonusCredits': 0, 'subscription.renewsAt': renewsAt },
+      ...(payment.billingCycle === 'yearly' ? {} : { $unset: { 'subscription.planEndsAt': '' } }),
       $push: { appliedPayments: key }
     }, { new: false }).select('credits subscription').lean();
   }
@@ -112,7 +116,7 @@ async function applyToUser(payment) {
     await ledger.recordApplied({
       userId: payment.userId, previousBalance: previous, newBalance: next,
       type: payment.kind === 'credits' ? 'CREDIT_ALLOCATION' : 'CREDIT_ADJUSTMENT',
-      reason: payment.kind === 'credits' ? 'Credits purchased' : `Plan changed to ${payment.plan}`,
+      reason: payment.kind === 'credits' ? 'Credits purchased' : `Plan changed to ${payment.plan}${payment.billingCycle === 'yearly' ? ' (yearly)' : ''}`,
       idempotencyKey: `payment:${key}`, meta: { paymentId: key }
     });
   } catch (error) { logger.warn(`Ledger row for payment ${key} was not written: ${error.message}`); }

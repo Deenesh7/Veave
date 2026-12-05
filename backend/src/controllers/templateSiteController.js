@@ -69,7 +69,9 @@ exports.getSite = wrap(async (req, res) => {
   if (!active && healChecked.get(String(doc._id)) !== checkKey) {
     await pageService.healSampleRoutes(doc, { pages }).then((moved) => { if (!moved.length) healChecked.set(String(doc._id), checkKey); }).catch((error) => logger.warn(`Sample routes of site ${doc._id} were not checked: ${error.message}`));
   }
-  send(res, { site: site(doc, pages.length), pages: pages.map(page), activeJob: active ? job(active) : null });
+  const allowed = await siteService.allowedPageIds(req.user, doc);
+  const shown = allowed ? pages.filter((item) => allowed.has(String(item._id))) : pages;
+  send(res, { site: site(doc, shown.length), pages: shown.map(page), activeJob: active ? job(active) : null });
 });
 
 exports.updateSite = wrap(async (req, res) => {
@@ -184,6 +186,52 @@ exports.uploadPhoto = wrap(async (req, res) => {
     result = await enhancements.queueEnhancement({ user: req.user, siteId: req.params.siteId, assetId: photo.id, auto: true }).catch(() => photo);
   }
   send(res, { photo: { ...result, reused } }, reused ? 200 : 201);
+});
+
+// A picture chosen on the web (for example from Google Images): fetched by the server from a public address only, then stored exactly like an upload.
+const urlGuard = require('../services/ai/research/browser/safety').createHostGuard();
+const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+const PICTURE_MAX = 8 * 1024 * 1024;
+
+/** What the owner pasted -> the picture's address: a Google result link (imgres?imgurl=...) points at the real picture. */
+function pictureAddress(value) {
+  const text = String(value || '').trim();
+  try {
+    const parsed = new URL(text);
+    if (/(^|\.)google\.[a-z.]+$/i.test(parsed.hostname) && parsed.searchParams.get('imgurl')) return parsed.searchParams.get('imgurl');
+  } catch { /* checked below */ }
+  return text;
+}
+
+async function fetchPicture(address) {
+  const ValidationError = require('../utils/errors').ValidationError;
+  const data = /^data:image\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i.exec(address);
+  if (data) return { buffer: Buffer.from(data[1].replace(/\s+/g, ''), 'base64'), name: 'web-picture', contentType: address.slice(5, address.indexOf(';')) };
+  let current = address;
+  for (let hop = 0; hop < 4; hop += 1) {
+    try { await urlGuard(current); } catch (error) { throw new ValidationError(`That address cannot be used: ${error.message}`); }
+    let response;
+    try { response = await fetch(current, { redirect: 'manual', headers: { 'user-agent': BROWSER_UA, accept: 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.5', referer: new URL(current).origin + '/' }, signal: AbortSignal.timeout(20000) }); }
+    catch (error) { throw new ValidationError(`That address could not be reached (${error.cause?.code || error.message}).`); }
+    if (response.status >= 300 && response.status < 400 && response.headers.get('location')) { current = new URL(response.headers.get('location'), current).href; continue; }
+    if (response.status !== 200) throw new ValidationError(`The website refused the download (HTTP ${response.status}). Copy the picture itself instead and paste it here.`);
+    const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (contentType && !contentType.startsWith('image/') && contentType !== 'application/octet-stream') throw new ValidationError('That address is a web page, not a picture. Open the picture on its own, then copy its image address.');
+    const declared = Number.parseInt(response.headers.get('content-length') || '0', 10);
+    if (declared > PICTURE_MAX) throw new ValidationError('The picture is larger than 8 MB.');
+    const buffer = Buffer.from(await response.arrayBuffer());
+    let name = 'web-picture';
+    try { name = decodeURIComponent(new URL(current).pathname.split('/').pop() || '').replace(/\.[a-z0-9]+$/i, '').replace(/[^\w.-]+/g, '-').slice(0, 60) || name; } catch { /* keep the default */ }
+    return { buffer, name, contentType };
+  }
+  throw new ValidationError('That address redirects too many times.');
+}
+
+exports.uploadPhotoFromUrl = wrap(async (req, res) => {
+  const picture = await fetchPicture(pictureAddress(req.body?.url));
+  const extension = ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif' })[picture.contentType] || 'jpg';
+  const { photo, reused } = await uploads.addUpload({ user: req.user, siteId: req.params.siteId, buffer: picture.buffer, originalName: `${picture.name}.${extension}`, pageId: req.body?.pageId });
+  send(res, { photo: { ...photo, reused } }, reused ? 200 : 201);
 });
 
 exports.listImages = wrap(async (req, res) => {

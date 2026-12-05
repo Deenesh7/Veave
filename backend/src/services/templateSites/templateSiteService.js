@@ -69,14 +69,40 @@ async function getSite(user, siteId) {
   return site;
 }
 
+/**
+ * Running the AI on a site that belongs to someone else needs AI access to its project (a project admin can give a member edit rights
+ * without the AI). The owner and anyone who manages the project always have it.
+ */
+async function assertAiAllowed(user, site) {
+  const userId = requireUser(user);
+  if (String(site.userId) === userId) return;
+  const access = require('../collaboration/projectAccess');
+  const { ai } = await access.levelForProject({ _id: site.projectId, userId: site.userId }, userId);
+  if (!ai) throw new ForbiddenError('AI is not turned on for you on this project. Ask a project admin to give you AI access.', 'AI_ACCESS_DISABLED');
+}
+
 /** Only the person who created the site may delete it. */
 function assertOwner(user, site) {
   if (String(site.userId) !== requireUser(user)) throw new ForbiddenError('Only the site owner can do this.');
 }
 
+/**
+ * The pages this person may open: a project admin can limit a member to some pages of the website. null = every page (the owner, the
+ * people who manage the project, and members with no limit).
+ */
+async function allowedPageIds(user, site) {
+  const userId = requireUser(user);
+  if (String(site.userId) === userId) return null;
+  const access = require('../collaboration/projectAccess');
+  const { pageIds } = await access.levelForProject({ _id: site.projectId, userId: site.userId }, userId);
+  return pageIds && pageIds.length ? new Set(pageIds) : null;
+}
+
 async function getPage(user, siteId, pageId) {
   const site = await getSite(user, siteId);
   objectId(pageId, 'Page');
+  const allowed = await allowedPageIds(user, site);
+  if (allowed && !allowed.has(String(pageId))) throw new NotFoundError('Page');
   const page = await TemplatePage.findOne({ _id: pageId, siteId: site._id });
   if (!page) throw new NotFoundError('Page');
   return { site, page };
@@ -84,7 +110,8 @@ async function getPage(user, siteId, pageId) {
 
 async function listPages(user, siteId) {
   const site = await getSite(user, siteId);
-  return TemplatePage.find({ siteId: site._id }).sort({ order: 1, createdAt: 1 });
+  const allowed = await allowedPageIds(user, site);
+  return TemplatePage.find({ siteId: site._id, ...(allowed ? { _id: { $in: [...allowed] } } : {}) }).sort({ order: 1, createdAt: 1 });
 }
 
 async function listSites(user) {
@@ -251,4 +278,4 @@ async function rememberPage(user, siteId, pageId) {
   return site;
 }
 
-module.exports = { idOf, requireUser, cleanName, objectId, getSite, getPage, listPages, listSites, createSite, renameSite, updateTheme, deleteSite, loadSiteFiles, rememberPage, applySiteName };
+module.exports = { allowedPageIds, assertAiAllowed, idOf, requireUser, cleanName, objectId, getSite, getPage, listPages, listSites, createSite, renameSite, updateTheme, deleteSite, loadSiteFiles, rememberPage, applySiteName };

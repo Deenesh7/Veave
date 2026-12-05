@@ -8,14 +8,14 @@ const PLAN_LIMITS = {
     maxProjects: 5,
   },
   'Plus Plan': {
-    price: 2999,
+    price: 2999,   // per YEAR
     credits: 250,
     monthlyTokens: 5_000_000,
     storageBytes: 50 * 1024 * 1024 * 1024,  // 50 GB
     maxProjects: 15,
   },
   'Pro Plan': {
-    price: 5999,
+    price: 5999,   // per YEAR
     credits: 750,
     monthlyTokens: 15_000_000,
     storageBytes: 100 * 1024 * 1024 * 1024, // 100 GB
@@ -33,6 +33,12 @@ const PLAN_LIMITS = {
     adminOnly: true,
   },
 };
+
+// Paid plans are bought once a YEAR at the plan's price (Plus 2,999 / Pro 5,999 per year). Credits still refill every month through the monthly renewal.
+const BILLING_CYCLES = ['yearly'];
+const normaliseCycle = () => 'yearly';
+const priceFor = (name) => PLAN_LIMITS[name]?.price || 0;
+const cycleAvailable = () => true;
 
 const POSTPAID_PLAN = 'Post Paid Plan';
 const isUnlimitedPlan = (name) => PLAN_LIMITS[name]?.unlimited === true;
@@ -67,4 +73,4 @@ function creditsForTokens(totalTokens) {
   return Math.max(1, Math.ceil((Number(totalTokens) || 0) / TOKENS_PER_CREDIT));
 }
 
-module.exports = { POSTPAID_PLAN, isUnlimitedPlan, isAdminOnlyPlan, imageEnhanceCredits, CREDIT_PRICE_INR, MIN_CREDIT_PURCHASE, MAX_CREDIT_PURCHASE, canBuyExtraCredits, TOKENS_PER_CREDIT, creditsForTokens, PLAN_LIMITS, resolvePlanName, limitsFor };
+module.exports = { BILLING_CYCLES, normaliseCycle, priceFor, cycleAvailable, POSTPAID_PLAN, isUnlimitedPlan, isAdminOnlyPlan, imageEnhanceCredits, CREDIT_PRICE_INR, MIN_CREDIT_PURCHASE, MAX_CREDIT_PURCHASE, canBuyExtraCredits, TOKENS_PER_CREDIT, creditsForTokens, PLAN_LIMITS, resolvePlanName, limitsFor };

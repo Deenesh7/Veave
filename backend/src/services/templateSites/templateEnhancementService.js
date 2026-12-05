@@ -78,6 +78,7 @@ async function findStoredEnhancement(user, original) {
  */
 async function queueEnhancement({ user, siteId, assetId, auto = false }) {
   const site = await getSite(user, siteId);
+  await require('./templateSiteService').assertAiAllowed(user, site);
   await assets.reapStale(site._id);
   const asset = await assets.findAsset(site, assetId);
   if (asset.deletedAt) throw new ConflictError('This picture was removed from the library.');

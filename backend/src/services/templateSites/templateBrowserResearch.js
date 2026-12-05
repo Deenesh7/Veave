@@ -33,6 +33,7 @@ function remember(organisation, images) {
   for (const image of images || []) if (image.buffer && !entry.images.some((item) => item.sha256 === image.sha256)) entry.images.push(image);
   entry.at = Date.now();
   pools.set(key, entry);
+  require('../storage/researchImageStore').saveManifest(organisation, images).catch(() => {});
 }
 
 const int = (value, fallback) => { const n = Number.parseInt(value, 10); return Number.isFinite(n) && n > 0 ? n : fallback; };
@@ -323,6 +324,18 @@ async function rawPoolFor({ organisation, pageName, signal, deps }) {
   const key = squash(organisation);
   const hit = pools.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS && hit.images.length) return hit.images;
+  // Pictures already downloaded and stored in S3 for this organisation are used before the browser is opened again.
+  if (!deps.noStore) {
+    const stored = await require('../storage/researchImageStore').loadImages(organisation);
+    if (stored.length) {
+      const entry = pools.get(key) || { at: Date.now(), images: [] };
+      for (const image of stored) if (!entry.images.some((item) => item.sha256 === image.sha256)) entry.images.push(image);
+      entry.at = Date.now();
+      pools.set(key, entry);
+      logger.info(`[RESEARCH_IMAGES] ${organisation}: ${stored.length} picture(s) read from S3 before browsing`);
+      return entry.images;
+    }
+  }
   try {
     await runOnce({ organisation, request: 'Find the organisation\'s own real photographs: its logo is NOT needed, but its campus or premises, buildings, laboratories or workplaces, facilities, people at work and events. Select only photographs that really show the organisation.', pageName, signal, deps });
   } catch (error) {

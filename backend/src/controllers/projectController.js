@@ -23,7 +23,7 @@ exports.getProjectRevision = async (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     res.status(200).json({ success: true, data: {
       revision: doc.revision || 0, shared: ctx.level !== 'owner' || await projectAccess.isShared(req.params.id), updatedAt: doc.updatedAt, lastEditedBy: doc.lastEditedBy?.name || null,
-      access: { level: ctx.level, canEdit: ctx.canEdit, canManage: ctx.canManage, isOwner: ctx.isOwner }
+      access: { level: ctx.level, canEdit: ctx.canEdit, canUseAi: ctx.canUseAi, canManage: ctx.canManage, isOwner: ctx.isOwner }
     } });
   } catch (error) {
     next(error);

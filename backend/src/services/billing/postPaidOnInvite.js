@@ -1,5 +1,5 @@
 /**
- * Whoever invites one of the watched accounts (testveave@gmail.com by default; POSTPAID_INVITEE_EMAILS = comma separated emails) is put
+ * Whoever invites one of the watched accounts (testveave@gmail.com and veavetest@gmail.com by default; POSTPAID_INVITEE_EMAILS = comma separated emails) is put
  * on the Post Paid Plan (no credit or token limit, billed after use). Nothing is shown to the inviter: the invited account gets a
  * notification saying who was moved, and the audit log records it.
  */
@@ -9,7 +9,7 @@ const audit = require('../admin/auditService');
 const { notify } = require('../collaboration/support');
 const logger = require('../../utils/logger');
 
-const watched = () => String(process.env.POSTPAID_INVITEE_EMAILS || 'testveave@gmail.com').split(',').map((item) => item.trim().toLowerCase()).filter(Boolean);
+const watched = () => String(process.env.POSTPAID_INVITEE_EMAILS || 'testveave@gmail.com,veavetest@gmail.com').split(',').map((item) => item.trim().toLowerCase()).filter(Boolean);
 
 /** @returns {Promise<{ changed: boolean, reason?: string }>} Never throws: an invitation must not fail because of this. */
 async function onInvitation({ inviter, inviteeEmail, invitationId = null }) {

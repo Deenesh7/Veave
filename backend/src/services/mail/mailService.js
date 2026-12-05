@@ -84,7 +84,7 @@ function sendGroupInvitation({ to, inviterName, groupName, groupDescription, rol
   const link = appUrl('/invitations');
   const signup = appUrl(`/register?redirect=${encodeURIComponent('/invitations')}`);
   const expires = new Date(expiresAt).toDateString();
-  const action = isRegistered ? `Open ${link} to accept or decline.` : `Create a free account with this email address at ${signup}, then open ${link} to accept.`;
+  const action = isRegistered ? `Sign in to Veave with this email address and you are added to the group automatically (or open ${link} to accept or decline now).` : `Create a free account with this email address at ${signup}. You are added to the group automatically when you sign up.`;
   const groupRole = role === 'admin' ? 'an admin' : role === 'editor' ? 'an editor' : 'a member';
   const projectRole = projectPermission === 'editor' ? 'an editor' : 'a viewer';
   const what = scope === 'project' ? `the project "${projectName}" (in the group "${groupName}") as ${projectRole}`

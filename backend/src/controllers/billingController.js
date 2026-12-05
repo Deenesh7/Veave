@@ -5,7 +5,7 @@ const AIUsage = require('../models/AIUsage');
 const Payment = require('../models/Payment');
 const logger = require('../utils/logger');
 
-const { PLAN_LIMITS, isUnlimitedPlan, isAdminOnlyPlan, imageEnhanceCredits, limitsFor, resolvePlanName, CREDIT_PRICE_INR, MIN_CREDIT_PURCHASE, MAX_CREDIT_PURCHASE, canBuyExtraCredits, TOKENS_PER_CREDIT } = require('../services/billing/plans');
+const { priceFor, cycleAvailable, normaliseCycle, PLAN_LIMITS, isUnlimitedPlan, isAdminOnlyPlan, imageEnhanceCredits, limitsFor, resolvePlanName, CREDIT_PRICE_INR, MIN_CREDIT_PURCHASE, MAX_CREDIT_PURCHASE, canBuyExtraCredits, TOKENS_PER_CREDIT } = require('../services/billing/plans');
 const { getProjectUsage, hasUnlimitedCredits } = require('../services/billing/usageService');
 
 const razorpay = require('../services/billing/razorpayClient');
@@ -82,6 +82,7 @@ exports.getOverview = async (req, res, next) => {
           name: planName,
           price: limits.price,
           billingCycle: user.subscription?.billingCycle || 'monthly',
+          planEndsAt: user.subscription?.billingCycle === 'yearly' ? (user.subscription?.planEndsAt || null) : null,
           status: user.subscription?.status || 'active',
         },
         credits: {
@@ -186,6 +187,8 @@ exports.changePlan = async (req, res, next) => {
         'subscription.creditsRemaining': kept,
         'subscription.bonusCredits': 0,
         'subscription.renewsAt': renewsAt,
+        'subscription.billingCycle': 'monthly',
+        $unset: { 'subscription.planEndsAt': '' },
       },
       { new: true }
     );
@@ -222,6 +225,7 @@ exports.changePlan = async (req, res, next) => {
 exports.createOrder = async (req, res, next) => {
   try {
     const { plan } = req.body;
+    const billingCycle = normaliseCycle(req.body?.billingCycle);
     const userId = req.user._id;
     const user = await User.findById(userId);
 
@@ -238,14 +242,16 @@ exports.createOrder = async (req, res, next) => {
 
     const limits = PLAN_LIMITS[plan];
     if (isAdminOnlyPlan(plan)) return res.status(403).json({ success: false, error: { message: `${plan} is set up by an administrator and cannot be bought.` } });
-    if (limits.price <= 0) {
+    if (!cycleAvailable(plan, billingCycle)) return res.status(400).json({ success: false, error: { message: `${plan} cannot be bought yearly.` } });
+    const price = priceFor(plan, billingCycle);
+    if (price <= 0) {
       return res.status(400).json({
         success: false,
         error: { message: 'Free tier does not require payment. Use change-plan instead.' },
       });
     }
 
-    const amountInPaise = Math.round(limits.price * 100);
+    const amountInPaise = Math.round(price * 100);
     const receipt = receiptId('rcpt');
 
     const rzp = getRazorpayInstance();
@@ -266,6 +272,7 @@ exports.createOrder = async (req, res, next) => {
           userId: userId.toString(),
           userEmail: user.email,
           plan,
+          billingCycle,
         },
       });
       orderId = order.id;
@@ -281,7 +288,8 @@ exports.createOrder = async (req, res, next) => {
     await Payment.create({
       userId,
       plan,
-      amount: limits.price,
+      billingCycle,
+      amount: price,
       currency: 'INR',
       status: 'created',
       razorpayOrderId: orderId,
@@ -297,6 +305,7 @@ exports.createOrder = async (req, res, next) => {
         keyId: process.env.RAZORPAY_KEY_ID,
         plan,
         planName: plan,
+        billingCycle,
         user: {
           name: user.name,
           email: user.email,

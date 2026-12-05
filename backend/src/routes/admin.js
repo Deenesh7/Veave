@@ -29,7 +29,8 @@ router.get('/users/:id/credits', c.userCredits);
 router.get('/users/:id/notes', c.userNotes);
 router.post('/users/:id/notes', adminSensitiveLimiter, c.addUserNote);
 router.patch('/users/:id/status', adminSensitiveLimiter, c.setUserStatus);
-router.patch('/users/:id/plan', adminSensitiveLimiter, requireFullAdmin, c.setUserPlan);
+// A user's plan decides their credits and limits: only the root administrator may change it.
+router.patch('/users/:id/plan', adminSensitiveLimiter, requireRootAdmin, c.setUserPlan);
 // Roles and administrators: root only, and the root must re-enter their password.
 router.patch('/users/:id/role', adminSensitiveLimiter, requireRootAdmin, requireStepUp, c.setUserRole);
 
@@ -57,6 +58,7 @@ router.post('/templates/:id/versions/:version/images', requireFullAdmin, adminSe
 router.get('/templates/:id/versions/:version/images/:key', requireFullAdmin, c.templateImage);
 router.delete('/templates/:id/versions/:version/images/:key', requireFullAdmin, adminSensitiveLimiter, c.removeTemplateImage);
 
+router.get('/post-paid', requireFullAdmin, c.postPaidOverview);
 router.get('/plans', requireFullAdmin, c.listPlans);
 router.get('/plans/transactions', requireFullAdmin, c.planTransactions);
 router.get('/plans/:name/users', requireFullAdmin, c.planUsers);

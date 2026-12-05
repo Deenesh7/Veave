@@ -980,7 +980,7 @@ exports.modifyDesign = async (req, res, next) => {
     const commandGuidance = commandInfo ? `\n[COMMAND DIRECTIVE - ${commandInfo.name.toUpperCase()}]: ${commandInfo.directive}\n` : '';
 
     const userId = req.user ? req.user.id : null;
-    await projectAccess.requireProjectAccess(projectId, req.user, 'editor');
+    await projectAccess.requireProjectAccess(projectId, req.user, 'editor', { needAi: true });
     let project = await Project.findById(projectId);
     if (!project) {
       return res.status(404).json({ success: false, error: 'Project not found' });
@@ -1777,11 +1777,11 @@ exports.startJob = async (req, res, next) => {
 
     // Modifying an existing project (or continuing one of its conversations) needs edit rights on that project.
     const targetProjectId = projectId || null;
-    if (targetProjectId) await projectAccess.requireProjectAccess(targetProjectId, req.user, 'editor');
+    if (targetProjectId) await projectAccess.requireProjectAccess(targetProjectId, req.user, 'editor', { needAi: true });
     else if (conversationId) {
       const conversationProject = await projectIdForSession(conversationId);
       if (conversationProject) {
-        try { await projectAccess.requireProjectAccess(conversationProject, req.user, 'editor'); }
+        try { await projectAccess.requireProjectAccess(conversationProject, req.user, 'editor', { needAi: true }); }
         catch (accessError) {
           // A new website or clone started from a stale conversation (its project was deleted or is not reachable) just starts a fresh one.
           if (accessError.statusCode === 404 && (type === 'clone' || type === 'generate')) conversationId = null;

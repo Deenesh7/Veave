@@ -7,6 +7,7 @@ const credits = require('../services/admin/adminCreditService');
 const ledger = require('../services/admin/creditLedgerService');
 const templateAdmin = require('../services/admin/adminTemplateService');
 const plans = require('../services/admin/planAdminService');
+const postPaid = require('../services/admin/postPaidAdminService');
 const analytics = require('../services/admin/adminAnalyticsService');
 const settings = require('../services/admin/settingsService');
 const audit = require('../services/admin/auditService');
@@ -100,6 +101,7 @@ exports.templatePreview = wrap(async (req, res) => ok(res, await templateAdmin.p
 /* plans */
 exports.listPlans = wrap(async (req, res) => ok(res, { plans: await plans.list() }));
 exports.updatePlan = wrap(async (req, res) => ok(res, { plan: await plans.update(req.user, req.params.name, req.body || {}, req) }));
+exports.postPaidOverview = wrap(async (req, res) => ok(res, await postPaid.overview(req.query)));
 exports.planUsers = wrap(async (req, res) => ok(res, await plans.users(req.params.name, req.query)));
 exports.planTransactions = wrap(async (req, res) => ok(res, await plans.transactions(req.query)));
 

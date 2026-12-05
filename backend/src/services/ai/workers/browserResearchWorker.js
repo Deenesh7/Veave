@@ -311,6 +311,13 @@ async function runBrowserResearch(input, deps = {}) {
   // Not stored on the job: what a caller that builds its own prompt (the template studio) needs from the pages that were read.
   const tables = [...new Set(session.pages.values())].flatMap((page) => (page.tables || []).map((table) => ({ source: page.finalUrl || page.url, caption: table.caption, header: table.header, rows: table.rows.slice(0, 30) }))).slice(0, 10);
   const discoveredImages = [...images.byUrl.values()].filter((item) => item.valid && item.buffer);
+  // Pictures of this organisation already stored in S3 join the new ones (so they are offered and used first); the new ones are recorded for next time.
+  if (!input.noStore && research.organization.name && !wantsNoImages) {
+    const store = require('../../storage/researchImageStore');
+    const stored = await store.loadImages(research.organization.name);
+    for (const image of stored) if (!discoveredImages.some((item) => item.sha256 === image.sha256)) discoveredImages.push(image);
+    await store.saveManifest(research.organization.name, discoveredImages);
+  }
   return { knowledge, discoveredImages, selectedImages: images.selected, tables, research, researchBlock: buildResearchBlock(research, { maxChars: contentPlan?.pages?.length ? 5000 : 12000 }), planningBrief: [planningBrief(research), contentPlanner.contentBrief(contentPlan)].filter(Boolean).join(' '), contentPlan, contentBlock: contentPlanner.contentBlock(contentPlan), capturedContent: captured, checks, entityLocal, officialUrl: research.organization.officialUrl, analysis, evidence: { verified: book.counts().verified, pages: session.counters.pages } };
 }
 

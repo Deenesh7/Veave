@@ -462,17 +462,25 @@ export const useTemplateStudioStore = create((set, get) => ({
     finally { get().setBusy(`retry:${pageId}`, false); }
   },
 
-  cancelJob: async () => {
+  // The Cancel buttons open a confirmation (rendered by the studio); the job is only stopped when it is confirmed.
+  cancelPrompt: false,
+  cancelJob: () => { if (get().job && !get().busy?.cancel) set({ cancelPrompt: true }); },
+  dismissCancelPrompt: () => { if (!get().busy?.cancel) set({ cancelPrompt: false }); },
+  confirmCancelJob: async () => {
     const job = get().job;
-    if (!job) return;
-    if (!window.confirm('Stop this generation?\n\nYour website stays exactly as it is now. Nothing from this run will be saved.')) return;
+    if (!job || get().busy?.cancel) { set({ cancelPrompt: false }); return; }
+    get().setBusy('cancel', true);
     try {
       const res = await templateSiteService.cancelJob(job.id);
-      set({ job: res.data.job });
       get().stopPolling();
-      await get().refreshPages();
-      get().flash('info', 'The generation was stopped. Your website was not changed.');
-    } catch (error) { get().flash('error', apiMessage(error, 'We couldn\'t stop it just now. If it is almost done it may finish on its own. Please check again in a moment.')); }
+      set({ job: res.data.job, cancelPrompt: false });
+      await get().refreshPages().catch(() => {});
+      get().loadImages?.();
+      get().flash('info', 'Stopped. Your website was not changed.');
+    } catch (error) {
+      set({ cancelPrompt: false });
+      get().flash('error', apiMessage(error, 'We couldn\'t stop it just now. If it is almost done it may finish on its own. Please check again in a moment.'));
+    } finally { get().setBusy('cancel', false); }
   },
 
   // Image Research Preview of the running website generation. The decision is saved on the job; the poll shows the result.
@@ -875,7 +883,7 @@ export const useTemplateStudioStore = create((set, get) => ({
   /** Checks the chosen files, queues them and uploads them one after another (several at once would race on the site's files). */
   // PDF and PowerPoint files do not go to the photo library: they open the document review (a document is read first, nothing is
   // added to the website until the owner has chosen what to use).
-  uploadFiles: (fileList) => {
+  uploadFiles: (fileList, { autoPlace = false } = {}) => {
     const siteId = get().activeSiteId;
     const all = Array.from(fileList || []);
     const documents = all.filter(isDocumentFile);
@@ -891,12 +899,43 @@ export const useTemplateStudioStore = create((set, get) => ({
       known.add(key);
       const problem = validatePhotoFile(file, { allowVideo: true });
       // The page is fixed when the file is chosen: a photo uploaded while the user moves to another page still belongs to the first one.
-      added.push({ key, id: `${key}:${Date.now()}`, file, name: file.name, size: file.size, preview: problem || isVideoFile(file) ? '' : URL.createObjectURL(file), video: isVideoFile(file), status: problem ? 'error' : 'queued', progress: 0, error: problem, invalid: Boolean(problem), pageId: get().activePageId, imageId: null, reused: false });
+      added.push({ key, id: `${key}:${Date.now()}`, file, name: file.name, size: file.size, preview: problem || isVideoFile(file) ? '' : URL.createObjectURL(file), video: isVideoFile(file), status: problem ? 'error' : 'queued', progress: 0, error: problem, invalid: Boolean(problem), pageId: get().activePageId, imageId: null, reused: false, autoPlace });
     }
     if (skipped) get().flash('info', skipped === 1 ? 'That picture is already being uploaded.' : `${skipped} pictures were already being uploaded.`);
     if (!added.length) return;
     set((state) => ({ uploads: [...state.uploads.filter((item) => !added.some((entry) => entry.key === item.key)), ...added] }));
     get().runUploads(siteId);
+  },
+
+  // A picture added from the web is placed by the AI (the section it suits, a size for its shape, and the words that go with it).
+  autoPlace: true,
+  setAutoPlace: (value) => set({ autoPlace: Boolean(value) }),
+  placePhotoWithAI: async (imageId, pageId = null) => {
+    const target = pageId || get().activePageId;
+    const image = get().images.find((item) => item.id === imageId);
+    if (!target || !image || image.kind === 'video') return false;
+    if (get().busy?.regenerate) { get().flash('info', 'Picture saved. Ask the AI to place it when the current update is finished.'); return false; }
+    if (get().activePageId !== target) return false;
+    const instruction = '[AUTO-PLACE PHOTO] Add the attached photo to this page. Choose the section it suits best (or add a new section for it), choose a picture size that suits its shape, and write the heading and text that go with it. Use the photo exactly as attached; do not generate or replace any picture.';
+    get().flash('info', 'Picture saved. The AI is choosing where it fits and writing the content.');
+    return get().regenerate(instruction, [{ path: image.path, placement: '', note: '' }], '');
+  },
+
+  /** A picture from a web address (copied from Google Images, for example): stored on the server and attached to the open page. */
+  addPhotoFromUrl: async (url) => {
+    const siteId = get().activeSiteId;
+    const pageId = get().activePageId;
+    if (!siteId) return false;
+    try {
+      const res = await templateSiteService.uploadPhotoFromUrl(siteId, String(url).trim(), { pageId });
+      const photo = res.data.photo;
+      set((state) => ({ images: state.images.some((image) => image.id === photo.id) ? state.images.map((image) => (image.id === photo.id ? { ...image, ...photo } : image)) : [photo, ...state.images] }));
+      if (pageId) get().toggleImage(photo.id, true, pageId);
+      if (photo.reused) get().flash('info', 'That picture is already in the library.');
+      else if (get().autoPlace && pageId) await get().placePhotoWithAI(photo.id);
+      else get().flash('info', 'Picture saved and added to this page.');
+      return true;
+    } catch (error) { get().flash('error', apiMessage(error, 'That picture could not be added.')); return false; }
   },
 
   /* ---- documents (PDF, PowerPoint) ---- */
@@ -992,6 +1031,7 @@ export const useTemplateStudioStore = create((set, get) => ({
           // A picture that is already in the library is not an error: nothing new was stored, and it is attached to the page it was added from.
           patch(next.id, { status: 'done', progress: 1, imageId: photo.id, reused: Boolean(photo.reused || res.data.reused) });
           if (next.pageId) get().toggleImage(photo.id, true, next.pageId);
+          if (next.autoPlace && get().autoPlace && !photo.reused && !res.data.reused && next.pageId) get().placePhotoWithAI(photo.id, next.pageId);
         } catch (error) {
           if (error?.code === 'ERR_CANCELED' || error?.name === 'CanceledError') { patch(next.id, { status: 'error', error: 'The upload was cancelled.', progress: 0 }); continue; }
           patch(next.id, { status: 'error', progress: 0, error: error?.response?.status === 429 ? 'Too many uploads at once. Wait a moment and try again.' : apiMessage(error, 'The upload failed. Check your connection and try again.'), invalid: error?.response?.status === 400 || error?.response?.status === 413 });

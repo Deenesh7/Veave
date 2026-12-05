@@ -18,6 +18,8 @@ router.get('/:groupId/subgroups', controller.listSubgroups);
 router.post('/:groupId/subgroups', controller.createSubgroup);
 
 router.get('/:groupId/members', controller.listMembers);
+router.post('/:groupId/members', controller.addMember);
+router.get('/:groupId/members/:userId/access', controller.memberAccessOverview);
 router.patch('/:groupId/members/:userId', controller.setMemberRole);
 router.delete('/:groupId/members/:userId', controller.removeMember);
 router.post('/:groupId/members/:userId/approve', controller.approveMember);

@@ -12,6 +12,7 @@ const paymentSchema = new mongoose.Schema({
     required: true,
   },
   kind: { type: String, enum: ['plan', 'credits'], default: 'plan' },
+  billingCycle: { type: String, enum: ['monthly', 'yearly'], default: 'monthly' },
   credits: { type: Number, default: 0 },
   amount: {
     type: Number,

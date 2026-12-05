@@ -109,7 +109,19 @@ async function dehydrateFiles(files = []) {
 
 async function hydrateFile(file) {
   if (file?.content || file?.blob?.provider !== 's3') return { ...file };
-  const result = await getClient().send(new GetObjectCommand({ Bucket: file.blob.bucket, Key: file.blob.key }));
+  let result;
+  try {
+    result = await getClient().send(new GetObjectCommand({ Bucket: file.blob.bucket, Key: file.blob.key }));
+  } catch (error) {
+    // The stored copy is gone (the bucket was removed or renamed, or the object was deleted): say so, instead of a bare server error.
+    if (['NoSuchBucket', 'NoSuchKey', 'NotFound'].includes(error?.name) || error?.$metadata?.httpStatusCode === 404) {
+      const { AppError } = require('../../utils/errors');
+      const missing = new AppError(`This project's files are no longer in storage (${error.name === 'NoSuchBucket' ? `the bucket "${file.blob.bucket}" does not exist` : `${file.path} was not found`}), so it cannot be opened or edited. Restore the files, or point S3_BUCKET at the bucket they were saved in.`, 424);
+      missing.code = 'PROJECT_FILES_MISSING';
+      throw missing;
+    }
+    throw error;
+  }
   const body = await bodyToBuffer(result.Body);
   const sha256 = createHash('sha256').update(body).digest('hex');
   if (file.blob.sha256 && sha256 !== file.blob.sha256) throw new Error(`S3 asset integrity check failed for ${file.path}.`);

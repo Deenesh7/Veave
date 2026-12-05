@@ -207,6 +207,46 @@ const ROLE_OPTIONS = {
   admin: { label: 'Admin', hint: 'Can manage members and projects', icon: Shield },
 };
 
+// What a project admin can decide for one person on one project.
+export const PROJECT_ACCESS_OPTIONS = [
+  { value: 'default', label: 'Same as the group', hint: 'Gets what the group was given on this project' },
+  { value: 'editor', label: 'Edit with AI', hint: 'Can edit and use the AI' },
+  { value: 'editor_no_ai', label: 'Edit without AI', hint: 'Can edit, but cannot use the AI' },
+  { value: 'viewer', label: 'View only', hint: 'Can look, not change' },
+  { value: 'none', label: 'No access', hint: 'Cannot open this project' },
+];
+export const projectAccessLabel = (value) => (PROJECT_ACCESS_OPTIONS.find((o) => o.value === value) || PROJECT_ACCESS_OPTIONS[0]).label;
+
+// The roles as cards shown in full (for popups, where a dropdown list would be cut off by the popup's edge).
+export function RoleCards({ value, onChange, options = ['member', 'editor', 'admin'], label = 'Role' }) {
+  return (
+    <div role="radiogroup" aria-label={label} className="grid gap-2">
+      {options.map((opt) => {
+        const o = ROLE_OPTIONS[opt];
+        const Icon = o.icon;
+        const selected = opt === value;
+        return (
+          <button
+            key={opt}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            onClick={() => onChange(opt)}
+            className={`flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-300 ${selected ? 'border-zinc-900 bg-zinc-50' : 'border-[#E2E5E8] bg-white hover:border-zinc-300'}`}
+          >
+            <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${selected ? 'bg-zinc-900 text-white' : 'bg-zinc-100 text-zinc-600'}`}><Icon className="h-4 w-4" /></span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-semibold text-[#111827]">{o.label}</span>
+              <span className="block text-[11px] text-zinc-500">{o.hint}</span>
+            </span>
+            <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${selected ? 'border-zinc-900 bg-zinc-900' : 'border-zinc-300'}`}>{selected ? <Check className="h-3 w-3 text-white" /> : null}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 // Styled dropdown for choosing a group role (stored values: 'member' = Staff, 'admin').
 export function RoleSelect({ value, onChange, options = ['member', 'editor', 'admin'], label, className = '' }) {
   const [open, setOpen] = useState(false);

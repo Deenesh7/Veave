@@ -80,6 +80,10 @@ export default function SharedProjectBanner() {
         {newerAvailable && <Action onClick={reload} busy={reloading}>Reload latest</Action>}
       </Pill>
     );
+  } else if (probe.access && probe.access.canEdit && probe.access.canUseAi === false && !newerAvailable) {
+    content = (
+      <Pill tone="info" icon={Eye}>You can edit this project, but the AI is turned off for you. Ask a project admin if you need it.</Pill>
+    );
   } else if (newerAvailable) {
     content = (
       <Pill tone="warn" icon={Users}>

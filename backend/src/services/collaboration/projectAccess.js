@@ -41,9 +41,9 @@ async function activeMemberships(userId) {
 async function levelForProject(project, userId) {
   const uid = idOf(userId);
   const ownerId = idOf(project.userId);
-  if (!ownerId) return { level: 'owner', via: 'legacy-ownerless' }; // ownerless projects keep their old behaviour
-  if (!uid) return { level: null, via: null };
-  if (ownerId === uid) return { level: 'owner', via: 'owner' };
+  if (!ownerId) return { level: 'owner', via: 'legacy-ownerless', ai: true }; // ownerless projects keep their old behaviour
+  if (!uid) return { level: null, via: null, ai: false };
+  if (ownerId === uid) return { level: 'owner', via: 'owner', ai: true };
 
   const memberships = await activeMemberships(uid);
   const roleByGroup = new Map(memberships.map((m) => [String(m.groupId), m.role]));
@@ -53,18 +53,29 @@ async function levelForProject(project, userId) {
       { targetType: 'user', userId: asObjectId(uid) },
       ...(memberships.length ? [{ targetType: 'group', groupId: { $in: memberships.map((m) => m.groupId) } }] : [])
     ]
-  }).select('targetType groupId permission').lean();
+  }).select('targetType groupId permission aiAccess override pageIds').lean();
 
   let best = 0;
   let via = null;
+  let ai = false;
+  let managed = false;
   for (const share of shares) {
+    if (share.targetType === 'user' && share.override) continue; // handled below: it replaces the group access
     let rank = LEVELS[share.permission] || 0;
+    let allowsAi = share.aiAccess !== false;
     // Group owners/admins manage the projects shared with their group.
-    if (share.targetType === 'group' && ['owner', 'admin'].includes(roleByGroup.get(String(share.groupId)))) rank = Math.max(rank, LEVELS.admin);
+    if (share.targetType === 'group' && ['owner', 'admin'].includes(roleByGroup.get(String(share.groupId)))) { rank = Math.max(rank, LEVELS.admin); allowsAi = true; managed = true; }
     if (share.targetType === 'group' && roleByGroup.get(String(share.groupId)) === 'editor') rank = Math.max(rank, LEVELS.editor);
+    if (rank >= LEVELS.editor && allowsAi) ai = true;
     if (rank > best) { best = rank; via = share.targetType === 'group' ? { type: 'group', groupId: String(share.groupId) } : { type: 'user' }; }
   }
-  return { level: levelName(best), via };
+  // "This person gets exactly this" (set by a project admin) wins over the group, except for the people who manage the group.
+  const direct = shares.find((share) => share.targetType === 'user' && share.override);
+  if (direct && !managed) {
+    const rank = LEVELS[direct.permission] || 0;
+    return { level: levelName(rank), via: { type: 'user' }, ai: rank >= LEVELS.editor && direct.aiAccess !== false, pageIds: direct.pageIds?.length ? direct.pageIds.map(String) : null };
+  }
+  return { level: levelName(best), via, ai: best >= LEVELS.editor && ai };
 }
 
 /**
@@ -72,17 +83,18 @@ async function levelForProject(project, userId) {
  * Unknown ids, and projects the caller has no access to at all, are both "not found" so ids cannot be probed.
  * A caller that can see the project but lacks the level gets 403.
  */
-async function requireProjectAccess(projectId, user, minLevel = 'viewer', { select = null } = {}) {
+async function requireProjectAccess(projectId, user, minLevel = 'viewer', { select = null, needAi = false } = {}) {
   if (!mongoose.isValidObjectId(projectId)) throw new NotFoundError('Project');
   const userId = user ? idOf(user._id || user.id || user) : null;
   const doc = await Project.findById(projectId).select(select ? `${select} userId revision` : 'userId revision name').lean();
   if (!doc) throw new NotFoundError('Project');
-  const { level, via } = await levelForProject(doc, userId);
+  const { level, via, ai } = await levelForProject(doc, userId);
   if (!level) throw new NotFoundError('Project');
   if (LEVELS[level] < LEVELS[minLevel]) {
     throw new ForbiddenError(minLevel === 'editor' ? 'You have view-only access to this project.' : `This action needs ${minLevel} access to the project.`, 'INSUFFICIENT_PROJECT_ACCESS');
   }
-  return { project: doc, level, via, canEdit: LEVELS[level] >= LEVELS.editor, canManage: LEVELS[level] >= LEVELS.admin, isOwner: level === 'owner' };
+  if (needAi && !ai) throw new ForbiddenError('AI is not turned on for you on this project. Ask a project admin to give you AI access.', 'AI_ACCESS_DISABLED');
+  return { project: doc, level, via, canUseAi: Boolean(ai), canEdit: LEVELS[level] >= LEVELS.editor, canManage: LEVELS[level] >= LEVELS.admin, isOwner: level === 'owner' };
 }
 
 /** Mongo filter for a single project the caller may access at `minLevel`. Throws when access is denied. */
@@ -107,7 +119,11 @@ async function listSharedWithUser(userId) {
     ]
   }).lean();
   const byProject = new Map();
+  const overrides = new Map();
+  const managedProjects = new Set();
   for (const share of shares) {
+    if (share.targetType === 'user' && share.override) { overrides.set(String(share.projectId), LEVELS[share.permission] || 0); continue; }
+    if (share.targetType === 'group' && ['owner', 'admin'].includes(roleByGroup.get(String(share.groupId)))) managedProjects.add(String(share.projectId));
     let rank = LEVELS[share.permission] || 0;
     if (share.targetType === 'group' && ['owner', 'admin'].includes(roleByGroup.get(String(share.groupId)))) rank = Math.max(rank, LEVELS.admin);
     if (share.targetType === 'group' && roleByGroup.get(String(share.groupId)) === 'editor') rank = Math.max(rank, LEVELS.editor);
@@ -115,6 +131,14 @@ async function listSharedWithUser(userId) {
     entry.rank = Math.max(entry.rank, rank);
     if (share.targetType === 'group') entry.groupIds.push(String(share.groupId)); else entry.direct = true;
     byProject.set(String(share.projectId), entry);
+  }
+  for (const [projectId, rank] of overrides) {
+    if (managedProjects.has(projectId)) continue;
+    if (!rank) { byProject.delete(projectId); continue; }
+    const entry = byProject.get(projectId) || { rank: 0, groupIds: [], direct: true };
+    entry.rank = rank;
+    entry.direct = true;
+    byProject.set(projectId, entry);
   }
   return byProject;
 }

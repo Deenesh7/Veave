@@ -94,7 +94,7 @@ export function UserDetailPage() {
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <Btn variant="primary" onClick={() => setDialog('credits')}>Adjust credits</Btn>
-                    <Btn onClick={() => { setPlanChoice(user.plan === 'Post Paid Plan' ? 'Free Tier' : 'Post Paid Plan'); setDialog('plan'); }}>Change plan</Btn>
+                    {admin?.isRootAdmin === true || admin?.isRoot === true ? <Btn onClick={() => { setPlanChoice(user.plan === 'Post Paid Plan' ? 'Free Tier' : 'Post Paid Plan'); setDialog('plan'); }}>Change plan</Btn> : null}
                     {!self ? (user.status === 'suspended'
                       ? <Btn onClick={() => setDialog('restore')}>Restore account</Btn>
                       : <Btn variant="danger" onClick={() => setDialog('suspend')}>Suspend</Btn>) : null}

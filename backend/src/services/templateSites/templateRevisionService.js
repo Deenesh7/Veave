@@ -7,6 +7,7 @@ const TemplatePage = require('../../models/TemplatePage');
 const TemplateRevision = require('../../models/TemplateRevision');
 const TemplateSite = require('../../models/TemplateSite');
 const store = require('./siteFileStore');
+const { ownerRequest } = require('./instructionText');
 const { getPage, idOf } = require('./templateSiteService');
 const { assertNoRunningJob, bumpSite, undoFiles } = require('./templatePageService');
 const { NotFoundError, ConflictError } = require('../../utils/errors');
@@ -17,7 +18,7 @@ const NOT_RESTORED = new Set(['src/App.jsx', 'src/data/site.js', 'package.json']
 async function listRevisions(user, siteId, pageId) {
   const { site, page } = await getPage(user, siteId, pageId);
   const revisions = await TemplateRevision.find({ siteId: site._id, pageId: page._id }).sort({ number: -1 }).select('-files -before').lean();
-  return { page, revisions: revisions.map((revision) => ({ ...revision, current: revision.number === page.currentRevision })) };
+  return { page, revisions: revisions.map((revision) => ({ ...revision, instruction: ownerRequest(revision.instruction), current: revision.number === page.currentRevision })) };
 }
 
 /**

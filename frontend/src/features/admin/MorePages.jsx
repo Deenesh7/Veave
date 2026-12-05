@@ -22,7 +22,7 @@ export function PlansPage() {
             <div className="grid gap-4 lg:grid-cols-3">
               {plans.map((plan) => (
                 <Card key={plan.name} title={<span className="flex items-center gap-2">{plan.name}{plan.customised ? <Badge tone="amber">Customised</Badge> : null}</span>}>
-                  <p className="font-sans text-3xl font-semibold tabular-nums">{plan.price ? `₹${fmt(plan.price)}` : 'Free'}<span className="text-sm text-[#7A7366]">{plan.price ? ' / month' : ''}</span></p>
+                  <p className="font-sans text-3xl font-semibold tabular-nums">{plan.price ? `₹${fmt(plan.price)}` : 'Free'}<span className="text-sm text-[#7A7366]">{plan.price ? ' / year' : ''}</span></p>
                   <dl className="mt-3 space-y-1.5 text-sm">
                     {[['Credits per cycle', fmt(plan.credits)], ['Monthly credits', fmt(plan.monthlyCredits)], ['Yearly credits', fmt(plan.yearlyCredits)], ['Monthly tokens', fmt(plan.monthlyTokens)], ['Projects', fmt(plan.maxProjects)], ['Storage', `${fmt(plan.storageGB)} GB`]].map(([label, value]) => <div key={label} className="flex justify-between"><dt className="text-[#7A7366]">{label}</dt><dd className="font-medium">{value}</dd></div>)}
                   </dl>
