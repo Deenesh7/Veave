@@ -5,7 +5,9 @@ const mongoose = require('mongoose');
 const STATUSES = ['queued', 'fetching', 'reading', 'extracting-text', 'extracting-images', 'processing-tables', 'understanding', 'ready', 'failed', 'cancelled'];
 
 const templateDocumentSchema = new mongoose.Schema({
-  siteId: { type: mongoose.Schema.Types.ObjectId, ref: 'TemplateSite', required: true, index: true },
+  siteId: { type: mongoose.Schema.Types.ObjectId, ref: 'TemplateSite', default: null, index: true },
+  // A document added on the Create page belongs to a document-to-website project instead of a template site (exactly one of the two is set).
+  workflowId: { type: mongoose.Schema.Types.ObjectId, ref: 'DocumentProject', default: null, index: true },
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   name: { type: String, required: true, maxlength: 200 },
   format: { type: String, enum: ['pdf', 'pptx', 'ppt', 'docx', 'doc', 'xlsx', 'xls', 'image', 'html', 'web'], required: true },

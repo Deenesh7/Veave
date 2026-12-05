@@ -89,6 +89,8 @@ const generationJobSchema = new mongoose.Schema({
   usage: { type: mongoose.Schema.Types.Mixed, default: null },
   // Plan approval gate: { state: 'pending'|'approved'|'cancelled', plan, requestedAt, decidedAt }
   approval: { type: mongoose.Schema.Types.Mixed, default: null },
+  // The document-to-website project this job builds from (its approved plan and source content are loaded from there).
+  documentProjectId: { type: mongoose.Schema.Types.ObjectId, ref: 'DocumentProject', default: null, index: true },
   completedAt: {
     type: Date,
     default: null

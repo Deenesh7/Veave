@@ -467,4 +467,63 @@ async function integrate({ user, siteId, docId, pageId, itemIds, note = '', sect
 
 const oneLine = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
 
-module.exports = { create, createFromUrl, ingest, list, get, retry, cancel, remove, assetOf, integrate, present, read, kindOf, schedule, active, engineStatus, TERMINAL };
+/**
+ * A document added on the Create page: stored and read by the same engines as a site's document, but owned by a document-to-website
+ * project (workflowId) and limited to what that workflow supports. The same bytes in the same project are one document.
+ */
+const WORKFLOW_FORMATS = ['pdf', 'pptx'];
+async function ingestForWorkflow({ userId, workflowId, buffer, name, deps = {} }) {
+  if (!Buffer.isBuffer(buffer) || !buffer.length) throw new ValidationError('The file is empty.');
+  if (buffer.length > common.MAX_BYTES) throw new ValidationError(`The document is larger than ${Math.round(common.MAX_BYTES / 1048576)} MB.`);
+  const cleanName = String(name || 'document').replace(/[\\/]/g, '').trim().slice(0, 160) || 'document';
+  let format;
+  try { format = kindOf(buffer, cleanName); } catch { throw new ValidationError('This file is not a readable PDF or PowerPoint (.pptx) file.'); }
+  if (!WORKFLOW_FORMATS.includes(format)) throw new ValidationError(format === 'ppt' ? 'Old .ppt files are not supported here. Save the presentation as .pptx and add it again.' : 'Only PDF and PowerPoint (.pptx) documents can be used to build a website.');
+  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+  const existing = await TemplateDocument.findOne({ workflowId, sha256, deletedAt: null }).sort({ createdAt: -1 });
+  if (existing && existing.status !== 'failed' && existing.status !== 'cancelled') return { doc: existing, reused: true };
+  if (existing) { await retryRecord(existing, deps); return { doc: await TemplateDocument.findById(existing._id), reused: true }; }
+  const fileId = await store.save(buffer, cleanName, { workflowId: String(workflowId), kind: 'original' });
+  const doc = await TemplateDocument.create({ workflowId, userId, name: cleanName, format, mime: MIME[format], size: buffer.length, sha256, fileId, source: { type: 'upload' }, status: 'queued', stage: 'Waiting to start', progress: 1 });
+  schedule(doc._id, deps);
+  return { doc, reused: false };
+}
+
+/** Marks a reading that stopped (the server restarted) as failed so it can be retried instead of looking busy forever. */
+async function settleStale(doc) {
+  if (!TERMINAL.includes(doc.status) && !active.has(String(doc._id)) && Date.now() - new Date(doc.updatedAt).getTime() > STALE_MS) {
+    doc.status = 'failed'; doc.errorCode = 'INTERRUPTED'; doc.error = 'The reading was interrupted. Retry it.'; doc.stage = 'Interrupted';
+    await doc.save();
+  }
+  return doc;
+}
+
+async function retryDocument(doc, deps = {}) {
+  if (!['failed', 'cancelled'].includes(doc.status)) throw new ConflictError('Only a document that failed or was cancelled can be read again.');
+  await retryRecord(doc, deps);
+  return TemplateDocument.findById(doc._id);
+}
+
+async function removeDocument(doc) {
+  const controller = active.get(String(doc._id));
+  if (controller) controller.abort();
+  await dropDerived(doc);
+  if (doc.fileId) await store.remove(doc.fileId);
+  await TemplateDocument.deleteOne({ _id: doc._id });
+}
+
+async function cancelDocument(doc) {
+  if (TERMINAL.includes(doc.status)) return;
+  await TemplateDocument.updateOne({ _id: doc._id }, { $set: { cancelRequested: true } });
+  const controller = active.get(String(doc._id));
+  if (controller) controller.abort(); else await TemplateDocument.updateOne({ _id: doc._id }, { $set: { status: 'cancelled', stage: 'Cancelled' } });
+}
+
+/** Bytes of an extracted picture of a document. */
+async function imageBytes(doc, imageId) {
+  const image = (doc.images || []).find((entry) => entry.id === imageId);
+  if (!image?.fileId) return null;
+  return { buffer: await store.read(image.fileId), record: image };
+}
+
+module.exports = { create, createFromUrl, ingest, list, get, retry, cancel, remove, assetOf, integrate, present, read, kindOf, schedule, active, engineStatus, TERMINAL, ingestForWorkflow, settleStale, retryDocument, removeDocument, cancelDocument, imageBytes, failureOf, FORMAT_LABEL };

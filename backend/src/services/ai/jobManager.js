@@ -2680,17 +2680,29 @@ class JobManager {
             const target = Math.min(1, Math.max(0, Number.parseFloat(process.env.CLONE_MIN_FIDELITY) || 0.9));
             job.stepName = 'Measuring how closely the clone matches the original...';
             await saveJob();
-            const score = (page) => Math.min(page.expectedWords ? page.text : 1, page.expectedImages >= 3 ? page.images : 1, page.expectedColors >= 3 ? page.colors : 1);
             let fidelity = await measureCloneFidelity(updatedFiles, cloneCapture, { signal: validationController.signal });
-            const weak = fidelity.perPage.filter((page) => !page.error && score(page) < target).map((page) => page.path);
+            // When not one picture of any page is recognised, the picture measurement is not working (the pictures are shown, but not matched to the
+            // originals): it must not mark every page as weak, which made the AI rebuild every page for hours without ever being able to improve it.
+            const picturesMeasured = !(fidelity.images === 0 && fidelity.perPage.some((page) => page.expectedImages >= 3));
+            if (!picturesMeasured) logger.warn(`Job ${jobId} fidelity: no picture of any page was recognised, so pictures are left out of the page scores.`);
+            const score = (page) => Math.min(page.expectedWords ? page.text : 1, picturesMeasured && page.expectedImages >= 3 ? page.images : 1, page.expectedColors >= 3 ? page.colors : 1);
+            // The pages that match the original least are recreated first, and only so many (and for so long): the rest keep what the build made.
+            const maxRecreatedPages = Math.max(0, Number.parseInt(process.env.CLONE_FIDELITY_MAX_PAGES, 10) || 6);
+            const recreateBudgetMs = (Number.parseInt(process.env.CLONE_FIDELITY_MAX_MINUTES, 10) || 45) * 60 * 1000;
+            const recreateStartedAt = Date.now();
+            const weakAll = fidelity.perPage.filter((page) => !page.error && score(page) < target).sort((a, b) => score(a) - score(b)).map((page) => page.path);
+            const weak = weakAll.slice(0, maxRecreatedPages);
+            if (weakAll.length > weak.length) logger.info(`Job ${jobId} fidelity: ${weakAll.length} page(s) are below the target; the ${weak.length} weakest are recreated.`);
             const rebuilt = [];
             // 1) The AI recreates each page that is below the target, told exactly what is missing (words, pictures, colours).
             //    The result is kept only when it matches the original better than before.
             const aiRecreated = [];
+            const attempted = new Set(weak);
             const maxRecreations = Math.max(0, Number.parseInt(process.env.CLONE_FIDELITY_AI_PASSES, 10) || 1);
             for (let pass = 0; pass < maxRecreations && weak.length; pass += 1) {
               for (const route of [...weak]) {
                 validationController.signal.throwIfAborted();
+                if (Date.now() - recreateStartedAt > recreateBudgetMs) { logger.info(`Job ${jobId} fidelity: the time set aside for recreating pages is used up.`); break; }
                 const stage = implementationStages.find((item) => item.page.path === route);
                 const before = fidelity.perPage.find((page) => page.path === route);
                 if (!stage || !before) continue;
@@ -2715,10 +2727,12 @@ class JobManager {
                 }
               }
             }
-            // 2) Pages that are still below the target are rebuilt deterministically from the captured source.
-            if (weak.length) {
+            // 2) Pages that are still below the target (the ones the AI did not fix, and the ones it was not asked to recreate) are rebuilt
+            //    deterministically from the captured source. That costs no AI time, so it is done for every one of them.
+            const stillWeak = weakAll.filter((route) => !attempted.has(route) || weak.includes(route));
+            if (stillWeak.length) {
               const siteCss = cloneRouteGuarantee.buildSiteCss(cloneCapture.stylesheets || [], { assets: cloneCapture.assets, localizeCss: (css) => replaceAssetReferences(css, cloneCapture.assets) });
-              for (const route of weak) {
+              for (const route of stillWeak) {
                 const attempt = cloneRouteGuarantee.rebuildRoutes(updatedFiles, capturedPages, [route], { localize: localizeCaptured, assets: cloneCapture.assets, siteCss });
                 if (!attempt.report.some((item) => item.applied)) { logger.warn(`Job ${jobId} fidelity rebuild of ${route} not possible: ${attempt.report[0]?.failure || 'unknown'}`); continue; }
                 const before = fidelity.perPage.find((page) => page.path === route);
