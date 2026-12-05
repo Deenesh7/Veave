@@ -21,6 +21,11 @@ function assetBytesHash(asset) {
   return body ? sha256(Buffer.from(body, 'base64')) : null;
 }
 
+// A placement that has no position on the page (no box, no asset, or an asset that could not be fetched) is only a reference to where the
+// picture was used. The same reference seen twice (for example the same picture found by two scans of one page) is one reference.
+const isFlatReference = (item) => !item.rect || !item.token || item.status === 'unavailable';
+const flatReferenceKey = (item) => ['f', item.page, item.token, item.status, (item.sourceUrls || [])[0], item.source, item.selector, item.element?.tag, item.section?.tag, item.alt].join('|');
+
 /** Lists every duplicate in a capture. An empty list means the capture is clean. */
 function findCaptureDuplicates(capture, { normalizeRoute, origin } = {}) {
   const found = [];
@@ -49,8 +54,8 @@ function findCaptureDuplicates(capture, { normalizeRoute, origin } = {}) {
   const placed = queue.filter((item) => item.rect && item.token && item.status !== 'unavailable');
   group('queue-spot', placed, (item) => [item.page, item.token, item.rect.x, item.rect.documentY, item.rect.width, item.rect.height].join('|'), (item) => ({ id: item.id, page: item.page, source: item.source }));
   group('queue-element', placed.filter((item) => item.selector), (item) => [item.page, item.token, item.selector, item.rect.x, item.rect.documentY].join('|'), (item) => ({ id: item.id, page: item.page, selector: item.selector }));
-  const flat = queue.filter((item) => !item.rect || !item.token || item.status === 'unavailable');
-  group('queue-reference', flat, (item) => ['f', item.page, item.token, item.status, (item.sourceUrls || [])[0], item.source, item.selector, item.element?.tag, item.section?.tag, item.alt].join('|'), (item) => ({ id: item.id, page: item.page, source: item.source }));
+  const flat = queue.filter(isFlatReference);
+  group('queue-reference', flat, flatReferenceKey, (item) => ({ id: item.id, page: item.page, source: item.source }));
   return found;
 }
 
@@ -125,7 +130,15 @@ function enforceUniqueCapture(capture, { normalizeRoute, dedupePlacements, origi
     elementSeen.add(key);
     return true;
   });
-  const assetQueue = byElement.map((item, index) => ({ ...item, order: index }));
+  const referenceSeen = new Set();
+  const byReference = byElement.filter((item) => {
+    if (!isFlatReference(item)) return true;
+    const key = flatReferenceKey(item);
+    if (referenceSeen.has(key)) return false;
+    referenceSeen.add(key);
+    return true;
+  });
+  const assetQueue = byReference.map((item, index) => ({ ...item, order: index }));
   report.collected.queue = (capture.assetQueue || []).length - assetQueue.length;
   const cleanedPages = pages.map((page) => ({ ...page, assetQueue: assetQueue.filter((item) => item.page === page.path) }));
 
