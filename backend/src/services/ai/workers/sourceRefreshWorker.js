@@ -27,7 +27,22 @@ async function recrawlMissingPages({ jobId, project, files, model, signal, onSte
     project, signal, capture: captureWebsite, maxRoutes: crawlLimit,
     exists: (pagePath) => hasRouteDefinition(files, pagePath)
   });
-  const batch = found.missing.slice(0, batchSize);
+  let batch = found.missing.slice(0, batchSize);
+  let capture = found.capture;
+  if (batch.length) {
+    // The discovery crawl also re-downloads every page the project already has, and those images use up the asset budget, so the new
+    // pages would get about half of theirs. Capture just the new pages: they then get the whole budget, as in a first clone.
+    try {
+      await onStep(`Downloading the pages and images of the next ${batch.length} page(s)...`);
+      const targeted = await captureWebsite(project.provenance.sourceUrl, { signal, onlyRoutes: batch.map((page) => page.url).filter(Boolean) });
+      const usable = new Map((targeted.pages || []).filter((page) => page.captureStatus === 'captured' && page.path).map((page) => [page.path, page]));
+      const rebuilt = batch.map((page) => usable.get(page.path)).filter(Boolean);
+      if (rebuilt.length) { batch = rebuilt; capture = targeted; }
+    } catch (error) {
+      if (signal?.aborted || error?.name === 'AbortError' || /^Cancelled$/.test(error?.message)) throw error;
+      logger.warn(`Job ${jobId} targeted capture of the next pages failed (${String(error?.message || error).slice(0, 160)}); using the discovery crawl's copy.`);
+    }
+  }
   if (!batch.length) {
     const failedNote = found.failed.length ? ` ${found.failed.length} page(s) could not be opened (${found.failed.slice(0, 5).map((item) => item.path).join(', ')}).` : '';
     throw new Error(`Crawled the real website again: ${found.totalCaptured} page(s) found, and the project already has all of them.${failedNote} The project was not changed.`);
@@ -41,7 +56,7 @@ async function recrawlMissingPages({ jobId, project, files, model, signal, onSte
     const page = batch[index];
     try {
       const filled = await fillMissingFromRealPage({
-        files: working, source: { page, capture: found.capture }, provenance: { ...project.provenance, routes },
+        files: working, source: { page, capture }, provenance: { ...project.provenance, routes },
         model, signal, treatAsNew: true,
         onStep: (message) => onStep(`Page ${index + 1} of ${batch.length} (${page.path}): ${message}`)
       });
