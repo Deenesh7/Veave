@@ -18,7 +18,7 @@ const sourceRefreshService = require('../../clone/sourceRefreshService');
  * @returns {Promise<{ working, recrawlResult, usage }>} usage is the summed usage of every page built, on top of `usage` passed in
  */
 async function recrawlMissingPages({ jobId, project, files, model, signal, onStep, usage = null, maxNewPages = null, deps }) {
-  const { captureWebsite, hasRouteDefinition, pageExistsInFiles, fillMissingFromRealPage, localizeInternalRouteLinks, sumUsageRecords, logger } = deps;
+  const { captureWebsite, hasRouteDefinition, pageExistsInFiles, fillMissingFromRealPage, recloneRoute = null, localizeInternalRouteLinks, sumUsageRecords, logger } = deps;
   await onStep('Crawling the real website again to find the pages that were missed...');
   const batchSize = Math.max(1, Math.min(25, Number.parseInt(maxNewPages, 10) || Number.parseInt(process.env.SOURCE_RECRAWL_MAX_PAGES, 10) || 8));
   // An explicit batch only needs the crawl to reach that many pages past the ones the project has (plus a margin for pages that fail to open).
@@ -63,6 +63,24 @@ async function recrawlMissingPages({ jobId, project, files, model, signal, onSte
       if (!filled.changed.length || !pageExistsInFiles(filled.files, page.path, { routes })) throw new Error('the page could not be added to the project routes');
       working = filled.files;
       if (filled.usage) totalUsage = sumUsageRecords(totalUsage, filled.usage);
+      // A page written by the model can leave empty boxes where pictures were not available, or miss content. Every new page is measured
+      // against the real page and replaced by the exact rebuild from the capture when that matches the real page better.
+      if (recloneRoute) {
+        try {
+          const checked = await recloneRoute({
+            files: working, source: { page, routePath: page.path, capture }, provenance: { ...project.provenance, routes }, model, signal,
+            onStep: (message) => onStep(`Page ${index + 1} of ${batch.length} (${page.path}): ${message}`)
+          });
+          if (checked.usage) totalUsage = sumUsageRecords(totalUsage, checked.usage);
+          if (checked.changed.length && checked.report?.via && pageExistsInFiles(checked.files, page.path, { routes })) {
+            working = checked.files;
+            logger.info(`Job ${jobId} re-crawl: ${page.path} matched the real page ${Math.round((checked.report.before ?? 0) * 100)}% -> ${Math.round((checked.report.after ?? 0) * 100)}% (${checked.report.via}).`);
+          }
+        } catch (error) {
+          if (signal?.aborted || error?.name === 'AbortError' || /^Cancelled$/.test(error?.message)) throw error;
+          logger.warn(`Job ${jobId} re-crawl could not compare ${page.path} with the real page: ${String(error?.message || error).slice(0, 200)}`);
+        }
+      }
       routes = [...routes, { path: page.path, title: page.title, description: page.description, headings: (page.headings || []).slice(0, 12), sections: (page.sections || []).slice(0, 20).map(({ tag, id, text }) => ({ tag, id, text })) }];
       created.push({ path: page.path, textMissingAfter: filled.report.after.missing, textTotal: filled.report.after.total });
     } catch (error) {

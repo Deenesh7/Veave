@@ -16,10 +16,16 @@ const END = 'veave-visibility-guard:end */';
 const hasCapturedPages = (files) => files.some((f) => f.path === SITE_CSS_PATH) && files.some((f) => typeof f.content === 'string' && f.content.includes('veave-fallback') && /\.(?:jsx?|tsx?)$/.test(f.path));
 
 function routesToCheck(files) {
-  const app = files.find((f) => f.path === 'src/App.jsx');
-  const known = String(app?.content || '').match(/VEAVE_KNOWN_ROUTES\s*=\s*(\[[^\]]*\])/);
-  try { const list = known ? JSON.parse(known[1]) : []; if (list.length) return list.slice(0, 12); } catch { /* fall through */ }
-  return ['/'];
+  const text = String(files.find((f) => f.path === 'src/App.jsx')?.content || '');
+  const cap = Math.max(1, Number.parseInt(process.env.CAPTURED_GUARD_MAX_ROUTES, 10) || 40);
+  const found = new Set();
+  const known = text.match(/VEAVE_KNOWN_ROUTES\s*=\s*(\[[^\]]*\])/);
+  try { for (const route of known ? JSON.parse(known[1]) : []) found.add(route); } catch { /* the marker is optional */ }
+  // Projects whose App.jsx lists its pages as <Route path="..."> (every page rebuilt one by one) have no marker: read the routes themselves,
+  // otherwise only the home page would ever be checked and a hidden gallery on any other page would ship invisible.
+  for (const match of text.matchAll(/<Route\s+path=["']([^"'*:]+)["']/g)) found.add(match[1]);
+  found.add('/');
+  return ['/', ...[...found].filter((route) => route !== '/')].slice(0, cap);
 }
 
 /** Runs inside the rendered page: images that loaded but are invisible or collapsed, with the class selectors to repair. */
@@ -91,7 +97,11 @@ async function ensureCapturedContentVisible(files, { signal, render = null, rout
   const list = routes || routesToCheck(files);
   const measure = async (candidate) => {
     const results = [];
-    for (const route of list) { signal?.throwIfAborted(); results.push(await run(candidate, route)); }
+    for (const route of list) {
+      signal?.throwIfAborted();
+      // One page that cannot be rendered in time (a very long page) must not stop the others from being checked.
+      try { results.push(await run(candidate, route)); } catch (error) { if (signal?.aborted || error?.name === 'AbortError') throw error; }
+    }
     return sum(results);
   };
   const cssOf = (candidate) => candidate.find((f) => f.path === SITE_CSS_PATH);
