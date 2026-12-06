@@ -227,6 +227,15 @@ async function validateBrowser(url, options = {}) {
                   }
                   return;
                 }
+                // A cloned site keeps the real site's embedded players and maps. They are never loaded in this offline sandbox: a frame
+                // (not the page itself) pointing at a known video or map host is answered with an empty document instead of failing the build.
+                let inFrame = false;
+                try { inFrame = Boolean(request.frame().parentFrame()); } catch { /* a request without a frame is not an embed */ }
+                if (type === 'document' && inFrame && /^https:\/\/(?:[\w-]+\.)*(?:youtube(?:-nocookie)?\.com|youtu\.be|vimeo\.com)\/|^https:\/\/(?:www\.)?google\.com\/maps\//i.test(request.url())) {
+                  state.stubbedMedia = (state.stubbedMedia || 0) + 1;
+                  await route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><meta charset="utf-8"><title>embedded media</title>' });
+                  return;
+                }
                 add('external-blocked', `Blocked external ${request.method()} ${request.url()}. Provide a local mock; external dependencies are not validated.`, request.url());
                 await route.abort('blockedbyclient');
                 return;
