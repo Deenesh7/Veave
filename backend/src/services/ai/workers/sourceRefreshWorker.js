@@ -17,15 +17,17 @@ const sourceRefreshService = require('../../clone/sourceRefreshService');
  *  (`mergeOpenRouterUsage` reads the provider's snake_case fields and would count these as zero tokens.)
  * @returns {Promise<{ working, recrawlResult, usage }>} usage is the summed usage of every page built, on top of `usage` passed in
  */
-async function recrawlMissingPages({ jobId, project, files, model, signal, onStep, usage = null, deps }) {
+async function recrawlMissingPages({ jobId, project, files, model, signal, onStep, usage = null, maxNewPages = null, deps }) {
   const { captureWebsite, hasRouteDefinition, pageExistsInFiles, fillMissingFromRealPage, localizeInternalRouteLinks, sumUsageRecords, logger } = deps;
   await onStep('Crawling the real website again to find the pages that were missed...');
+  const batchSize = Math.max(1, Math.min(25, Number.parseInt(maxNewPages, 10) || Number.parseInt(process.env.SOURCE_RECRAWL_MAX_PAGES, 10) || 8));
+  // An explicit batch only needs the crawl to reach that many pages past the ones the project has (plus a margin for pages that fail to open).
+  const crawlLimit = maxNewPages ? (project.provenance?.routes?.length || 0) + batchSize + 5 : null;
   const found = await sourceRefreshService.findMissingPages({
-    project, signal, capture: captureWebsite,
+    project, signal, capture: captureWebsite, maxRoutes: crawlLimit,
     exists: (pagePath) => hasRouteDefinition(files, pagePath)
   });
-  const maxNewPages = Number.parseInt(process.env.SOURCE_RECRAWL_MAX_PAGES, 10) || 8;
-  const batch = found.missing.slice(0, maxNewPages);
+  const batch = found.missing.slice(0, batchSize);
   if (!batch.length) {
     const failedNote = found.failed.length ? ` ${found.failed.length} page(s) could not be opened (${found.failed.slice(0, 5).map((item) => item.path).join(', ')}).` : '';
     throw new Error(`Crawled the real website again: ${found.totalCaptured} page(s) found, and the project already has all of them.${failedNote} The project was not changed.`);
@@ -62,7 +64,7 @@ async function recrawlMissingPages({ jobId, project, files, model, signal, onSte
     usage: totalUsage,
     recrawlResult: {
       routes, siteMap: found.capture.siteMap, created, failures,
-      remaining: found.missing.slice(maxNewPages).map((page) => page.path),
+      remaining: found.missing.slice(batchSize).map((page) => page.path),
       unreachable: found.failed.slice(0, 20), totalCaptured: found.totalCaptured
     }
   };

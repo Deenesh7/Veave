@@ -1972,6 +1972,21 @@ exports.decidePlan = async (req, res, next) => {
 };
 
 /** Asks the running clone job to scrape more pages into the plan that is waiting for approval. */
+// How many pages of the real website a cloned project holds and how many are left: drives the "clone the next pages?" prompt.
+exports.getCloneProgress = async (req, res, next) => {
+  try {
+    const { projectId } = req.params;
+    if (!mongoose.isValidObjectId(projectId)) return res.status(400).json({ success: false, error: 'Invalid project id.' });
+    await projectAccess.requireProjectAccess(projectId, req.user, 'viewer');
+    const project = await Project.findById(projectId).select('provenance.type provenance.sourceUrl provenance.routes.path provenance.coverage.crawlReport.unexplored').lean();
+    if (!project) return res.status(404).json({ success: false, error: 'Project not found.' });
+    res.set('Cache-Control', 'no-store');
+    return res.status(200).json({ success: true, progress: require('../services/clone/sourceRefreshService').cloneProgress(project) });
+  } catch (err) {
+    next(err);
+  }
+};
+
 exports.scrapeMorePlanPages = async (req, res, next) => {
   try {
     const paths = req.body?.paths;

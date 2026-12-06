@@ -32,6 +32,8 @@ export const aiCreationService = {
   getJobStatus: (jobId) => api.get(`/ai/jobs/${jobId}`, jobStatusRequest),
   getActiveJob: (params) => api.get('/ai/jobs/active', { params, ...jobStatusRequest }),
   cancelJob: (jobId) => api.post(`/ai/jobs/${jobId}/cancel`),
+  // For a cloned project: pages built, pages left on the real website, and the size of the next batch.
+  getCloneProgress: (projectId) => api.get(`/ai/projects/${projectId}/clone-progress`),
   // `selectedPaths` is the approved page list; the server re-prices it from its own plan and ignores any client numbers.
   decidePlan: (jobId, decision, selectedPaths) => api.post(`/ai/jobs/${jobId}/decision`, selectedPaths ? { decision, selectedPaths } : { decision }),
   // Image Research Preview: review, change and approve the pictures the research browser found before the website is written.

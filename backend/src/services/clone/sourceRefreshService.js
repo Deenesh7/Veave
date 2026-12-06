@@ -462,6 +462,27 @@ function verifyExpectedOutcome(expected, rendered, before = null) {
  * a larger page budget) and returns the captured pages the project has no page for yet.
  * `exists(path)` tells whether the project already has a page for that path.
  */
+/**
+ * How much of the real website a cloned project already holds, for the "clone the next pages?" prompt.
+ * Built pages come from provenance.routes; pages the first crawl found but did not capture come from the crawl report
+ * (robots-disallowed ones are never offered). Returns { isClone: false } for projects that were not cloned.
+ */
+function cloneProgress(project) {
+  const provenance = project?.provenance;
+  if (!provenance || provenance.type !== 'website-clone' || !provenance.sourceUrl) return { isClone: false };
+  const built = new Set((provenance.routes || []).map((route) => normalizePath(route.path).toLowerCase()));
+  const pending = new Set();
+  for (const item of provenance.coverage?.crawlReport?.unexplored || []) {
+    if (item?.reason === 'robots-disallowed' || !item?.route) continue;
+    let pathname;
+    try { pathname = new URL(item.route, provenance.sourceUrl).pathname; } catch { continue; }
+    const key = normalizePath(pathname).toLowerCase();
+    if (!built.has(key)) pending.add(key);
+  }
+  const batchSize = Math.max(1, Math.min(25, Number.parseInt(process.env.SOURCE_RECRAWL_BATCH, 10) || 10));
+  return { isClone: true, sourceUrl: provenance.sourceUrl, built: built.size, remaining: pending.size, total: built.size + pending.size, batchSize };
+}
+
 async function findMissingPages({ project, signal, capture, exists = () => false, maxRoutes = null }) {
   const provenance = project.provenance;
   const known = new Set((provenance.routes || []).map((route) => normalizePath(route.path).toLowerCase()));
@@ -504,4 +525,4 @@ function localizeUsedAssets(files, changedPaths, assets) {
   return { files: added.length ? [...next, ...added] : next, added };
 }
 
-module.exports = { isRecloneRequest, routeNamedInPrompt, PAGE_NOT_CORRECT, expectedOutcome, verifyExpectedOutcome, focusTerms, findMissingPages, decideSourceRefresh, resolveSourceRoute, sourceUrlForRoute, excerptAroundMissing, readRealSource, localizeUsedAssets };
+module.exports = { cloneProgress, isRecloneRequest, routeNamedInPrompt, PAGE_NOT_CORRECT, expectedOutcome, verifyExpectedOutcome, focusTerms, findMissingPages, decideSourceRefresh, resolveSourceRoute, sourceUrlForRoute, excerptAroundMissing, readRealSource, localizeUsedAssets };

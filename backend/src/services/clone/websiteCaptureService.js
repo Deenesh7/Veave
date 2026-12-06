@@ -1574,6 +1574,7 @@ async function captureWebsite(sourceUrl, { signal, maxRoutes, onlyRoutes = null,
       let lastError = null;
       for (let attempt = 1; attempt <= ROUTE_CAPTURE_ATTEMPTS; attempt += 1) {
         signal?.throwIfAborted();
+        session?.touch();
         if (!pageUsable(holder.page)) await replacePage(holder);
         try {
           await withTimeout(crawlSingleRoute(holder.page, routeIndex), ROUTE_CAPTURE_TIMEOUT_MS, `Capturing ${route} timed out`);

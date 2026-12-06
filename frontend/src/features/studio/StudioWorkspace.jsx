@@ -14,6 +14,7 @@ import { useVisualEditorStore } from '../visual-editor/visualEditorStore';
 import { useProjectStore } from '../../store/projectStore';
 import { useEditorStore } from '../../store/editorStore';
 import { useGenerationJobStore, FAILURE_TITLES } from '../../store/generationJobStore';
+import { CloneMorePagesBanner } from './CloneMorePagesBanner';
 import GenerationNotice from '../../components/dashboard/GenerationNotice';
 import { toast } from '../../store/toastStore';
 
@@ -304,6 +305,28 @@ export function StudioWorkspace() {
     }
   };
 
+  // "Clone the next pages": a re-crawl job on THIS project. The server builds only the pages the project lacks and adds them.
+  const handleCloneMorePages = async (count) => {
+    if (!currentProject?._id) return;
+    setCelebrationVisible(false);
+    setStatusMessage(`Cloning the next ${count} page(s) from the real website...`);
+    try {
+      await startJob({
+        type: 'modify',
+        projectId: currentProject._id,
+        conversationId,
+        prompt: `Clone the next ${count} pages from the real website and add them to this project.`,
+        designSystem: currentProject.settings?.designSystem || 'Modern',
+        model: 'Veave AI',
+        recrawlSite: true,
+        recrawlMaxPages: count,
+      });
+    } catch (err) {
+      console.error('Cloning more pages failed to start:', err);
+      setStatusMessage('Failed to start cloning the next pages. Please try again.');
+    }
+  };
+
   const handlePreviewError = useCallback((previewError) => {
     if (previewError?.previewKey !== previewKey) return;
     const message = String(previewError?.message || 'Unknown preview runtime error');
@@ -537,6 +560,8 @@ export function StudioWorkspace() {
               />
             </div>
           )}
+
+          <CloneMorePagesBanner projectId={currentProject?._id} isGenerating={isGenerating} onConfirm={handleCloneMorePages} />
 
           {/* Celebration Toast when Generation Completes */}
           {celebrationVisible && !runtimeErrorMessage && !terminalJobError && !isGenerating && (

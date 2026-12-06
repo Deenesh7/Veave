@@ -1690,6 +1690,7 @@ class JobManager {
         if (sourceDecision.recrawl) {
           const recrawled = await sourceRefreshWorker.recrawlMissingPages({
             jobId, project, files: updatedFiles, model, signal: validationController.signal, onStep: reportSourceStep, usage: tokenUsage,
+            maxNewPages: job.payload?.recrawlMaxPages || null,
             deps: { captureWebsite, hasRouteDefinition, pageExistsInFiles, fillMissingFromRealPage, localizeInternalRouteLinks, sumUsageRecords, logger }
           });
           const working = recrawled.working;
