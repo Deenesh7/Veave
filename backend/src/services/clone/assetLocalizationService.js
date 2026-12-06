@@ -351,4 +351,81 @@ function localizeInternalRouteLinks(files = [], capture = {}) {
   });
 }
 
-module.exports = { MIME_TYPES, prepareLocalizedAssets, materializeLocalizedAssets, replaceAssetReferences, buildAssetPlacementQueue, localizeGeneratedRemoteImages, removeRemoteStylesheetImports, repairMissingLocalImageReferences, unresolvedAssetTokens, validateLocalizedAssetReferences, localizeInternalRouteLinks };
+/**
+ * After pages are added to an existing clone: menu and footer links that were left as placeholders ("/", "#" or empty) because
+ * their page did not exist yet are pointed at the new page whose name matches the link text, and the new pages are listed in
+ * src/data/routes.js. Only placeholder links are touched; a link that already goes somewhere is never changed.
+ * `pages` are captured pages ({ path, title }). Returns { files, wired: [{ label, path }], listed: [paths] }.
+ */
+function wireNavigationLinks(files = [], pages = []) {
+  const slug = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const targets = [];
+  for (const page of pages) {
+    if (!page?.path || page.path === '/') continue;
+    const keys = new Set([slug(page.path.split('/').filter(Boolean).pop())]);
+    const titleTail = slug(String(page.title || '').split(/\s*[\u2014\u2013|]\s*/).pop());
+    if (titleTail.length > 2) keys.add(titleTail);
+    keys.delete('');
+    targets.push({ path: page.path, keys: [...keys], pathSlug: slug(page.path) });
+  }
+  // A placeholder link takes any unambiguous match. A link that already points at ANOTHER page of the site is only moved when the
+  // link text is exactly the new page's name (a "Conferences" entry that was sent to the Research page).
+  const resolve = (label, current) => {
+    const wanted = slug(label);
+    if (wanted.length < 3) return null;
+    const placeholder = ['', '/', '#'].includes(String(current).trim());
+    const exact = targets.filter((target) => target.keys.includes(wanted));
+    if (exact.length === 1) {
+      if (placeholder) return exact[0].path;
+      return /^\/[^/]/.test(String(current).trim()) && slug(current) !== exact[0].pathSlug ? exact[0].path : null;
+    }
+    if (exact.length > 1 || !placeholder || wanted.length < 6) return null;
+    const loose = targets.filter((target) => target.pathSlug.includes(wanted));
+    return loose.length === 1 ? loose[0].path : null;
+  };
+  const wired = [];
+  const note = (label, target) => { wired.push({ label: label.trim(), path: target }); return target; };
+  let next = files.map((file) => {
+    if (file.encoding === 'base64' || file.blob || !/^src\/.+\.(jsx?|tsx?)$/.test(file.path) || file.path === 'src/data/routes.js') return file;
+    let content = String(file.content || '');
+    const original = content;
+    // ['Label', '/']
+    content = content.replace(/(\[\s*)(['"`])([^'"`\n]{1,60})\2(\s*,\s*)(['"`])([^'"`\n]*)\5(\s*[\],])/g, (match, open, q, label, comma, q2, value, close) => {
+      const target = resolve(label, value);
+      return target ? `${open}${q}${label}${q}${comma}${q2}${note(label, target)}${q2}${close}` : match;
+    });
+    // { label: 'Label', href: '/' } in any property order
+    content = content.replace(/\{[^{}]*\}/g, (block) => {
+      const labelMatch = block.match(/\b(?:label|name|title|text)\s*:\s*(['"`])([^'"`\n]{1,60})\1/);
+      if (!labelMatch) return block;
+      return block.replace(/(\b(?:href|to|path|url|link)\s*:\s*)(['"`])([^'"`\n]*)\2/, (match, key, q, value) => {
+        const target = resolve(labelMatch[2], value);
+        return target ? `${key}${q}${note(labelMatch[2], target)}${q}` : match;
+      });
+    });
+    // <Link to="/">Label</Link> and <a href="#">Label</a>
+    content = content.replace(/(<(?:Link|NavLink|a)\b[^>]*?\b(?:to|href)=)(['"])([^'"]*)\2([^>]*>)\s*([^<{}\n]{1,60}?)\s*</g, (match, head, q, value, tail, label) => {
+      const target = resolve(label, value);
+      return target ? `${head}${q}${note(label, target)}${q}${tail}${label}<` : match;
+    });
+    return content === original ? file : { ...file, content };
+  });
+  const listed = [];
+  next = next.map((file) => {
+    if (file.path !== 'src/data/routes.js' || file.blob) return file;
+    const content = String(file.content || '');
+    const close = content.lastIndexOf('];');
+    if (!/export\s+const\s+routes\s*=\s*\[/.test(content) || close < 0) return file;
+    const missing = pages.filter((page) => page?.path && page.path !== '/' && !content.includes(`'${page.path}'`) && !content.includes(`"${page.path}"`));
+    if (!missing.length) return file;
+    const rows = missing.map((page) => {
+      const label = String(page.title || '').split(/\s*[\u2014\u2013|]\s*/).pop().trim() || page.path;
+      listed.push(page.path);
+      return `  { path: ${JSON.stringify(page.path)}, title: ${JSON.stringify(page.title || label)}, label: ${JSON.stringify(label)}, pageType: ${JSON.stringify(page.pageType || 'other')} },\n`;
+    }).join('');
+    return { ...file, content: `${content.slice(0, close)}${rows}${content.slice(close)}` };
+  });
+  return { files: next, wired, listed };
+}
+
+module.exports = { wireNavigationLinks, MIME_TYPES, prepareLocalizedAssets, materializeLocalizedAssets, replaceAssetReferences, buildAssetPlacementQueue, localizeGeneratedRemoteImages, removeRemoteStylesheetImports, repairMissingLocalImageReferences, unresolvedAssetTokens, validateLocalizedAssetReferences, localizeInternalRouteLinks };

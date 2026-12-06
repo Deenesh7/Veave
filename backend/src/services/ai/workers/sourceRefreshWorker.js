@@ -58,7 +58,12 @@ async function recrawlMissingPages({ jobId, project, files, model, signal, onSte
   }
   if (!created.length) throw new Error(`Found ${found.missing.length} missing page(s) but could not build any: ${failures.map((item) => `${item.path} (${item.reason})`).join('; ')}. The project was not changed.`);
   // Menus and links elsewhere that still point at the real site now go to the new local pages.
-  working = localizeInternalRouteLinks(working, { pages: batch.filter((page) => created.some((item) => item.path === page.path)) });
+  const builtPages = batch.filter((page) => created.some((item) => item.path === page.path));
+  working = localizeInternalRouteLinks(working, { pages: builtPages });
+  // Placeholder menu links ("/") for these pages now go to them, and src/data/routes.js lists them.
+  const wiring = require('../../clone/assetLocalizationService').wireNavigationLinks(working, builtPages);
+  working = wiring.files;
+  if (wiring.wired.length) logger.info(`Job ${jobId} re-crawl pointed ${wiring.wired.length} menu link(s) at the new pages: ${[...new Set(wiring.wired.map((item) => `${item.label} -> ${item.path}`))].join(', ')}`);
   return {
     working,
     usage: totalUsage,
