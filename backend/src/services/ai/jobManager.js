@@ -21,6 +21,7 @@ const lspManager = require('../lsp/lspManager');
 const lspTargeting = require('../lsp/lspTargeting');
 const projectIndexHooks = require('../search/projectIndexHooks');
 const capturedVisibility = require('../clone/capturedVisibility');
+const capturedSpace = require('../clone/capturedSpace');
 const sourceIdentity = require('../clone/sourceIdentity');
 const capturedHtmlView = require('../clone/capturedHtmlView');
 const cloneVisualRepair = require('../clone/cloneVisualRepair');
@@ -3226,6 +3227,25 @@ class JobManager {
         } catch (guardError) {
           if (validationController.signal.aborted || guardError?.name === 'AbortError') throw guardError;
           logger.warn(`Job ${jobId} captured-image visibility check skipped: ${guardError.message}`);
+        }
+      }
+      // The same pages, checked for empty space: pictures the source site sized with JavaScript are filled into their frames, and blocks
+      // that end in space nobody needs are trimmed to their content. Kept only when a second render shows less space and nothing lost.
+      if (process.env.CAPTURED_SPACE_GUARD !== '0' && capturedVisibility.hasCapturedPages(updatedFiles)) {
+        try {
+          job.stepName = 'Checking pages for empty space between pictures and text...';
+          await job.save();
+          const spaced = await capturedSpace.ensureNoDeadSpace(updatedFiles, { signal: validationController.signal });
+          updatedFiles = spaced.files;
+          if (spaced.report) {
+            job.analysis = { ...(job.analysis || {}), deadSpace: { ...spaced.report, applied: Boolean(spaced.applied) } };
+            const left = spaced.report.remaining;
+            if (spaced.applied) logger.info(`Job ${jobId} removed empty space on ${spaced.report.routes} page(s): ${spaced.report.found.undersizedPictures} undersized picture(s) and ${spaced.report.found.emptyBlocks} empty block(s) found, ${left.undersizedPictures} and ${left.emptyBlocks} left.`);
+            if (left.emptyBlocks || left.undersizedPictures) logger.warn(`Job ${jobId} empty space remains after the repair: ${left.emptyBlocks} block(s), ${left.emptyPx}px, ${left.undersizedPictures} undersized picture(s).`);
+          }
+        } catch (spaceError) {
+          if (validationController.signal.aborted || spaceError?.name === 'AbortError') throw spaceError;
+          logger.warn(`Job ${jobId} empty-space check skipped: ${spaceError.message}`);
         }
       }
       // Validate against the REAL website and let the model repair what differs (invisible/missing images, colours, fonts, sizes)
