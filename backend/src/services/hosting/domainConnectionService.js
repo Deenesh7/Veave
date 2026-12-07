@@ -80,6 +80,13 @@ function progressSteps(connection) {
   const current = connection.stage === 'failed' ? STEP_OF[connection.failure?.stage] ?? 0 : STEP_OF[connection.stage] ?? 0;
   // Manual DNS: the records have not been seen yet, so the "Configuring DNS" step is the one waiting for the owner, not a finished one.
   const waitingForOwner = connection.stage === 'dns_pending' && connection.dns?.mode !== 'automatic' && connection.status === 'action_required';
+  // Connected and verified, waiting for the first publish: the ownership step is finished, and the next one waits for the owner's Publish.
+  if (connection.stage === 'verified') {
+    return STEPS.map((step, index) => {
+      const state = index < 2 ? 'done' : index === 2 ? 'action_required' : 'pending';
+      return { key: step.key, label: step.label, state, detail: index === 2 ? 'Ownership is verified. Press Publish Project to build the site and get the DNS record for it.' : stepDetail(connection, step.key, state) };
+    });
+  }
   return STEPS.map((step, index) => {
     let state = connection.stage === 'active' || index < current ? 'done'
       : index === current ? (connection.stage === 'failed' ? 'failed' : connection.status === 'action_required' ? 'action_required' : 'running') : 'pending';
@@ -93,7 +100,7 @@ function headline(connection) {
   if (connection.stage === 'failed') return 'Publishing failed';
   if (connection.status === 'action_required') return 'Action required';
   return {
-    validating_request: 'Validating domain', pending_verification: 'Verifying ownership', verified: 'Ownership verified', configuring_dns: 'Configuring DNS',
+    validating_request: 'Validating domain', pending_verification: 'Verifying ownership', verified: 'Ownership verified. Publish to continue', configuring_dns: 'Configuring DNS',
     dns_pending: 'Waiting for DNS to update', deploying: 'Publishing website', configuring_routing: 'Routing your domain', ssl_pending: 'Configuring HTTPS', checking_health: 'Checking website availability'
   }[connection.stage] || 'Working';
 }
