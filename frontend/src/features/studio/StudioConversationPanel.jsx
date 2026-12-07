@@ -19,7 +19,6 @@ import {
   MousePointerClick
 } from 'lucide-react';
 import { StudioPromptBar } from './StudioPromptBar';
-import ResearchStages from '../../components/dashboard/ResearchStages';
 import { useGenerationJobStore } from '../../store/generationJobStore';
 import { useAuthStore } from '../../store/authStore';
 
@@ -308,7 +307,6 @@ export function StudioConversationPanel({
                   <Loader2 className="w-4 h-4 animate-spin text-zinc-600 shrink-0" />
                   <span className="font-medium">{statusMessage || 'Applying incremental modification...'}</span>
                 </div>
-                <ResearchStages className="px-1 mt-1 w-full" />
               </div>
             )}
 

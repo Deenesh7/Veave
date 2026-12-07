@@ -20,7 +20,7 @@ function createState({ prompt, plan, requirements = [], missingInfo = [], siteNa
     pageFiles.add(base);
     const sectionFiles = new Set();
     return {
-      id: page.id, name: page.name, route: page.route, status: 'pending', retries: 0, file: `src/pages/${base}.jsx`,
+      id: page.id, name: page.name, navLabel: page.navLabel || page.name, inMenu: page.inMenu !== false, route: page.route, status: 'pending', retries: 0, file: `src/pages/${base}.jsx`,
       sections: page.sections.map((section) => {
         let name = `${pascal(page.name)}${pascal(section.heading || section.id)}`.slice(0, 60);
         while (sectionFiles.has(name)) name = `${name}2`;

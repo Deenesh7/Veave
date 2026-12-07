@@ -59,7 +59,6 @@ export function StudioWorkspace() {
   const setCurrentStep = setLocalStep;
   const setStatusMessage = setLocalStatusMessage;
 
-  const [generationPhase, setGenerationPhase] = useState(1);
   const [userPrompt, setUserPrompt] = useState('');
   const [isFeedOpen, setIsFeedOpen] = useState(true);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -469,7 +468,7 @@ export function StudioWorkspace() {
           {/* Progressive Skeleton when actively generating new layout */}
           {isGenerating && files.length === 0 ? (
             <StudioProgressiveSkeleton
-              phase={generationPhase}
+              progress={jobProgress}
               currentStepName={statusMessage}
             />
           ) : viewMode === 'split' ? (

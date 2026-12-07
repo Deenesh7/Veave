@@ -2,30 +2,17 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Loader2, CheckCircle2, AlertCircle, ExternalLink, XCircle, Rocket, Pencil } from 'lucide-react';
 import { documentProjectService, errorMessage } from '../../services/documentProjectService';
+import BuildingView from './BuildingView';
 
 /** What the generation job is really doing (its own step text, progress and section counts), and what became of it. */
 export default function GenerationView({ project, onChange, onError, onReview }) {
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
-  const job = project.generation;
   const last = (project.generations || [])[(project.generations || []).length - 1];
   const check = last?.contentCheck;
   const run = async (action) => { setBusy(true); try { onChange(await action()); } catch (failure) { onError(errorMessage(failure)); } finally { setBusy(false); } };
 
-  if (project.status === 'generating') {
-    const sections = job?.sections;
-    return (
-      <div className="mx-auto w-full max-w-2xl p-4 sm:p-8">
-        <div className="flex items-center gap-3"><Loader2 className="h-6 w-6 animate-spin text-zinc-900" /><h2 className="text-lg font-semibold text-zinc-900">Building your website</h2></div>
-        <p className="mt-3 text-sm text-zinc-800" aria-live="polite">{job?.stepName || project.stage}</p>
-        <div className="mt-3 h-2 overflow-hidden rounded-full bg-zinc-100" role="progressbar" aria-valuenow={job?.progress ?? 0} aria-valuemin={0} aria-valuemax={100}><div className="h-full bg-emerald-600 transition-all" style={{ width: `${job?.progress ?? 5}%` }} /></div>
-        <p className="mt-1 text-xs text-zinc-500">{job?.progress ?? 0}%{sections ? ` · ${sections.completed} of ${sections.total} sections written` : ''}{job?.pages ? ` · ${job.pages.completed} of ${job.pages.total} pages complete` : ''}</p>
-        {job?.validation?.stage && <p className="mt-1 text-xs text-zinc-500">Checking: {job.validation.stage}</p>}
-        <p className="mt-4 text-xs text-zinc-500">The approved plan is being built. You can leave this page; the work continues and you can come back from “Continue where you stopped”.</p>
-        <button type="button" disabled={busy} onClick={() => run(() => documentProjectService.cancelGeneration(project.id))} className="mt-5 inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D5D9DE] px-4 text-xs font-medium text-zinc-700 hover:bg-zinc-50"><XCircle className="h-4 w-4" />Cancel generation</button>
-      </div>
-    );
-  }
+  if (project.status === 'generating') return <BuildingView project={project} busy={busy} onCancel={() => run(() => documentProjectService.cancelGeneration(project.id))} />;
 
   if (project.status === 'completed') {
     return (

@@ -504,9 +504,9 @@ async function syncGeneration(project) {
 async function generationProgress(project) {
   if (!project.jobId) return null;
   const GenerationJob = require('../../models/GenerationJob');
-  const job = await GenerationJob.findOne({ jobId: project.jobId }).select('status progress step stepName error errorCode deepSummary stages analysis.stages validation.status validation.stage').lean();
+  const job = await GenerationJob.findOne({ jobId: project.jobId }).select('status progress step stepName error errorCode deepSummary stages analysis.stages validation.status validation.stage deepGeneration.shell deepGeneration.pages').lean();
   if (!job) return null;
-  return { jobId: project.jobId, status: job.status, progress: job.progress, stepName: job.stepName, error: job.error || null, errorCode: job.errorCode || null, sections: job.deepSummary?.sections || null, pages: job.deepSummary?.pages || null, stages: job.analysis?.stages || null, validation: job.validation ? { status: job.validation.status, stage: job.validation.stage } : null };
+  return { jobId: project.jobId, status: job.status, progress: job.progress, stepName: job.stepName, error: job.error || null, errorCode: job.errorCode || null, sections: job.deepSummary?.sections || null, pages: job.deepSummary?.pages || null, shell: job.deepGeneration?.shell?.status || null, pageList: (job.deepGeneration?.pages || []).map((page) => ({ id: page.id, name: page.name, route: page.route, status: page.status, sections: (page.sections || []).map((section) => ({ id: section.id, heading: section.heading, status: section.status })) })), stages: job.analysis?.stages || null, validation: job.validation ? { status: job.validation.status, stage: job.validation.stage } : null };
 }
 
 async function cancelGeneration(user, id) {

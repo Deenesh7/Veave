@@ -215,7 +215,7 @@ async function build({ project, index, deps = {} }) {
         sourceBySection[key] = `${own.length ? own.map((entry) => `[${index.documents[entry.item.doc - 1]?.format === 'pptx' ? 'slide ' : 'PDF p.'}${entry.item.page}] ${entry.line}`).join('\n\n') : '(no text from the document for this section)'}${optional}${missing}${cta}${note}${count > 1 ? `\n(This is part ${part + 1} of ${count} of the section "${section.heading || section.type}": write only this part.)` : ''}`;
       }
     });
-    pages.push({ id: pageId, name: clip(page.title, 40), route: pageRoute, purpose: clip(page.objective, 200), sections });
+    pages.push({ id: pageId, name: clip(page.title, 40), navLabel: clip(page.navLabel || page.title, 24), inMenu: page.showInNav !== false, route: pageRoute, purpose: clip(page.objective, 200), sections });
   }
 
   const palette = plan.design?.palette || {};
