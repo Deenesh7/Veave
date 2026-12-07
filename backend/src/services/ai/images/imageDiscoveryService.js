@@ -270,7 +270,7 @@ async function generateMissing({ plan, missing, site, signal, existingPaths = ne
   const sharp = require('sharp');
   const crypto = require('node:crypto');
   const limit = Math.max(0, Number.parseInt(process.env.IMAGE_AI_FALLBACK_MAX, 10) || gen.maxImages());
-  const wanted = missing.filter((item) => item.code !== 'timeout').slice(0, limit);
+  const wanted = missing.slice(0, limit);
   if (!wanted.length) return [];
   stage('image_generation', { slots: wanted.length });
   const out = [];
@@ -485,7 +485,12 @@ async function replaceAsset(asset, { requirement = null, exclude = [], ...option
   const taken = options.taken || { sha256: new Set(), hashes: [] };
   const result = await fulfilSlot(req, { cfg, env: options.env || process.env, signal: options.signal, taken, download: options.download || remoteImageLocalizer.downloadPublicImage,
     search: options.search || ((query, opts) => searchTopic(query, { ...opts, env: opts.env || options.env || process.env })), scope: asset.jobId, excludeHashes: new Set(exclude), vision: options.vision || null, ask: options.ask || null, site: options.site || {} });
-  if (!result.ok) return result;
+  if (!result.ok) {
+    // The website search found nothing usable: the image model makes the replacement.
+    const [made] = await generateMissing({ plan: { requirements: [req], industry: options.site?.industry }, missing: [{ slot: req.slot, code: result.missing?.code }], site: options.site || {}, signal: options.signal, scope: asset.jobId });
+    if (!made) return result;
+    return { ok: true, asset: { ...made.asset, path: asset.path, publicPath: asset.publicPath, replacedFrom: asset.sourceUrl }, file: { ...made.file, path: asset.path } };
+  }
   return { ok: true, asset: { ...result.asset, path: asset.path, publicPath: asset.publicPath, replacedFrom: asset.sourceUrl }, file: { ...result.file, path: asset.path } };
 }
 
