@@ -47,6 +47,9 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
   const [ownDomain, setOwnDomain] = useState('');
   const [domainState, setDomainState] = useState(null);   // the custom-domain workflow, reported by the domain section
   const [hydrated, setHydrated] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
   const [ownWww, setOwnWww] = useState(true);
   // A domain typed into the box means "publish on my domain too"; an empty box means the Veave address only.
   const customOn = ownDomain.trim().length > 0;
@@ -130,8 +133,21 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
   };
 
   const autoReady = dnsMode === 'manual' || dnsAccounts.some((account) => account.provider === dnsMode && account.connected);
+  // Connect comes first: the domain must be connected and its ownership verified before Publish is allowed.
+  const typedHost = ownDomain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  const connectedHere = Boolean(domainState?.domain) && (domainState.domain === typedHost || domainState.apex === typedHost);
+  const domainVerified = connectedHere && Boolean(domainState?.verification?.verifiedAt);
+  const handleConnect = async () => {
+    setConnecting(true); setConnectError('');
+    try {
+      await hostingService.connectDomain(projectId, typedHost, { includeWww: ownWww, dnsMode });
+      setReloadKey((key) => key + 1);
+    } catch (error) {
+      setConnectError(error?.response?.data?.message || error?.response?.data?.error?.message || error?.message || 'Could not connect the domain.');
+    } finally { setConnecting(false); }
+  };
   const customValid = !customOn || (ownDomain.trim().length >= 4 && domainSupport.available && autoReady);
-  const canPublish = Boolean(projectId) && !busy && !isPublishing && !loading && customValid;
+  const canPublish = Boolean(projectId) && !busy && !isPublishing && !loading && customValid && (!customOn || domainVerified);
   // "Published" means a visitor can open it: the Veave address answers, or the custom domain passed DNS and HTTPS. Never earlier.
   const domainActive = domainState?.stage === 'active';
   const reachable = (isLive && site?.subdomainEnabled !== false) || domainActive;
@@ -210,6 +226,14 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
             <div className="space-y-2">
               <label className="flex items-center gap-2 text-[11px] text-zinc-600 cursor-pointer"><input type="checkbox" checked={ownWww} onChange={(event) => setOwnWww(event.target.checked)} disabled={isPublishing} /> Also connect www (root domains only)</label>
               <DnsSetupPicker value={dnsMode} onChange={setDnsMode} onAccounts={setDnsAccounts} disabled={isPublishing} />
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={handleConnect} disabled={connecting || isPublishing || !customValid || connectedHere}
+                  className="px-3.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-black text-white text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1.5">
+                  {connecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}{connectedHere ? 'Connected' : 'Connect'}
+                </button>
+                <span className="text-[11px] text-zinc-500">{domainVerified ? 'Ownership verified. You can publish now.' : connectedHere ? 'Add the DNS record shown below. Publish unlocks once Veave verifies it.' : 'Step 1: connect the domain. Step 2: publish.'}</span>
+              </div>
+              {connectError && <p className="text-[11px] text-rose-700" role="alert">{connectError}</p>}
               <p className="text-[11px] text-zinc-500">You never enter server addresses. Veave shows each step as it is confirmed; the domain counts as published only after DNS and HTTPS both work.</p>
             </div>
           )}
@@ -296,7 +320,7 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
         </div>
       )}
 
-      {(customOn || domainState?.domain) && <DomainSection projectId={projectId} hideConnectForm onChange={setDomainState} />}
+      {(customOn || domainState?.domain) && <DomainSection projectId={projectId} hideConnectForm reloadKey={reloadKey} onChange={setDomainState} />}
 
       {/* Actions */}
       <div className="flex items-center justify-between pt-2 border-t border-[#DDE2E5] gap-2">

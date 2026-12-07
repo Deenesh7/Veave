@@ -12,6 +12,15 @@ const { MIME_TYPES, replaceAssetReferences, prepareLocalizedAssets } = require('
 const MAX_CONTEXT_HTML = 60000;
 const MAX_CONTEXT_ASSETS = 40;
 
+// A project cloned from a website, or a copy of one (a duplicate keeps where it came from in `origin`): both can be compared with the real site.
+const isCloneProvenance = (provenance) => Boolean(provenance && (provenance.type === 'website-clone' || provenance.origin === 'website-clone') && provenance.sourceUrl);
+
+// Words that say nothing about WHICH page is meant: every request has them and many paths contain them ("new-page-86", "page-2").
+const ROUTE_NOISE = new Set(['page', 'pages', 'new', 'site', 'website', 'web', 'the', 'this', 'that', 'content', 'contents', 'missing', 'because', 'some', 'again', 'clone', 'reclone', 'cloned', 'cloning', 'real', 'original', 'from', 'please', 'all', 'with', 'and', 'for', 'not', 'are', 'was', 'its', 'has', 'have', 'had', 'section', 'sections', 'part', 'parts', 'link', 'links', 'image', 'images', 'text', 'logo', 'button', 'buttons', 'redo', 'rerun', 'capture', 'build', 'create', 'recrawl', 'incomplete', 'incorrect', 'wrong', 'broken', 'fix']);
+const routeTokensOf = (value = '') => new Set([...tokensOf(value)].filter((token) => !ROUTE_NOISE.has(token) && !/^\d+$/.test(token)));
+/** How well a route matches the words of a request: whole distinctive words only, longer words count more (so "faculty" beats a shared word). */
+const routeScore = (route, wanted) => [...routeTokensOf(`${route.path} ${route.title || ''}`)].filter((token) => wanted.has(token)).reduce((sum, token) => sum + token.length, 0);
+
 const normalizePath = (value = '') => String(value).split(/[?#]/)[0].replace(/\/+$/, '') || '/';
 const tokensOf = (value = '') => new Set(String(value).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((token) => token.length > 2));
 
@@ -40,10 +49,18 @@ function isRecloneRequest(prompt = '') {
 }
 /** The page the request names ("about page", "the placement page"), by matching its words against the known routes. */
 function routeNamedInPrompt(routes, prompt) {
-  const wanted = tokensOf(prompt);
+  // The page named exactly as its address reads ("new page 4", "faculty profile", "research 1") wins over any word matching.
+  const spoken = ` ${String(prompt || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
+  const exact = routes
+    .filter((route) => normalizePath(route.path) !== '/')
+    .map((route) => ({ route, phrase: normalizePath(route.path).replace(/^\//, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() }))
+    .filter((item) => item.phrase.length >= 3 && spoken.includes(` ${item.phrase} `))
+    .sort((a, b) => b.phrase.length - a.phrase.length)[0];
+  if (exact) return exact.route.path;
+  const wanted = routeTokensOf(prompt);
   const best = routes
     .filter((route) => normalizePath(route.path) !== '/')
-    .map((route) => ({ route, score: [...tokensOf(`${route.path} ${route.title || ''}`)].filter((token) => wanted.has(token)).length }))
+    .map((route) => ({ route, score: routeScore(route, wanted) }))
     .filter((item) => item.score > 0)
     .sort((a, b) => b.score - a.score)[0];
   if (best) return best.route.path;
@@ -52,7 +69,7 @@ function routeNamedInPrompt(routes, prompt) {
 
 async function decideSourceRefresh({ prompt = '', payload = {}, project = null, ask = null } = {}) {
   const provenance = project?.provenance;
-  if (!provenance || provenance.type !== 'website-clone' || !provenance.sourceUrl) return { use: false, route: null };
+  if (!isCloneProvenance(provenance)) return { use: false, route: null };
   if (payload?.refreshFromSource === false) return { use: false, route: null };
   const routes = (provenance.routes || []).filter((route) => route?.path);
   if (payload?.recrawlSite === true) return { use: false, route: null, recrawl: true };
@@ -91,13 +108,10 @@ function resolveSourceRoute({ prompt = '', provenance = {}, chosenRoute = null, 
   const routes = (provenance.routes || []).filter((route) => route?.path);
   const direct = knownRoute(routes, chosenRoute) || knownRoute(routes, aiRoute) || knownRoute(routes, viewingRoute);
   if (direct) return direct;
-  const wanted = tokensOf(prompt);
+  const wanted = routeTokensOf(prompt);
   const best = routes
     .filter((route) => normalizePath(route.path) !== '/')
-    .map((route) => {
-      const own = tokensOf(`${route.path} ${route.title || ''}`);
-      return { route, score: [...own].filter((token) => wanted.has(token)).length };
-    })
+    .map((route) => ({ route, score: routeScore(route, wanted) }))
     .filter((item) => item.score > 0)
     .sort((a, b) => b.score - a.score)[0];
   return best?.route.path || knownRoute(routes, '/') || '/';
@@ -469,7 +483,7 @@ function verifyExpectedOutcome(expected, rendered, before = null) {
  */
 function cloneProgress(project) {
   const provenance = project?.provenance;
-  if (!provenance || provenance.type !== 'website-clone' || !provenance.sourceUrl) return { isClone: false };
+  if (!isCloneProvenance(provenance)) return { isClone: false };
   const built = new Set((provenance.routes || []).map((route) => normalizePath(route.path).toLowerCase()));
   const pending = new Set();
   for (const item of provenance.coverage?.crawlReport?.unexplored || []) {
@@ -525,4 +539,5 @@ function localizeUsedAssets(files, changedPaths, assets) {
   return { files: added.length ? [...next, ...added] : next, added };
 }
 
-module.exports = { cloneProgress, isRecloneRequest, routeNamedInPrompt, PAGE_NOT_CORRECT, expectedOutcome, verifyExpectedOutcome, focusTerms, findMissingPages, decideSourceRefresh, resolveSourceRoute, sourceUrlForRoute, excerptAroundMissing, readRealSource, localizeUsedAssets };
+module.exports = {
+  isCloneProvenance, cloneProgress, isRecloneRequest, routeNamedInPrompt, PAGE_NOT_CORRECT, expectedOutcome, verifyExpectedOutcome, focusTerms, findMissingPages, decideSourceRefresh, resolveSourceRoute, sourceUrlForRoute, excerptAroundMissing, readRealSource, localizeUsedAssets };

@@ -231,7 +231,22 @@ function registerArrayRoute(source, routePath, name) {
  * Registers a route in App.jsx. Supports <Routes>/<Route>, an object route table ({ '/a': A }) and an array of route
  * objects. Returns the new source, or null if the file uses a routing style this cannot extend safely.
  */
+/**
+ * An app may route many pages through one list: ['about', 'faculty-profile', ...].map((path) => <Route path={'/' + path} element={<ContentPage/>}/>).
+ * A route registered for a page of its own is never reached while that list still holds it (the first match wins), so the page the owner
+ * sees stays the generic template. The path is taken out of such lists.
+ */
+function dropFromRouteLists(source, routePath) {
+  const bare = routePath.replace(/^\//, '');
+  return source.replace(/\[((?:\s*['"][^'"\n]+['"]\s*,?)+)\s*\](?=\s*\.map\()/g, (match, inner) => {
+    const items = [...inner.matchAll(/['"]([^'"\n]+)['"]/g)].map((entry) => entry[1]);
+    const kept = items.filter((item) => item !== routePath && item !== bare);
+    return kept.length === items.length ? match : `[${kept.map((item) => JSON.stringify(item)).join(',')}]`;
+  });
+}
+
 function registerRoute(source, routePath, name) {
+  source = dropFromRouteLists(source, routePath);
   const jsxRoute = `<Route path="${routePath}" element={<${name} />} />`;
   // The route may already be registered with something that renders nothing (an empty element, a placeholder). Point
   // that registration at the new component instead of adding a second one, which would never match.
@@ -266,7 +281,7 @@ function capturedHtmlOf(page) {
 /** Gives image containers back the height they had on the source page (see data-veave-h in the capture) as a minimum. */
 function applyMeasuredBoxes(html) {
   return String(html).replace(/<([a-z][a-z0-9]*)\b[^>]*\bdata-veave-h=["'](\d+)["'][^>]*>/gi, (tag, name, height) => {
-    const rule = `min-height:${Math.min(Number(height), 5000)}px;`;
+    const rule = `--veave-box:${Math.min(Number(height), 5000)}px;min-height:${Math.min(Number(height), 5000)}px;`;
     return /\sstyle=(["'])/i.test(tag)
       ? tag.replace(/\sstyle=(["'])/i, (match, quote) => ` style=${quote}${rule}`)
       : tag.replace(new RegExp(`<${name}\\b`, 'i'), `<${name} style="${rule}"`);
@@ -277,38 +292,74 @@ function applyMeasuredBoxes(html) {
  * Makes captured HTML safe to embed in a clone: no document-level tags, and no image/media that is not a downloaded local
  * asset (remote URLs and assets that were never captured would break the clone's own asset rules).
  */
-function cleanCapturedHtml(html, assets = []) {
+function cleanCapturedHtml(html, assets = [], { unrecovered = [] } = {}) {
   const local = new Set(assets.map((asset) => asset.publicPath).filter(Boolean));
   const isLocal = (value) => local.has(String(value || '').split(/[?#]/)[0]) || /^data:image\//i.test(value || '');
   let out = String(html)
     .replace(/<(?:link|meta|base)\b[^>]*>/gi, '')
     .replace(/<title\b[\s\S]*?<\/title>/gi, '');
-  // <img>/<source>/<video> whose source is not a local asset are removed.
-  out = out.replace(/<(img|source|video|audio)\b[^>]*?>/gi, (tag) => {
+  // <img>/<source>/<video> whose source is not a local asset are removed (and reported: the owner is told what could not be recovered).
+  out = out.replace(/<(img|source|video|audio)\b[^>]*?>/gi, (tag, name) => {
     const src = (tag.match(/\b(?:src|poster)\s*=\s*["']([^"']*)["']/i) || [])[1];
-    return !src || isLocal(src) ? tag : '';
+    if (!src || isLocal(src)) return tag;
+    unrecovered.push({ kind: name.toLowerCase(), src: src.slice(0, 200), alt: (tag.match(/\balt\s*=\s*["']([^"']*)["']/i) || [])[1] || '' });
+    return '';
   });
   // remote or missing images referenced from inline styles
-  out = out.replace(/url\(\s*["']?([^"')\s]+)["']?\s*\)/gi, (match, ref) => (isLocal(ref) ? match : 'none'));
+  out = out.replace(/url\(\s*["']?([^"')\s]+)["']?\s*\)/gi, (match, ref) => {
+    if (isLocal(ref)) return match;
+    unrecovered.push({ kind: 'background', src: String(ref).slice(0, 200), alt: '' });
+    return 'none';
+  });
   // links into the original site's static folders are not pages
   out = out.replace(/\bhref\s*=\s*["'](\/assets\/[^"']*)["']/gi, (match, ref) => (isLocal(ref) ? match : 'href="#"'));
-  return out.replace(/\b(?:src|poster)\s*=\s*["'](https?:\/\/[^"']+)["']/gi, '');
+  out = out.replace(/\b(?:src|poster)\s*=\s*["'](https?:\/\/[^"']+)["']/gi, '');
+  return unrecovered.length ? collapseEmptiedBoxes(out, unrecovered) : out;
+}
+
+/**
+ * A picture container keeps the height it had on the real page (see applyMeasuredBoxes). When its picture could not be recovered the container
+ * is empty: it must not stay behind as a blank rectangle. Containers that still hold text, media, a control or a background are left alone.
+ */
+function collapseEmptiedBoxes(html, unrecovered) {
+  try {
+    const { parseHTML } = require('linkedom');
+    const { document } = parseHTML(`<!doctype html><html><body>${html}</body></html>`);
+    let collapsed = 0;
+    for (const element of document.querySelectorAll('[style*="--veave-box"]')) {
+      const style = element.getAttribute('style') || '';
+      const content = String(element.textContent || '').trim() || element.querySelector('img,video,picture,svg,canvas,iframe,input,button,a,audio') || /url\((?!['"]?none)/i.test(style) || element.querySelector('[style*="url("]');
+      if (content) continue;
+      element.setAttribute('style', style.replace(/--veave-box:[^;]*;?/g, '').replace(/min-height:[^;]*;?/g, ''));
+      collapsed += 1;
+    }
+    unrecovered.collapsed = collapsed;
+    return collapsed ? document.body.innerHTML : html;
+  } catch {
+    return html;
+  }
 }
 
 /**
  * Does the application shell (App and the layout components it renders, not the pages) draw its own header, navigation or
  * footer? If it does, a rebuilt page must not repeat them; if it does not, the page keeps the original ones.
  */
+// A shell draws chrome when it (or a layout component it imports) renders a native <header>, <nav> or <footer>, or a component whose name
+// says so (HeaderNavbar, TopNavigationBar, SiteFooter, NavMenu...). The old check knew only a few exact names, so a differently named
+// header went unnoticed and the rebuilt page kept ITS header as well: two headers, two logos.
+const CHROME_TAG = /<(?:header|nav|footer)\b/;
+const CHROME_COMPONENT = /<[A-Z]\w*(?:Header|Navbar|NavBar|Navigation|NavMenu|MainNav|TopBar|AppBar|Masthead|Footer)\w*\b/;
 function shellHasChrome(files) {
-  const chrome = /<(?:Header|SiteHeader|TopBar|Navbar|NavBar|Navigation|MainNav|Footer|SiteFooter)\b/;
   const app = files.find(isAppFile);
   if (!app) return false;
   const aiProtocol = require('./aiProtocol');
   const layoutPaths = aiProtocol.relatedRepairPaths(files, new Set([app.path]), { maxImports: 40, maxImporters: 0 })
-    .filter((filePath) => !/^src\/pages\//.test(filePath));
+    .filter((filePath) => !/^src\/pages\//.test(filePath) && !/\/(?:pages|routes)\//.test(filePath));
   return [app.path, ...layoutPaths].some((filePath) => {
     const file = files.find((item) => item.path === filePath);
-    return file && file.encoding !== 'base64' && chrome.test(String(file.content || ''));
+    if (!file || file.encoding === 'base64' || !/\.(?:jsx?|tsx?)$/i.test(file.path)) return false;
+    const source = String(file.content || '');
+    return CHROME_TAG.test(source) || CHROME_COMPONENT.test(source);
   });
 }
 
@@ -327,12 +378,17 @@ function isDedicatedComponent(files, componentPath) {
 }
 
 /** Creates (or replaces) the page component for a route from the captured source and registers it. */
-function buildCapturedRoute(files, page, { localize = (html) => html, assets = [], siteCss = null } = {}) {
+function buildCapturedRoute(files, page, { localize = (html) => html, assets = [], siteCss = null, stripChrome = false } = {}) {
   const rawHtml = capturedHtmlOf(page);
-  let html = cleanCapturedHtml(localize(sanitizeCapturedHtml(applyMeasuredBoxes(rawHtml), { keepChrome: Boolean(siteCss) && !shellHasChrome(files) })), assets);
+  const unrecovered = [];
+  let html = cleanCapturedHtml(localize(sanitizeCapturedHtml(applyMeasuredBoxes(rawHtml), { keepChrome: Boolean(siteCss) && !stripChrome && !shellHasChrome(files) })), assets, { unrecovered });
   // Same renaming as the site CSS received (see capturedCss.CLASS_PREFIX), so the two keep matching and Tailwind cannot interfere.
   if (siteCss) html = capturedCss.prefixHtmlClasses(html);
-  if (stripTags(html).length < 120) return { files, applied: false, reason: 'captured content too small' };
+  // A page that really has little text (the real page is nearly empty) is still rebuilt: leaving the generic template page there would keep invented text.
+  const realTextLength = String(page.data?.fullText || '').replace(/\s+/g, ' ').trim().length;
+  // (The app's own header and footer carry the page's chrome; what is left of a really small page is small, and that is what the real page shows.)
+  const smallButReal = realTextLength > 100 && (stripChrome || shellHasChrome(files));
+  if (stripTags(html).length < (smallButReal ? 0 : 120)) return { files, applied: false, reason: 'captured content too small' };
   let existing = findRouteComponentPath(files, page.path);
   // Several routes can render one component (a shared placeholder, a generic page with a title prop). Rewriting that file
   // for one route would replace the others' content, so such routes each get a component of their own.
@@ -360,7 +416,7 @@ function buildCapturedRoute(files, page, { localize = (html) => html, assets = [
   const css = next.find((file) => file.path === 'src/index.css');
   if (css && !String(css.content).includes('.veave-fallback')) next = next.map((file) => (file === css ? { ...file, content: `${css.content}\n${baseCss}` } : file));
   else if (!css) next = [...next, { path: 'src/index.css', content: baseCss, language: 'css', encoding: 'utf8' }];
-  return { files: next, applied: true, componentPath, created: !existing, styled: Boolean(siteCss) };
+  return { files: next, applied: true, componentPath, created: !existing, styled: Boolean(siteCss), unrecovered };
 }
 
 /** The site's CSS made local and scoped to rebuilt pages, or null when none was captured. */
@@ -399,7 +455,7 @@ function ensureCapturedRoutes(files, pages, { metrics = new Map(), localize, ass
 }
 
 /** Rebuilds the named routes from the captured source whatever they currently render (used when a page does not match the original). */
-function rebuildRoutes(files, pages, routes, { localize, assets = [], siteCss = null, originUrl } = {}) {
+function rebuildRoutes(files, pages, routes, { localize, assets = [], siteCss = null, originUrl, stripChrome = false } = {}) {
   // An app already under the engine route layer is not table-style: registering a route in it would put an object into its
   // list of known paths and the page would never show. Such apps take the page as an override of that route instead.
   const appFile = files.find(isAppFile);
@@ -410,8 +466,8 @@ function rebuildRoutes(files, pages, routes, { localize, assets = [], siteCss = 
   let working = files;
   const report = [];
   for (const page of pages.filter((item) => item.captureStatus === 'captured' && routes.includes(item.path))) {
-    const result = buildCapturedRoute(working, page, { localize, assets, siteCss });
-    report.push({ route: page.path, reason: 'low-fidelity', applied: result.applied, created: Boolean(result.created), styled: Boolean(result.styled), component: result.componentPath || null, failure: result.applied ? null : result.reason });
+    const result = buildCapturedRoute(working, page, { localize, assets, siteCss, stripChrome });
+    report.push({ route: page.path, reason: 'low-fidelity', applied: result.applied, created: Boolean(result.created), styled: Boolean(result.styled), component: result.componentPath || null, unrecovered: result.unrecovered || [], failure: result.applied ? null : result.reason });
     if (result.applied) working = result.files;
   }
   return { files: working, report };
@@ -850,4 +906,4 @@ function appendRevealRules(files, selectors) {
   return { files: files.map((file) => (file.path === SITE_CSS_PATH ? { ...file, content: `${file.content}\n/* shown by the rebuilt page (hidden until a script ran on the source site) */\n${rules}\n` } : file)), added: rules.split('\n').length };
 }
 
-module.exports = { installRouteLayer, upgradeRouteLayer, overrideRoutes, normalizeWindowLocationRouting, wrapAppWithKnownRoutes, retargetHomeCatchAll, replaceTableEntry, hasDuplicateTableKey, honourTableCatchAll, appendRevealRules, applyMeasuredBoxes, shellHasChrome, buildSiteCss, ensureCatchAllRoute, hasCatchAll, usesPlaceholder, cleanCapturedHtml, ensureCapturedRoutes, rebuildRoutes, buildCapturedRoute, registerRoute, addImport, pascal, MIN_VISIBLE_TEXT };
+module.exports = { dropFromRouteLists, installRouteLayer, upgradeRouteLayer, overrideRoutes, normalizeWindowLocationRouting, wrapAppWithKnownRoutes, retargetHomeCatchAll, replaceTableEntry, hasDuplicateTableKey, honourTableCatchAll, appendRevealRules, applyMeasuredBoxes, shellHasChrome, buildSiteCss, ensureCatchAllRoute, hasCatchAll, usesPlaceholder, cleanCapturedHtml, ensureCapturedRoutes, rebuildRoutes, buildCapturedRoute, registerRoute, addImport, pascal, MIN_VISIBLE_TEXT };

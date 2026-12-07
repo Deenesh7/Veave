@@ -149,7 +149,6 @@ const handlers = {
       return;
     }
     const site = await loadSite(c);
-    if (!site) { fail(c, 'The project is no longer published.', deps, { recoverable: false }); return; }
     const record = deps.verification.challengeRecord(c);
     const target = await endpoint(c, site, deps);
 
@@ -182,7 +181,7 @@ const handlers = {
     if (c.dns.authorized) {
       waitFor(c, backoff(deps, c.retries, 15000, 5 * 60 * 1000), deps, { message: `${result.reason} Waiting for DNS to propagate.` });
     } else {
-      const instructions = planner.manualInstructions(c, target, record);
+      const instructions = planner.manualInstructions(c, site ? target : {}, record);
       waitFor(c, 60000, deps, { status: 'action_required', message: result.reason, action: {
         type: 'add-dns-records', message: `Add these records at ${c.dns.provider && c.dns.provider !== 'unknown' ? c.dns.provider : 'your DNS provider'}. Ownership is verified automatically as soon as the TXT record is visible.`, records: instructions } });
     }
@@ -201,6 +200,8 @@ const handlers = {
       if (error.code === 11000 || error.code === 'LOST') { fail(c, 'This domain is already connected to another project. Disconnect it there first.', deps, { recoverable: false }); return; }
       throw error;
     }
+    // Connect comes before Publish: once ownership is proven, wait here until the site has been published.
+    if (!(await loadSite(c))) { c.status = 'in_progress'; c.actionRequired = null; c.lastError = 'Domain verified. Publish the project to take it live.'; c.nextRunAt = new Date(deps.now().getTime() + 30000); return; }
     moveTo(c, 'configuring_dns', deps);
   },
 

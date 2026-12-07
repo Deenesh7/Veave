@@ -189,7 +189,7 @@ async function connect({ projectId, userId, hostname: input, includeWww = true, 
   const effectiveCanonical = target.kind === 'apex' && wantWww ? canonical : 'none';
 
   const site = await PublishedSite.findOne({ projectId, userId });
-  if (!site) throw new ValidationError('Publish the project first, then connect a domain.');
+  // No site yet is fine: connecting comes first (ownership is proven), and publishing afterwards takes the domain live.
 
   // Another project already holds a VERIFIED claim on any of these hostnames.
   const holder = await DomainConnection.findOne({ hostnames: { $in: hostnames }, claimed: true, live: true, projectId: { $ne: projectId } }).select('userId projectId hostname').lean();
@@ -213,7 +213,7 @@ async function connect({ projectId, userId, hostname: input, includeWww = true, 
   }
 
   const connection = new DomainConnection({
-    userId, projectId, siteId: site._id, hostname: target.hostname, apex: target.apex, kind: target.kind,
+    userId, projectId, siteId: site?._id || null, hostname: target.hostname, apex: target.apex, kind: target.kind,
     includeWww: wantWww, canonical: effectiveCanonical, hostnames,
     verification: { method: 'dns-txt', nonce: verification.newNonce(), expiresAt: new Date(Date.now() + domainConfig().verifyTtlMs) },
     dns: { confirmReplace: Boolean(confirmReplace), preference },

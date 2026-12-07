@@ -13,6 +13,8 @@ const fidelityAudit = require('../../clone/fidelityAudit');
 const assetManifestLib = require('../../clone/assetManifest');
 const { measureCloneFidelity } = require('../../clone/cloneFidelity');
 const { inspectRenderedPreview } = require('../targetRenderVerifier');
+const structuralAudit = require('../../clone/structuralAudit');
+const { inspectLivePage } = require('../../clone/websiteCaptureService');
 const { replaceAssetReferences, localizeInternalRouteLinks, validateLocalizedAssetReferences } = require('../../clone/assetLocalizationService');
 const { withTransientRetry } = require('../jobSupport/retry');
 const { mergeOpenRouterUsage } = require('../jobSupport/usage');
@@ -434,6 +436,33 @@ function createRealPageFill({ generateSequentialClonePage, cloneHelpers }) {
     report.before = before;
     let best = { files, score: before ?? -1, via: null };
 
+    // The real page is the reference for the structure as well: headers, logos, buttons, repeated groups (profiles), empty boxes, text.
+    const structural = { before: null, candidates: [] };
+    let liveOriginal = null;
+    const audit = async (candidateFiles) => {
+      try {
+        const result = await structuralAudit.auditRoute({ files: candidateFiles, routePath, originUrl: source.url || source.page?.url, assets: capture.assets || [], signal, original: liveOriginal, deps: { inspectRenderedPreview, inspectLivePage } });
+        liveOriginal = result.original;
+        return result;
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error;
+        return { ok: null, error: String(error.message).slice(0, 200), blocking: [], advisory: [], issues: [] };
+      }
+    };
+    const brief = (result) => (result ? { ok: result.ok, error: result.error || null, blocking: (result.blocking || []).map(({ kind, message, expected, actual, samples, labels }) => ({ kind, message, expected, actual, samples, labels })), advisory: (result.advisory || []).map(({ kind, message }) => ({ kind, message })), text: result.text || null, summary: result.summary || null } : null);
+    // A candidate is ranked by how well it matches the real page's words, pictures and colours, less a penalty for each structural problem.
+    const rank = (fidelity, result) => (fidelity ?? -1) - 0.04 * ((result?.blocking || []).length);
+    const consider = async (candidateFiles, fidelity, via, extra = {}) => {
+      const result = await audit(candidateFiles);
+      structural.candidates.push({ via, fidelity, ...brief(result) });
+      const candidate = { files: candidateFiles, score: fidelity ?? -1, via, structure: result, ...extra };
+      if (fidelity !== null && rank(fidelity, result) >= rank(best.score, best.structure) && (via !== best.via)) best = candidate;
+      return { result, candidate };
+    };
+    await onStep(`Comparing the structure of ${routePath} with the real page...`);
+    best.structure = await audit(files);
+    structural.before = brief(best.structure);
+
     // 1) Rebuild from the captured source: exact content and images, the site's own styling.
     await onStep(`Re-cloning ${routePath} from the real website...`);
     try {
@@ -444,30 +473,44 @@ function createRealPageFill({ generateSequentialClonePage, cloneHelpers }) {
       const assetFiles = imageAssets.filter((asset) => asset.localPath && asset.content).map((asset) => ({ path: asset.localPath, content: asset.content, language: 'binary', encoding: 'base64' }));
       const present = new Set(files.map((file) => file.path));
       const withAssets = [...files, ...assetFiles.filter((file) => !present.has(file.path))];
-      const built = cloneRouteGuarantee.rebuildRoutes(withAssets, [page], [routePath], { localize, assets: imageAssets, siteCss });
-      // Keep only the new pictures the rebuilt page (or the site CSS) really uses.
-      const textNow = built.files.filter((file) => file.encoding !== 'base64' && typeof file.content === 'string' && (!present.has(file.path) || file.content !== files.find((old) => old.path === file.path)?.content)).map((file) => file.content).join('\n');
-      const rebuilt = { ...built, files: built.files.filter((file) => file.encoding !== 'base64' || present.has(file.path) || textNow.includes(file.path.replace(/^public/, ''))) };
+      const build = (stripChrome) => {
+        const built = cloneRouteGuarantee.rebuildRoutes(withAssets, [page], [routePath], { localize, assets: imageAssets, siteCss, stripChrome });
+        // Keep only the new pictures the rebuilt page (or the site CSS) really uses.
+        const textNow = built.files.filter((file) => file.encoding !== 'base64' && typeof file.content === 'string' && (!present.has(file.path) || file.content !== files.find((old) => old.path === file.path)?.content)).map((file) => file.content).join('\n');
+        return { ...built, files: built.files.filter((file) => file.encoding !== 'base64' || present.has(file.path) || textNow.includes(file.path.replace(/^public/, ''))) };
+      };
+      let rebuilt = build(false);
       const applied = rebuilt.report.some((item) => item.applied);
       if (!applied) report.steps.push({ step: 'rebuild-from-capture', applied: false, reason: rebuilt.report[0]?.failure || 'not possible' });
       else {
+        report.unrecovered = rebuilt.report.flatMap((item) => item.unrecovered || []);
         const after = await measure(rebuilt.files);
         report.steps.push({ step: 'rebuild-from-capture', applied: true, score: after });
-        if (after !== null && after >= best.score) best = { files: rebuilt.files, score: after, via: 'rebuild-from-capture' };
+        let { result } = await consider(rebuilt.files, after, 'rebuild-from-capture');
+        // The page brought its own header (or both the desktop and the phone one) into an app that has one: rebuild it without.
+        if (result.blocking?.some((issue) => ['header-duplicated', 'logo-duplicated'].includes(issue.kind))) {
+          await onStep(`Removing the duplicated header of ${routePath}...`);
+          rebuilt = build(true);
+          if (rebuilt.report.some((item) => item.applied)) {
+            const stripped = await measure(rebuilt.files);
+            report.steps.push({ step: 'rebuild-without-duplicate-header', applied: true, score: stripped });
+            result = (await consider(rebuilt.files, stripped, 'rebuild-without-duplicate-header')).result;
+          }
+        }
       }
     } catch (error) {
       if (signal?.aborted || error?.name === 'AbortError') throw error;
       report.steps.push({ step: 'rebuild-from-capture', applied: false, reason: String(error.message).slice(0, 200) });
     }
 
-    // 2) Still below the target (or no rebuild possible): the cloner's own AI page builder recreates the page.
-    if (best.score < target) {
+    // 2) Still below the target, or still structurally wrong: the cloner's own AI page builder recreates the page.
+    if (best.score < target || (best.structure?.blocking || []).length) {
       try {
         const filled = await fillMissingFromRealPage({ files: best.files, source: { page, capture }, provenance, model, signal, treatAsNew: true, onStep });
         if (filled.usage) usage = filled.usage;
         const after = await measure(filled.files);
         report.steps.push({ step: 'ai-recreate', applied: filled.changed.length > 0, score: after });
-        if (after !== null && filled.changed.length && after > best.score) best = { files: filled.files, score: after, via: 'ai-recreate' };
+        if (filled.changed.length) await consider(filled.files, after, 'ai-recreate');
       } catch (error) {
         if (signal?.aborted || error?.name === 'AbortError' || /^Cancelled$/.test(error?.message)) throw error;
         report.steps.push({ step: 'ai-recreate', applied: false, reason: String(error.message).slice(0, 200) });
@@ -475,6 +518,9 @@ function createRealPageFill({ generateSequentialClonePage, cloneHelpers }) {
     }
     report.after = best.score < 0 ? null : best.score;
     report.via = best.via;
+    // A page that is structurally worse than the one it replaces is not accepted (the previous page stays).
+    if (best.via && (best.structure?.blocking || []).length > (structural.before?.blocking || []).length) { report.rejected = 'The new page had more structural problems than the current one.'; best = { files, score: before ?? -1, via: null, structure: null }; report.via = null; }
+    report.validation = { before: structural.before, after: brief(best.structure) || structural.before, chosen: best.via, candidates: structural.candidates, unrecovered: report.unrecovered || [] };
     const original = new Map(files.map((file) => [file.path, file.content]));
     const changed = best.files.filter((file) => original.get(file.path) !== file.content);
     return { files: best.files, changed, report, usage };

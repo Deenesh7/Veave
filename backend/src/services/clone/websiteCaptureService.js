@@ -1923,12 +1923,17 @@ async function captureWebsite(sourceUrl, { signal, maxRoutes, onlyRoutes = null,
  * through so lazy and reveal-on-scroll content is painted, then measured. Same network safety rules as the crawler.
  */
 async function snapshotLivePage(sourceUrl, { signal, timeoutMs = 60000 } = {}) {
+  return inspectLivePage(sourceUrl, { signal, timeoutMs, inspect: pageSnapshot, argument: { maxTexts: 2500, maxImages: 1500 } });
+}
+
+/** Opens ONE live page the same way (scrolled through so lazy content is painted) and returns whatever `inspect` measures inside it. */
+async function inspectLivePage(sourceUrl, { signal, timeoutMs = 60000, inspect, argument = null, viewport = { width: 1440, height: 900 } } = {}) {
   const url = await validatePublicUrl(sourceUrl);
   signal?.throwIfAborted();
   const browser = await launchChromium({ browserType: chromium });
   try {
     const context = await browser.newContext({
-      viewport: { width: 1440, height: 900 }, serviceWorkers: 'block', acceptDownloads: false, ignoreHTTPSErrors: true,
+      viewport, serviceWorkers: 'block', acceptDownloads: false, ignoreHTTPSErrors: true,
       userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
     });
     const validatedHosts = new Set();
@@ -1955,10 +1960,10 @@ async function snapshotLivePage(sourceUrl, { signal, timeoutMs = 60000 } = {}) {
       window.scrollTo({ top: 0, behavior: 'instant' });
     });
     await page.waitForTimeout(800);
-    return await page.evaluate(pageSnapshot, { maxTexts: 2500, maxImages: 1500 });
+    return await page.evaluate(inspect, argument);
   } finally {
     await browser.close().catch(() => {});
   }
 }
 
-module.exports = { parseRobots, isRobotsDisallowed, normalizeAssetType, markDuplicatePages, dedupePlacements, fetchReferencedAssets, isFragmentArtifact, crawlUntilCaptured, CLONE_ROUTE_LIMIT, snapshotLivePage, captureLinkedDocuments, extractStructuredData, resolveRouteLimit, captureWebsite, captureViewportScreenshot, analyzeRenderedPage, extractSourcePage, prefetchDiscoveredAssets, validatePublicUrl, isPrivateAddress, normalizeRoute, prioritizeDiscoveredRoutes, selectCapturedAssets, navigateForCapture, classifyPage, linkPriority, canonicalAssetIdentity, isTrackingAssetUrl, buildSiteMap, discoverSitemapLinks };
+module.exports = { inspectLivePage, parseRobots, isRobotsDisallowed, normalizeAssetType, markDuplicatePages, dedupePlacements, fetchReferencedAssets, isFragmentArtifact, crawlUntilCaptured, CLONE_ROUTE_LIMIT, snapshotLivePage, captureLinkedDocuments, extractStructuredData, resolveRouteLimit, captureWebsite, captureViewportScreenshot, analyzeRenderedPage, extractSourcePage, prefetchDiscoveredAssets, validatePublicUrl, isPrivateAddress, normalizeRoute, prioritizeDiscoveredRoutes, selectCapturedAssets, navigateForCapture, classifyPage, linkPriority, canonicalAssetIdentity, isTrackingAssetUrl, buildSiteMap, discoverSitemapLinks };

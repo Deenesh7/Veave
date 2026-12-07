@@ -52,7 +52,8 @@ const { repairBlankSpace } = require('./blankSpaceRepair');
 const { resolveEditRoute } = require('../layout/editRoute');
 const { isBlankRoute, applyFallbackPage, capturedTextLength } = require('./blankPageFallback');
 const { scaffoldReactProject, createTemplateCandidate } = require('../project/reactScaffolder');
-const { captureWebsite, snapshotLivePage, resolveRouteLimit, validatePublicUrl, normalizeRoute, dedupePlacements, buildSiteMap } = require('../clone/websiteCaptureService');
+const structuralAudit = require('../clone/structuralAudit');
+const { captureWebsite, snapshotLivePage, inspectLivePage, resolveRouteLimit, validatePublicUrl, normalizeRoute, dedupePlacements, buildSiteMap } = require('../clone/websiteCaptureService');
 const cloneSelection = require('../clone/cloneSelection');
 const { materializeLocalizedAssets, replaceAssetReferences, localizeGeneratedRemoteImages, removeRemoteStylesheetImports, repairMissingLocalImageReferences, unresolvedAssetTokens, validateLocalizedAssetReferences, localizeInternalRouteLinks } = require('../clone/assetLocalizationService');
 const { GSAP_ANIMATION_RULES } = require('./prompts/gsapRules');
@@ -387,6 +388,15 @@ async function requestGeneratedCodeRepair(files, diagnostics, model, systemToken
 }
 
 const SOURCE_EXTENSIONS_FOR_REPAIR = /\.(?:jsx?|tsx?)$/;
+
+/** The text the real page has of its own (its header, navigation and footer are the app shell's): a page that really has almost none is not "blank" when the clone has almost none. */
+function realMainTextLength(page) {
+  try {
+    const { sanitizeCapturedHtml, stripTags } = require('./blankPageFallback');
+    const html = ((page?.extraction?.html || '') || (page?.extraction?.htmlSections || []).map((section) => section.html).join('\n')).replace(/<title\b[\s\S]*?<\/title>/gi, '');
+    return stripTags(sanitizeCapturedHtml(html, { keepChrome: false })).replace(/\s+/g, ' ').trim().length;
+  } catch { return undefined; }
+}
 
 async function resolveSystemTokens(prompt, designSystem = 'Modern', options = {}) {
   const { customTokens, paletteId, userId } = options;
@@ -1196,7 +1206,7 @@ class JobManager {
       let browserResearch = null;
       let researchProgress = null;
       // New sites are researched from the request; an edit of an existing site only when the instruction needs real facts or pictures.
-      const researchForEdit = isIncremental && !cloneCapture && !template && !image && !prototypeStyle && !prototypeFromUrl && Boolean(prompt) && promptResearch.editNeedsResearch(prompt, project?.name);
+      const researchForEdit = isIncremental && !cloneCapture && !template && !image && !prototypeStyle && !prototypeFromUrl && Boolean(prompt) && promptResearch.editNeedsResearch(prompt, project?.name) && !sourceRefreshService.isRecloneRequest(prompt);
       let editResearchContext = '';
       if (!documentBuild && (compositionEligible || researchForEdit) && canAskModel && String(process.env.BROWSER_RESEARCH || 'true').toLowerCase() !== 'false') {
         // The in-memory job keeps a copy too: other stages rewrite `job.analysis` as a whole, and a later save must not drop the research record.
@@ -1735,7 +1745,7 @@ class JobManager {
           await job.save();
           recloned = { route: sourceRefresh.routePath, report: rebuilt.report };
           if (rebuilt.usage) tokenUsage = sumUsageRecords(tokenUsage, rebuilt.usage);
-          if (!rebuilt.changed.length || !rebuilt.report.via) throw new Error(`Cloned ${sourceRefresh.routePath} again from the real website, but the result did not match the real page better than the current page (${rebuilt.report.before === null ? 'unmeasured' : `${Math.round(rebuilt.report.before * 100)}%`} now), so the project was not changed.`);
+          if (!rebuilt.changed.length || !rebuilt.report.via) throw new Error(`Cloned ${sourceRefresh.routePath} again from the real website, but the result did not match the real page better than the current page (${rebuilt.report.before === null ? 'unmeasured' : `${Math.round(rebuilt.report.before * 100)}%`} now), so the project was not changed.${rebuilt.report.rejected ? ` ${rebuilt.report.rejected}` : ''}${(rebuilt.report.validation?.before?.blocking || []).length ? ` Structural problems that remain: ${rebuilt.report.validation.before.blocking.slice(0, 3).map((issue) => issue.message).join(' ')}` : ''}`);
           updatedFiles = rebuilt.files;
           ({ generatedChanges, appliedOperations, generatedAppCode } = editEngineResult.describeSourceChanges({ originalFiles: project.files, files: updatedFiles, changed: rebuilt.changed, previousAppCode }));
           const repairedClone = await sourceRefreshWorker.repairRecloned({
@@ -1746,9 +1756,14 @@ class JobManager {
               return completion;
             },
             onState: async (note) => { await GenerationJob.updateOne({ jobId, status: 'processing' }, { $set: { stepName: note } }).catch(() => {}); },
-            deps: { capturedVisibility, cloneVisualRepair, incrementalValidation, fidelityAudit, inspectRenderedPreview, snapshotLivePage, logger }
+            deps: { capturedVisibility, cloneVisualRepair, incrementalValidation, fidelityAudit, inspectRenderedPreview, snapshotLivePage, logger, structuralAudit, inspectLivePage }
           });
           updatedFiles = repairedClone.files;
+          if (repairedClone.validation) {
+            recloned.validation = repairedClone.validation;
+            rebuilt.report.finalValidation = repairedClone.validation;
+            await GenerationJob.updateOne({ jobId }, { $set: { 'analysis.recloneValidation': repairedClone.validation, 'analysis.reclone.finalValidation': repairedClone.validation } }).catch(() => {});
+          }
           if (repairedClone.repair) {
             recloned.repair = repairedClone.repair;
             await GenerationJob.updateOne({ jobId }, { $set: { 'analysis.recloneRepair': recloned.repair } }).catch(() => {});
@@ -3083,7 +3098,7 @@ class JobManager {
       let visualSummary = '';
       // A request about empty space on a page rebuilt from a captured website: the space usually comes from the captured stylesheet,
       // which the model cannot patch line by line. Measure it against the real page and let the model write CSS for the exact gaps.
-      if (isIncremental && !engines.state.spacingEngineFixed && !image && !degradedInfo && incrementalValidation.isSpacingRequest(prompt) && project.provenance?.type === 'website-clone' && project.provenance.sourceUrl
+      if (isIncremental && !engines.state.spacingEngineFixed && !image && !degradedInfo && incrementalValidation.isSpacingRequest(prompt) && sourceRefreshService.isCloneProvenance(project.provenance)
         && capturedVisibility.hasCapturedPages(updatedFiles) && process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key' && Number.parseInt(process.env.CLONE_VISUAL_REPAIR_PASSES ?? '2', 10) > 0) {
         try {
           const spacingRoute = editTarget.route;
@@ -3121,7 +3136,7 @@ class JobManager {
         const setState = async (state, note) => {
           await GenerationJob.updateOne({ jobId, status: 'processing' }, { $set: { stepName: `Validating the edit: ${state}${note ? ` (${note})` : ''}`, 'analysis.visualState': state } }).catch(() => {});
         };
-        const reference = provenance?.type === 'website-clone' && provenance.sourceUrl
+        const reference = sourceRefreshService.isCloneProvenance(provenance)
           ? async (routePath) => {
             const known = routePath === '/' || knownRoutes.includes(routePath);
             if (!known) throw new Error(`${routePath} has no counterpart page on the real website`);
@@ -3174,7 +3189,7 @@ class JobManager {
           verifyContent: sourceRefreshService.verifyExpectedOutcome,
           inspectContent: inspectRenderedPage,
           render: (files, options) => inspectRenderedPreview(files, { signal: validationController.signal, ...options }),
-          routing: knownRoutes.length > 1 ? (files) => routingValidation.validateRouting({ files, routes: knownRoutes.filter((route) => route !== '/').slice(0, 60).map((route) => ({ path: route })), render: (f, o) => inspectRenderedPreview(f, { signal: validationController.signal, ...o }), signal: validationController.signal }) : null,
+          routing: knownRoutes.length > 1 ? (files) => routingValidation.validateRouting({ files, routes: knownRoutes.filter((route) => route !== '/').slice(0, 60).map((route) => (recloned && sourceRefresh && route === sourceRefresh.routePath ? { path: route, expectedTextLength: realMainTextLength(sourceRefresh.page) } : { path: route })), render: (f, o) => inspectRenderedPreview(f, { signal: validationController.signal, ...o }), signal: validationController.signal }) : null,
           reference, repair,
           rebuild: async (files) => { const next = await this.validateCandidate(files, validationOptions); validated = next; return next.files; },
           fidelity: fidelityAudit, onState: setState, signal: validationController.signal, config: visualConfig,
@@ -3315,6 +3330,18 @@ class JobManager {
           roles: manifest.assets.reduce((counts, asset) => ({ ...counts, [asset.role]: (counts[asset.role] || 0) + 1 }), {})
         };
       }
+      // A re-cloned page is checked again on the files that are about to be saved (after the build checks and the repairs), against the real page.
+      // What is reported is the saved page, never an earlier candidate.
+      if (recloned && sourceRefresh) {
+        try {
+          const finalAudit = await structuralAudit.auditRoute({ files: updatedFiles, routePath: sourceRefresh.routePath, originUrl: sourceRefresh.url, assets: sourceRefresh.capture?.assets || [], signal: validationController.signal, deps: { inspectRenderedPreview, inspectLivePage } });
+          recloned.validation = { route: sourceRefresh.routePath, ok: finalAudit.ok, summary: structuralAudit.describe(finalAudit), blocking: finalAudit.blocking.map(({ kind, message, expected, actual, samples, labels }) => ({ kind, message, expected, actual, samples, labels })), advisory: finalAudit.advisory.map(({ kind, message }) => ({ kind, message })), text: finalAudit.text, counts: finalAudit.summary, checkedOn: 'the files being saved' };
+          await GenerationJob.updateOne({ jobId }, { $set: { 'analysis.recloneValidation': recloned.validation, 'analysis.reclone.finalValidation': recloned.validation } }).catch(() => {});
+        } catch (auditError) {
+          if (validationController.signal.aborted || auditError?.name === 'AbortError') throw auditError;
+          recloned.validation = { route: sourceRefresh.routePath, ok: null, summary: `The structure of the saved page could not be checked: ${String(auditError.message).slice(0, 160)}` };
+        }
+      }
       const committing = await jobState.beginCommitting(jobId, { analysis: finalCloneAnalysis });
       if (!committing) return;
       job = committing;
@@ -3381,7 +3408,13 @@ class JobManager {
         : operationLabels.length
           ? `Enhanced and updated your site based on your request: "${String(prompt || '').trim().slice(0, 60)}".`
           : contextBuilder.extractChangeSummary(prompt, previousAppCode, generatedAppCode);
-      const changeSummary = (prototypeReport ? `${prototypeReport.headline} ` : '') + verifiedNote + recrawlNote + sourceFillNote + remoteImageNote + friendlySummary;
+      // A re-cloned page is reported with its structure check against the real page and with what could not be recovered (never hidden behind blank boxes).
+      const recloneNote = recloned ? (() => {
+        const check = recloned.validation;
+        const lost = recloned.report?.validation?.unrecovered || [];
+        return `Cloned ${recloned.route} again from the real website${recloned.report?.via ? ` (${recloned.report.via.replace(/-/g, ' ')})` : ''}.${check ? ` Structure check against the real page: ${check.ok === null ? check.summary : check.ok ? 'it matches.' : `${check.blocking.length} problem(s) remain: ${check.blocking.slice(0, 4).map((issue) => issue.message).join(' ')}`}` : ''}${lost.length ? ` ${lost.length} picture(s) could not be recovered from the real site and were left out; no placeholder was drawn in their place.` : ''} `;
+      })() : '';
+      const changeSummary = (prototypeReport ? `${prototypeReport.headline} ` : '') + verifiedNote + recloneNote + recrawlNote + sourceFillNote + remoteImageNote + friendlySummary;
 
       // Bookkeeping (commit worker): the file table, the conversation checkpoint and the usage record are written together, then the
       // credit is charged exactly once and only after the revision and its checkpoint are safely recorded.

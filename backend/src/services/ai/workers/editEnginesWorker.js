@@ -136,7 +136,7 @@ function createEditEngines(ctx) {
   // elements that cause it instead of guessing (a blind attempt changes nothing). Returns the text to add to the prompt.
   const measureSpacing = async () => {
     let spacingContext = '';
-    if (!(incrementalValidation.isSpacingRequest(prompt) && project.provenance?.type === 'website-clone' && project.provenance.sourceUrl)) return spacingContext;
+    if (!(incrementalValidation.isSpacingRequest(prompt) && require('../../clone/sourceRefreshService').isCloneProvenance(project.provenance))) return spacingContext;
     try {
       const route = editTarget.route;
       const url = sourceRefreshService.sourceUrlForRoute(project.provenance, route);

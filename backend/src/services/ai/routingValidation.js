@@ -118,7 +118,8 @@ async function validateRouting({ files, routes = [], render, clickThrough = null
     if (!probe) continue;
     // A page whose real content is mostly pictures (a few words of text) only needs those words; others need real text.
     // (Same threshold as the clone's own blank-page rule: a source page under 600 characters is never "blank".)
-    const minimumText = route.expectedTextLength === undefined || route.expectedTextLength >= 600 ? 40 : 10;
+    // A real page that has (almost) no text of its own is expected to be (almost) blank here: the clone must not be held to more than the real page has.
+    const minimumText = route.expectedTextLength === undefined || route.expectedTextLength >= 600 ? 40 : (route.expectedTextLength < 20 ? 0 : 10);
     if (probe.textLength < minimumText) { add('fatal', 'route-blank', route.path, `the page renders ${probe.textLength} characters of text${probe.sample ? ` ("${probe.sample.slice(0, 80)}")` : ''}`, { sample: probe.sample.slice(0, 200) }); continue; }
     if (route.path !== '/' && home) {
       const likeHome = similarity(probe.sample, home.sample);

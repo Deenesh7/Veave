@@ -21,7 +21,7 @@ function StepIcon({ state }) {
  * Connects a custom domain. Everything shown here is the real state of the server-side workflow (verification, DNS,
  * deployment, HTTPS, live checks); success is only displayed once the backend's outside-in checks have passed.
  */
-export function DomainSection({ projectId, hideConnectForm = false, onChange = null }) {
+export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 0, onChange = null }) {
   const [state, setState] = useState({ domain: null });
   const [input, setInput] = useState('');
   const [includeWww, setIncludeWww] = useState(true);
@@ -46,7 +46,7 @@ export function DomainSection({ projectId, hideConnectForm = false, onChange = n
 
   useEffect(() => { onChange?.(state); }, [state]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { alive.current = true; return () => { alive.current = false; clearTimeout(timer.current); }; }, []);
-  useEffect(() => { if (projectId) load(); }, [projectId, load]);
+  useEffect(() => { if (projectId) load(); }, [projectId, load, reloadKey]);
   useEffect(() => {
     hostingService.getConfig().then((res) => { const info = payload(res)?.customDomains; if (info) setSupport({ available: Boolean(info.available), reason: info.reason || '' }); }).catch(() => {});
   }, []);
@@ -85,7 +85,7 @@ export function DomainSection({ projectId, hideConnectForm = false, onChange = n
         <Globe className="w-3.5 h-3.5" /> Custom domain
       </div>
 
-      {!state.domain && hideConnectForm && <p className="text-[11px] text-zinc-500">Press Publish above. The domain steps appear here as soon as publishing starts.</p>}
+      {!state.domain && hideConnectForm && <p className="text-[11px] text-zinc-500">Press Connect above. The ownership record to add appears here, and Publish unlocks once it is verified.</p>}
       {!state.domain && !hideConnectForm && (
         <>
           <p className="text-[11px] text-zinc-500">Enter a domain you own. Veave verifies it, sets up DNS where it can, publishes your site and turns on HTTPS.</p>

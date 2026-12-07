@@ -121,7 +121,7 @@ async function recrawlMissingPages({ jobId, project, files, model, signal, onSte
  * @returns {Promise<{ files, repair, failed }>} repair is { initial, final, passes, remaining } or null
  */
 async function repairRecloned({ jobId, files, source, signal, onState, ask, deps }) {
-  const { capturedVisibility, cloneVisualRepair, incrementalValidation, fidelityAudit, inspectRenderedPreview, snapshotLivePage, logger } = deps;
+  const { capturedVisibility, cloneVisualRepair, incrementalValidation, fidelityAudit, inspectRenderedPreview, snapshotLivePage, logger, structuralAudit, inspectLivePage } = deps;
   let current = files;
   try {
     const guarded = await capturedVisibility.ensureCapturedContentVisible(current, { signal, routes: [source.routePath] });
@@ -142,7 +142,18 @@ async function repairRecloned({ jobId, files, source, signal, onState, ask, deps
         logger.info(`Job ${jobId} re-cloned ${source.routePath}: ${repaired.initial.issues} -> ${repaired.final.issues} difference(s) from the real page after repair.`);
       }
     }
-    return { files: current, repair, failed: false };
+    // The final check, against the real page: structure (logos, headers, buttons, profile counts, empty boxes, text), not only words and colours.
+    let validation = null;
+    if (structuralAudit && inspectLivePage) {
+      try {
+        const audited = await structuralAudit.auditRoute({ files: current, routePath: source.routePath, originUrl: source.url, assets: source.capture?.assets || [], signal, deps: { inspectRenderedPreview, inspectLivePage } });
+        validation = { route: source.routePath, ok: audited.ok, summary: structuralAudit.describe(audited), blocking: audited.blocking.map(({ kind, message, expected, actual, samples, labels }) => ({ kind, message, expected, actual, samples, labels })), advisory: audited.advisory.map(({ kind, message }) => ({ kind, message })), text: audited.text, counts: audited.summary };
+      } catch (auditError) {
+        if (signal?.aborted || auditError?.name === 'AbortError') throw auditError;
+        validation = { route: source.routePath, ok: null, summary: `The structure could not be checked: ${String(auditError.message).slice(0, 160)}` };
+      }
+    }
+    return { files: current, repair, validation, failed: false };
   } catch (repairError) {
     if (signal?.aborted || repairError?.name === 'AbortError') throw repairError;
     logger.warn(`Job ${jobId} re-clone visual repair skipped: ${repairError.message}`);

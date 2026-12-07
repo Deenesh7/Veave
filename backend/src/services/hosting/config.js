@@ -87,7 +87,7 @@ function customDomainSupport(config = hostingConfig()) {
 function ingressHost(site, config = hostingConfig()) {
   const configured = domainConfig().cnameTarget;
   if (configured) return configured;
-  return site && site.subdomainEnabled === false ? null : siteHost(site.slug, config);
+  return !site || site.subdomainEnabled === false ? null : siteHost(site.slug, config);
 }
 
 /** A host name another computer could actually reach (never localhost-style names, IP addresses or single labels). */
