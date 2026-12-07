@@ -48,6 +48,17 @@ async function recrawlMissingPages({ jobId, project, files, model, signal, onSte
     project, signal, capture: captureWebsite, maxRoutes: crawlLimit,
     exists: (pagePath) => hasRouteDefinition(files, pagePath)
   });
+  // A page counts as new only if its final address (after redirects) is not already a page of the project and not already in this batch.
+  const keyOf = (pagePath) => String(pagePath || '/').split(/[?#]/)[0].replace(/\/+$/, '').toLowerCase() || '/';
+  const have = new Set((project.provenance?.routes || []).map((route) => keyOf(route.path)));
+  const fresh = [];
+  for (const page of found.missing) {
+    const key = keyOf(page.path);
+    if (have.has(key) || hasRouteDefinition(files, page.path)) continue;
+    have.add(key);
+    fresh.push(page);
+  }
+  found = { ...found, missing: fresh };
   let batch = found.missing.slice(0, batchSize);
   let capture = found.capture;
   if (batch.length && !lightRemaining) {
@@ -122,7 +133,7 @@ async function recrawlMissingPages({ jobId, project, files, model, signal, onSte
     working,
     usage: totalUsage,
     recrawlResult: {
-      routes, siteMap: found.capture.siteMap, created, failures,
+      routes, siteMap: lightRemaining ? (project.provenance?.siteMap || found.capture.siteMap) : found.capture.siteMap, created, failures,
       remaining: lightRemaining ? [...found.missing.slice(batchSize).map((page) => page.path), ...lightRemaining] : found.missing.slice(batchSize).map((page) => page.path),
       unreachable: found.failed.slice(0, 20), totalCaptured: found.totalCaptured
     }
