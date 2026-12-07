@@ -224,6 +224,8 @@ function refineWithBrief(requirements, prompt, siteName) {
     item.briefPart = isMain ? 0 : item.namedBlock ? 0.5 : 0.25;
     item.exactStatement = isMain ? section.statement : '';
     item.exactCtas = isMain ? section.ctas : [];
+    // The items the brief lists for its section ("NIRF Management Ranking - 63", "AACSB Member") are the owner's own content.
+    item.briefItems = isMain ? section.items.slice(0, 24) : [];
     item.briefExcerpt = brief.excerptOf(section);
     const page = pageFor(section);
     if (page) item.expectedPage = page;

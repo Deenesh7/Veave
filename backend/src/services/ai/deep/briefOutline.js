@@ -186,6 +186,8 @@ function applyToPlan(plan, requirements = []) {
         if (exact.exactStatement) section.exactStatement = exact.exactStatement;
         if (exact.exactCtas?.length) section.exactCtas = exact.exactCtas;
       }
+      const listed = [...new Set(mine.flatMap((item) => item.briefItems || []))];
+      if (listed.length) section.briefItems = listed;
       const excerpts = [...new Set(mine.map((item) => item.briefExcerpt).filter(Boolean))];
       if (excerpts.length) section.briefExcerpt = excerpts.join('\n\n').slice(0, 3200);
       const order = mine.filter((item) => Number.isInteger(item.brief)).map((item) => item.brief + (item.briefPart || 0));

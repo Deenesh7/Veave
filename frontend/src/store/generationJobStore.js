@@ -1,4 +1,5 @@
-﻿import { create } from 'zustand';
+﻿import { useJobNoticeStore, JOB_LABELS } from './jobNoticeStore';
+import { create } from 'zustand';
 import { useBillingStore } from './billingStore';
 import { aiCreationService } from '../services/aiCreationService';
 import { apiErrorMessage } from '../utils/helpers';
@@ -55,6 +56,8 @@ export const useGenerationJobStore = create((set, get) => ({
   generationHistory: [], // Array of { generationId, parentGenerationId, versionNumber, userPrompt, changeSummary, timestamp }
   conversationMessages: [], // Array of { role, content, generationId, changeSummary, timestamp }
   jobType: 'generate',
+  estimate: null,
+  jobStartedAt: null,
   jobStatus: 'idle', // 'idle' | 'queued' | 'processing' | 'completed' | 'failed' | 'blocked' | 'cancelled'
   progress: 0,
   step: 0,
@@ -267,7 +270,8 @@ export const useGenerationJobStore = create((set, get) => ({
           const meta = JSON.parse(localStorage.getItem(ACTIVE_JOB_META_KEY) || '{}');
           localStorage.setItem(ACTIVE_JOB_META_KEY, JSON.stringify({ ...meta, jobId }));
         } catch (_) {}
-        set({ activeJobId: jobId });
+        useJobNoticeStore.getState().showStarted(JOB_LABELS[res.data.estimate?.kind] || 'Your job has started', res.data.estimate);
+        set({ activeJobId: jobId, estimate: res.data.estimate || null, jobStartedAt: res.data.createdAt || new Date().toISOString() });
         get().startPolling(jobId);
         return jobId;
       }
@@ -278,6 +282,7 @@ export const useGenerationJobStore = create((set, get) => ({
       localStorage.removeItem(ACTIVE_JOB_KEY);
       localStorage.removeItem(ACTIVE_JOB_META_KEY);
       const error = apiErrorMessage(err, 'Failed to start generation.');
+      if (err.response?.data?.code === 'JOB_ALREADY_RUNNING') useJobNoticeStore.getState().showBlocked(typeof error === 'string' ? error : 'A job is already running.');
       set({
         activeJobId: null,
         jobStatus: 'failed',
@@ -413,6 +418,8 @@ export const useGenerationJobStore = create((set, get) => ({
           });
         } else {
           set({
+            estimate: job.estimate || get().estimate,
+            jobStartedAt: job.createdAt || get().jobStartedAt,
             jobStatus: job.status,
             progress: job.progress ?? 10,
             step: job.step ?? 1,
@@ -646,6 +653,8 @@ export const useGenerationJobStore = create((set, get) => ({
         } else if (['queued', 'processing', 'committing'].includes(job.status)) {
           set({
             activeJobId: job.jobId,
+            estimate: job.estimate || get().estimate,
+            jobStartedAt: job.createdAt || get().jobStartedAt,
             jobStatus: job.status,
             progress: job.progress ?? 15,
             step: job.step ?? 1,

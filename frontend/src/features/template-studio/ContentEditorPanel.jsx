@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ImagePlus, Sparkles, X, ChevronsLeft, ChevronsRight, ChevronLeft, ChevronRight, Pencil, Check, RotateCcw, LayoutList, ArrowRight, Type, Loader2, Trash2, Plus, FileText, Presentation, Image as ImageLucide, Globe, ScanLine } from 'lucide-react';
 import { useTemplateStudioStore, MEDIA_TYPES, DOCUMENT_TYPES, SCAN_TYPES, CONTENT_MIN, CONTENT_MAX, readUi, writeUi } from '../../store/templateStudioStore';
 import { FAILURE_TITLES } from '../../store/generationJobStore';
+import JobTimeEstimate from '../../components/dashboard/JobTimeEstimate';
 import { PanelHeader, EmptyState, IconButton, ConfirmModal, PrimaryButton, GhostButton, Spinner, Skeleton, inputClass, ink, muted, line } from './ui';
 import ImageLibrary from './ImageLibrary';
 import TemplateResearchStatus from './TemplateResearchStatus';
@@ -484,7 +485,8 @@ export default function ContentEditorPanel({ className = '' }) {
                 {running ? (
                   <>
                     <div className="mt-2 h-1.5 overflow-hidden rounded bg-[#E9E4D7]"><div className="h-full bg-[#5E7B5F] transition-all" style={{ width: `${Math.max(5, barValue)}%` }} /></div>
-                    <p className={`mt-1.5 text-[11px] ${muted}`}>{job.stepName && job.stepName !== STEP[job.status] ? job.stepName : 'This usually takes under a minute. You can keep browsing the preview.'}</p>
+                    <p className={`mt-1.5 text-[11px] ${muted}`}>{job.stepName && job.stepName !== STEP[job.status] ? job.stepName : 'You can keep browsing the preview.'}</p>
+                    <JobTimeEstimate estimate={job.estimate} startedAt={job.createdAt} className="mt-0.5" />
                   </>
                 ) : null}
                 {job.status === 'failed' ? (

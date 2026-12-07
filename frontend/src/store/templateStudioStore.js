@@ -1,9 +1,17 @@
+import { useJobNoticeStore, JOB_LABELS } from './jobNoticeStore';
 import { collaborationService } from '../services/collaborationService';
 import { create } from 'zustand';
 import { templateSiteService, apiMessage, calmMessage } from '../services/templateSiteService';
 import { validatePhotoFile, isVideoFile, isNetworkFailure, normalizeSections } from '../features/template-studio/panelLogic';
 import { EMPTY_REGISTRY, indexRegistry } from '../features/visual-editor/componentRegistry';
 import { useBillingStore } from './billingStore';
+
+/** A job refused because another one is running is told in a pop-up (returns true when it was). */
+const blockedNotice = (error) => {
+  if (error?.response?.data?.code !== 'JOB_ALREADY_RUNNING') return false;
+  useJobNoticeStore.getState().showBlocked(error.response.data.error || 'A job is already running.');
+  return true;
+};
 
 // Template work spends the same credits as every other AI task: the balance shown in the app is re-read whenever it may have changed.
 const refreshCredits = () => { try { useBillingStore.getState().refreshOverview(); } catch { /* best effort */ } };
@@ -429,8 +437,9 @@ export const useTemplateStudioStore = create((set, get) => ({
       const res = await templateSiteService.regeneratePage(siteId, pageId, { instruction, attachments, ...(focusSection ? { focusSection } : {}), ...(focusSource ? { focusSource } : {}), idempotencyKey: `regen-${pageId}-${Date.now()}` });
       set((state) => ({ lastRequest: { pageId, instruction, attachments, focusSection, focusSource, typed: typed === null ? null : String(typed) }, job: res.data.job, jobPageId: pageId, pages: state.pages.map((page) => (page.id === pageId ? { ...page, status: 'generating', lastError: null } : page)) }));
       get().followJob(res.data.job.id);
+      useJobNoticeStore.getState().showStarted(JOB_LABELS['page-regenerate'], res.data.job.estimate);
       return true;
-    } catch (error) { get().flash('error', apiMessage(error, 'The page could not be regenerated.')); return false; }
+    } catch (error) { if (!blockedNotice(error)) get().flash('error', apiMessage(error, 'The page could not be regenerated.')); return false; }
     finally { get().setBusy('regenerate', false); }
   },
 
@@ -443,8 +452,9 @@ export const useTemplateStudioStore = create((set, get) => ({
       set((state) => ({ job: res.data.job, jobPageId: null, site: state.site ? { ...state.site, brief: brief || state.site.brief } : state.site }));
       await get().refreshPages().catch(() => {});
       get().followJob(res.data.job.id);
+      useJobNoticeStore.getState().showStarted(JOB_LABELS['site-customize'], res.data.job.estimate);
       return true;
-    } catch (error) { get().flash('error', apiMessage(error, 'The website could not be generated.')); return false; }
+    } catch (error) { if (!blockedNotice(error)) get().flash('error', apiMessage(error, 'The website could not be generated.')); return false; }
     finally { get().setBusy('generateSite', false); }
   },
 
@@ -457,8 +467,9 @@ export const useTemplateStudioStore = create((set, get) => ({
       set({ job: res.data.job, jobPageId: pageId });
       await get().refreshPages().catch(() => {});
       get().followJob(res.data.job.id);
+      useJobNoticeStore.getState().showStarted(JOB_LABELS['page-regenerate'], res.data.job.estimate);
       return true;
-    } catch (error) { get().flash('error', apiMessage(error, 'The page could not be generated again.')); return false; }
+    } catch (error) { if (!blockedNotice(error)) get().flash('error', apiMessage(error, 'The page could not be generated again.')); return false; }
     finally { get().setBusy(`retry:${pageId}`, false); }
   },
 

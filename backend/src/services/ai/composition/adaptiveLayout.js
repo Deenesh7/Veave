@@ -39,7 +39,8 @@ function gridFor(n, { textHeavy = false } = {}) {
 function itemCountFor(section, requirements, knowledge) {
   const mine = (requirements || []).filter((item) => (section.requirementIds || []).includes(item.id));
   const sourced = mine.reduce((sum, item) => sum + entriesFor(knowledge, item.id).length, 0);
-  return sourced || (section.facts || []).length || 0;
+  // A structured brief's own list for the section counts: the owner gave those items.
+  return sourced || (section.facts || []).length || (section.briefItems || []).length || 0;
 }
 
 /** Groups of a catalogue (undergraduate / postgraduate / ...), each with its own count. */

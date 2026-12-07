@@ -5,6 +5,7 @@ import ResearchStages from './ResearchStages';
 import ImageResearchPreview from './ImageResearchPreview';
 import { FluidOrb } from '../rare-ui';
 import { useGenerationJobStore } from '../../store/generationJobStore';
+import JobTimeEstimate from './JobTimeEstimate';
 
 export default function GenerationLoader({
   isGenerating,
@@ -22,6 +23,8 @@ export default function GenerationLoader({
   const approval = useGenerationJobStore((s) => s.approval);
   const prototypeQueue = useGenerationJobStore((s) => s.prototypeQueue);
   const researchQueue = useGenerationJobStore((s) => s.researchQueue);
+  const estimate = useGenerationJobStore((s) => s.estimate);
+  const jobStartedAt = useGenerationJobStore((s) => s.jobStartedAt);
 
   if (!isGenerating) return null;
 
@@ -68,6 +71,8 @@ export default function GenerationLoader({
           style={{ width: `${progressPercentage}%` }}
         />
       </div>
+
+      <JobTimeEstimate estimate={estimate} startedAt={jobStartedAt} className={prototypeQueue ? 'mb-2' : 'mb-3 -mt-2'} />
 
       {/* Browser research: the real stages of the backend job */}
       {researchQueue?.stages?.length && !prototypeQueue ? <ResearchStages className="w-full max-w-sm mb-2" /> : null}

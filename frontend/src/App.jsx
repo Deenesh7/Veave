@@ -5,6 +5,7 @@ import AppLayout from './layouts/AppLayout';
 import AuthLayout from './layouts/AuthLayout';
 import EditorLayout from './layouts/EditorLayout';
 import VeaveDashboard from './pages/VeaveDashboard';
+import JobNoticePopup from './components/dashboard/JobNoticePopup';
 const PromptEnginePage = lazy(() => import('./pages/PromptEnginePage'));
 const RecentPage = lazy(() => import('./pages/RecentPage'));
 const FilesPage = lazy(() => import('./pages/FilesPage'));
@@ -48,6 +49,7 @@ export default function App() {
   return (
     <>
     <UpgradePlanModal />
+    <JobNoticePopup />
     <Suspense fallback={<div style={{ minHeight: '100vh' }} aria-busy="true" />}>
     <Routes>
       {/* Main Veave SaaS Dashboard & Navigation Routes */}

@@ -31,7 +31,7 @@ function digestSections(state) {
 
 const COVERAGE_SYSTEM = `You check whether a generated website covers what the user asked for. Reply with ONLY JSON, no prose:
 {"results": [{"id": string, "status": "covered"|"partial"|"missing", "where": ["pageId/sectionId"], "reason": string}]}
-RULES: judge by meaning, not by keywords: "covered" = a section really explains the requirement with specific, useful content; "partial" = it is only mentioned in passing, covered by generic or very thin text, or only one part of a broad requirement ("all courses" with two courses) is addressed; "missing" = nothing on the site addresses it. "where" lists the sections (copy the exact keys) that address it. Be strict: a heading alone is not coverage.`;
+RULES: judge by meaning, not by keywords: "covered" = a section really explains the requirement with specific, useful content; "partial" = it is only mentioned in passing, covered by generic or very thin text, or only one part of a broad requirement ("all courses" with two courses) is addressed; "missing" = nothing on the site addresses it. "where" lists the sections (copy the exact keys) that address it. Be strict: a heading alone is not coverage. When the request says that unavailable official information (figures, names, partners, profiles, fees, dates) must be shown as clearly labelled placeholders instead of being invented, a section that fully addresses the topic and shows such labelled placeholders where the official data is missing IS "covered": never mark it partial or missing only because facts could not be verified.`;
 
 /** Hard facts that override the model: the sections it cites must exist and hold real text. */
 function reconcile(result, digest, minimumWords) {

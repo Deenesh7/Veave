@@ -15,7 +15,8 @@ const { numbersIn } = require('./verification');
 
 const TEXT_FILE = /^src\/(?:pages|components|data)\/.+\.(?:jsx?|tsx?|json)$/i;
 const norm = (value) => String(value || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const TAILWIND = /^[\w\s:\-/[\].%#!]+$/;
+// Class lists, including arbitrary values such as "[&>*]:w-[calc(33.333%-1rem)]" (their numbers are not facts).
+const TAILWIND = /^[\w\s:\-/[\].%#!()&>*,+=_]+$/;
 
 /** The visible wording of a source file: JSX text and sentence-like string literals (not class names, paths or code). */
 function visibleWording(source) {

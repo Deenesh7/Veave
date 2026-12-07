@@ -68,6 +68,8 @@ function bestSection(plan, requirement) {
   for (const page of ownPage ? [ownPage] : plan.pages) {
     for (const [index, section] of page.sections.entries()) {
       if (/cta-band|page-intro|hero/.test(section.layout) && requirement.contentKind !== 'narrative') continue;
+      // A closing call to action is the brief's closing section, never a content topic of the brief.
+      if (/cta-band/.test(section.layout) && Number.isInteger(requirement.brief) && requirement.briefRole !== 'closing') continue;
       // The opening of a page is the page's own title, not a topic of the brief.
       if (index === 0 && /page-intro|hero/.test(section.layout) && Number.isInteger(requirement.brief)) continue;
       // A section that already answers another tracked requirement is not shared: two requirements are two sections (undergraduate and postgraduate courses stay apart).
@@ -90,6 +92,15 @@ function briefAnchor(plan, requirement) {
     if (!/hero/.test(section.layout)) Object.assign(section, { layout: 'full-width-hero', spacing: LAYOUTS['full-width-hero'].spacing, width: LAYOUTS['full-width-hero'].width });
     return { page, section };
   }
+  // The section the sitemap already planned for the closing (by its headline), else the closing band at the end of the page.
+  const same = page.sections.find((section, index) => index > 0 && overlap(requirement.exactHeading, `${section.heading} ${section.purpose || ''}`) >= 0.67);
+  if (same) {
+    // The closing is the last section of the page.
+    page.sections.splice(page.sections.indexOf(same), 1);
+    page.sections.push(same);
+    page.sections.forEach((item, index) => { item.order = index + 1; });
+    return { page, section: same };
+  }
   const last = page.sections[page.sections.length - 1];
   if (/cta-band/.test(last.layout)) return { page, section: last };
   const section = { id: 'closing', purpose: requirement.description, eyebrow: '', heading: requirement.exactHeading, summary: requirement.description, facts: [], factIds: [], words: 'short', layout: 'cta-band', spacing: LAYOUTS['cta-band'].spacing, width: LAYOUTS['cta-band'].width, images: [], imageShortfall: 0, order: page.sections.length + 1, requirementIds: [] };
@@ -104,8 +115,23 @@ function mapRequirements({ requirements, plan, knowledge }) {
   const table = [];
   const tasks = [];
   const created = [];
-  for (const requirement of requirements) {
+  // A structured brief: each brief section's main requirement is placed first, so its parts can join the section it gets.
+  const ordered = [...requirements].sort((a, b) => (Number.isInteger(a.brief) && Number.isInteger(b.brief) ? (a.briefPart || 0) - (b.briefPart || 0) : 0));
+  const briefSections = new Map();
+  for (const requirement of ordered) {
     const entries = entriesFor(knowledge, requirement.id);
+    // A part of a brief section ("AACSB Membership" of the credibility strip) is written in that section, not as a section of its own.
+    const parent = requirement.briefPart > 0 && requirement.briefPart < 0.5 ? briefSections.get(requirement.brief) : null;
+    if (parent && !parent.section.requirementIds.includes(requirement.id)) {
+      parent.section.requirementIds.push(requirement.id);
+      parent.section.knowledgeIds = [...new Set([...(parent.section.knowledgeIds || []), ...entries.map((entry) => entry.id)])];
+      if (requirement.contentKind === 'catalogue') { parent.section.words = 'long'; parent.section.catalogue = true; }
+      requirement.sectionIds = [`${parent.page.id}/${parent.section.id}`];
+      requirement.expectedPage = parent.page.name;
+      requirement.expectedSection = parent.section.heading;
+      table.push({ requirement: requirement.label, requirementId: requirement.id, page: parent.page.name, section: parent.section.heading, requiredOutput: OUTPUT[requirement.contentKind] || OUTPUT.narrative, knownItems: entries.length });
+      continue;
+    }
     // The brief's hero is the first section of Home and its closing section the last: never a second hero further down the page.
     let target = briefAnchor(plan, requirement) || bestSection(plan, requirement);
     // A requirement whose content is a catalogue of its own deserves a page when the request implies one and the sitemap has none.
@@ -136,6 +162,7 @@ function mapRequirements({ requirements, plan, knowledge }) {
       if (!['profile', 'editorial-image-left', 'editorial-image-right'].includes(section.layout)) section.layout = 'profile';
     }
     requirement.sectionIds = [`${page.id}/${section.id}`];
+    if (Number.isInteger(requirement.brief) && !requirement.briefPart && !briefSections.has(requirement.brief)) briefSections.set(requirement.brief, { page, section });
     requirement.expectedPage = page.name;
     requirement.expectedSection = section.heading;
     table.push({ requirement: requirement.label, requirementId: requirement.id, page: page.name, section: section.heading, requiredOutput: OUTPUT[requirement.contentKind] || OUTPUT.narrative, knownItems: entries.length });

@@ -52,7 +52,7 @@ function sectionProblems(section, source) {
   // A short sentence that only points elsewhere is not content: it is reported so the section is rewritten with real information.
   const filler = String(text).split(/\n+|(?<=[.!?])\s+/).filter((sentence) => sentence.trim().split(/\s+/).length <= 24 && FILLER.some((pattern) => pattern.test(sentence)));
   if (filler.length) problems.push({ kind: 'filler', message: `contains navigation filler instead of information ("${filler[0].trim().slice(0, 90)}")` });
-  if (!/<h[1-3]\b/.test(source)) problems.push({ kind: 'heading', message: 'has no heading element' });
+  if (!/<(?:motion\.)?h[1-3]\b/.test(source)) problems.push({ kind: 'heading', message: 'has no heading element' });
   if (!/export\s+default\b/.test(source)) problems.push({ kind: 'export', message: 'has no default export' });
   return { words, text, problems };
 }

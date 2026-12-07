@@ -94,6 +94,7 @@ function briefShellBlock(ctx, state) {
     lines.push(`- FOOTER (${/navy|dark/i.test(outline.footer.notes) ? 'a dark band in the brand colour with light text' : 'as the design direction says'}) containing every one of these: ${outline.footer.items.join(' | ')}. Items that are pages link to their route; legal items (privacy, accessibility, disclosures, grievance) link to the policies page when one exists; contact details, addresses and social links the brief does not give are labelled placeholders ("To be confirmed"), never invented.`);
     if (/newsletter/i.test(outline.footer.notes + outline.footer.items.join(' '))) lines.push(`- A newsletter sign-up in the footer (${(/newsletter subscription for ([^.\n]+)/i.exec(outline.footer.notes) || [])[1] || 'the site\'s updates'}): a labelled email input with validation and an inline thank-you message after submit (useState, no network call).`);
   }
+  if (/whatsapp/i.test(outline.directives.technical + outline.directives.direction)) lines.push('- WHATSAPP SUPPORT (the brief asks for it): in Footer.jsx also render a fixed, accessible floating button at the bottom right (aria-label "Chat with admissions on WhatsApp", visible focus ring, bg-[#25D366] text-white rounded-full p-4 shadow) linking to "https://wa.me/" (the number is not given: add a code comment that the institution must add its number; never invent one).');
   return lines.join('\n');
 }
 
@@ -144,7 +145,7 @@ const tokenLines = (tokens = {}) => `DESIGN TOKENS (the palette chosen for THIS 
 
 const routesBlock = (state) => `SITE ROUTES (the only valid internal links):\n${state.pages.map((page) => `- ${page.route}  ${page.name}${page.navLabel && page.navLabel !== page.name ? ` (menu label: "${page.navLabel}")` : ''}${page.inMenu === false ? ' [footer only: not in the main menu]' : ''}`).join('\n')}`;
 
-const missingBlock = (state) => (state.missingInfo?.length ? `\nMISSING INFORMATION (never invent these; write around them in general terms):\n${state.missingInfo.map((item) => `- ${item}`).join('\n')}` : '');
+const missingBlock = (state) => (state.missingInfo?.length ? `\nMISSING INFORMATION (never invent these; write around them in general terms; a fact the owner's brief states is NOT missing and is shown as the brief writes it):\n${state.missingInfo.map((item) => `- ${item}`).join('\n')}` : '');
 
 /**
  * What every section writer reads of the request. A structured brief gives its directions for every page (objective, visual design,
@@ -183,7 +184,7 @@ function buildSectionMessages(ctx, state, statePage, batch, written) {
   const files = batch.map((section) => {
     const covers = section.requirementIds.map((id) => labels.get(id)).filter(Boolean);
     const planSection = planPage.sections.find((item) => item.id === section.id);
-    return `- ${section.file} (default export ${componentName(section.file)}; section id "${section.id}"${section.id === first ? '; FIRST section of the page: contains the page\'s only <h1>' : ''}${planSection?.words ? `; about ${planSection.words === 'long' ? '220-300' : planSection.words === 'medium' ? '100-150' : '40-80'} words of copy` : ''})${covers.length ? `\n    must cover in depth: ${covers.join('; ')}` : ''}${planSection?.exactHeading ? `\n    EXACT HEADING (word for word): "${planSection.exactHeading}"` : ''}${planSection?.exactStatement ? `\n    EXACT SUPPORTING STATEMENT (word for word): "${planSection.exactStatement}"` : ''}${planSection?.exactCtas?.length ? `\n    EXACT BUTTONS: ${planSection.exactCtas.map((label) => `"${label}"`).join(', ')}` : ''}${planSection?.briefExcerpt ? `\n    THE OWNER'S BRIEF FOR THIS SECTION (build everything it asks for: every item, block, interaction and button; its instructions are not copy):\n${planSection.briefExcerpt.split('\n').map((line) => `      ${line}`).join('\n')}` : ''}${section.note ? `\n    FIX THIS TIME: ${section.note}` : ''}`;
+    return `- ${section.file} (default export ${componentName(section.file)}; section id "${section.id}"${section.id === first ? '; FIRST section of the page: contains the page\'s only <h1>' : ''}${planSection?.words ? `; about ${planSection.words === 'long' ? '220-300' : planSection.words === 'medium' ? '100-150' : '40-80'} words of copy` : ''})${covers.length ? `\n    must cover in depth: ${covers.join('; ')}` : ''}${planSection?.exactHeading ? `\n    EXACT HEADING (word for word): "${planSection.exactHeading}"` : ''}${planSection?.exactStatement ? `\n    EXACT SUPPORTING STATEMENT (word for word): "${planSection.exactStatement}"` : ''}${planSection?.exactCtas?.length ? `\n    EXACT BUTTONS: ${planSection.exactCtas.map((label) => `"${label}"`).join(', ')}` : ''}${planSection?.briefExcerpt ? `\n    THE OWNER'S BRIEF FOR THIS SECTION (build everything it asks for: every item, block, interaction and button; its instructions are not copy. Facts it states - rankings, ratings, memberships, names, numbers, years - are given by the owner and are shown exactly as written, never hedged or replaced by an explanation of what such facts mean; only facts it does NOT give become labelled placeholders):\n${planSection.briefExcerpt.split('\n').map((line) => `      ${line}`).join('\n')}` : ''}${section.note ? `\n    FIX THIS TIME: ${section.note}` : ''}`;
   }).join('\n');
   // What the sources verified for these sections (every course, the person, the dated facts) and what must not be invented.
   const verified = batch.map((section) => {
@@ -478,6 +479,8 @@ function scheduleCoverageWork(ctx, state, uncovered) {
       if (reopenSection(state, page, section, `the request requires "${requirement.label}" and this section was planned to cover it, but the site does not yet address it. Write specific content about it.${missingNote(requirement)}`, ctx.cfg)) scheduled += 1;
       continue;
     }
+    // It already has a section that was rewritten for it: another section on the same topic would only repeat it.
+    if (targets.length) continue;
     // Nothing on the site covers it: a new section on the page that fits it best.
     const key = deepPlanner.addRequirementSection(ctx.plan, requirement);
     const [pageId, sectionId] = key.split('/');
