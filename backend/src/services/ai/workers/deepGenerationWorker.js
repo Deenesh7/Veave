@@ -44,6 +44,13 @@ LINKS: internal links use <Link to="..."> and only to the routes listed in SITE 
 PICTURES: use an <img> only for a picture listed for that exact section, with its exact src and alt, loading="lazy", inside an aspect-ratio frame with w-full object-cover. Never write another image URL and never use a picture for a section it was not listed for.
 STYLE: Tailwind utility classes; colours only through the theme tokens (bg-bg, bg-surface, bg-surface-2, border-line, text-fg, text-muted, bg-brand-600 with text-on-brand); the spacing, container and type classes from the composition plan; responsive from mobile up; no min-h-screen or fixed heights; no animations that hide content.`;
 
+// Added only when the sections are written from the owner's uploaded document (PDF to website): the content is given, not invented.
+const DOCUMENT_RULES = `SOURCE CONTENT RULES (this website is made from the owner's own document):
+- Each section below has SOURCE CONTENT copied from the document. It is the ground truth. Present ALL of it in the section: every heading, paragraph, list item, number, date, name and table row, in the document's order. Improve the layout and tidy the wording; never drop, merge away, invent, round or contradict a fact.
+- Do not add facts, statistics, names, contact details, awards or history that are not in the SOURCE CONTENT. Lines marked "NOT IN THE DOCUMENT" must not be written. "OPTIONAL WORDING" may be used for a headline, lead line or button, never as a fact.
+- A TABLE stays a real <table> (inside an overflow-x-auto wrapper). A LIST stays a list. A LINK keeps its address exactly. Text marked UNVERIFIED is used only when its wording is clear.
+- Use only the pictures listed for the section. A short section stays short: do not pad it.`;
+
 const SHELL_RULES = `You write the shared frame of a multi-page React website. OUTPUT: only complete <FILE path="..." operation="create"> blocks closed with </FILE>, no commentary.
 FILES: src/components/Navbar.jsx (default export Navbar), src/components/Footer.jsx (default export Footer), src/index.css.
 Navbar: brand name, a <NavLink> (react-router-dom) to every route in SITE ROUTES with active styling (when there are more than seven routes show the six most important plus a "More" disclosure menu that lists the rest), a working mobile menu (useState), sticky and compact. Footer: brand, a short line about the site, link columns grouping ALL routes, contact details only when the request gives them, copyright with the current year computed in code. Use only <Link>/<NavLink> to listed routes.
@@ -136,12 +143,16 @@ function buildSectionMessages(ctx, state, statePage, batch, written) {
     const text = planSection ? adaptiveLayout.layoutInstruction(planSection) : '';
     return text ? `SECTION ${section.id}: ${text}` : '';
   }).filter(Boolean).join('\n');
+  const sources = batch.map((section) => {
+    const text = ctx.sourceBySection?.[`${statePage.id}/${section.id}`];
+    return text ? `SECTION ${section.id} SOURCE CONTENT:\n${text}` : '';
+  }).filter(Boolean).join('\n\n');
   const existing = batch.filter((section) => section.note && state.files[section.file]).map((section) => `--- CURRENT ${section.file} (improve it; keep what is accurate)\n${state.files[section.file].slice(0, 9000)}`).join('\n');
   const writtenHere = written.length ? `\nALREADY WRITTEN ON THIS PAGE (do not repeat any of it):\n${written.map((item) => `- ${item.heading}: ${item.text.replace(/\s+/g, ' ').slice(0, 180)}`).join('\n')}` : '';
   const elsewhere = state.pages.filter((page) => page.id !== statePage.id).map((page) => `- ${page.name}: ${page.sections.map((section) => section.heading).join(' | ')}`).join('\n');
   return [
-    { role: 'system', content: `${ctx.baseSystem}\n\n${SECTION_RULES}` },
-    { role: 'user', content: `${siteHeader(ctx, state)}\n\nPAGE: ${statePage.name} (${statePage.route})${planPage.purpose ? ` - ${planPage.purpose}` : ''}\nWRITE THESE FILES NOW:\n${files}\n${layouts ? `\n${layouts}\n` : ''}${verified ? `\nVERIFIED CONTENT (retrieved from the organisation's own sources; this is the ground truth for these sections):\n${verified}\n` : ''}${writtenHere}\n\nOTHER PAGES' SECTIONS (their content must not be repeated here):\n${elsewhere || '(none)'}\n\n${block}${existing ? `\n\n${existing}` : ''}` }
+    { role: 'system', content: `${ctx.baseSystem}\n\n${SECTION_RULES}${ctx.sourceBySection ? `\n\n${DOCUMENT_RULES}` : ''}` },
+    { role: 'user', content: `${siteHeader(ctx, state)}\n\nPAGE: ${statePage.name} (${statePage.route})${planPage.purpose ? ` - ${planPage.purpose}` : ''}\nWRITE THESE FILES NOW:\n${files}\n${layouts ? `\n${layouts}\n` : ''}${verified ? `\nVERIFIED CONTENT (retrieved from the organisation's own sources; this is the ground truth for these sections):\n${verified}\n` : ''}${sources ? `\nSOURCE CONTENT FROM THE OWNER'S DOCUMENT (the ground truth for these sections; present all of it):\n${sources}\n` : ''}${writtenHere}\n\nOTHER PAGES' SECTIONS (their content must not be repeated here):\n${elsewhere || '(none)'}\n\n${block}${existing ? `\n\n${existing}` : ''}` }
   ];
 }
 
@@ -166,7 +177,7 @@ async function runShell(ctx, state, save) {
   while (state.shell.retries < ctx.cfg.taskRetries) {
     ctx.onProgress?.({ stepName: 'Building the shared navigation, footer and design tokens...' });
     try {
-      const messages = [{ role: 'system', content: `${ctx.baseSystem}\n\n${SHELL_RULES}` }, { role: 'user', content: `${siteHeader(ctx, state)}\n\n${ctx.plan.design ? `DESIGN DIRECTION (${ctx.plan.design.name}): headings: ${ctx.plan.design.headings}. Shapes: ${ctx.plan.design.shape}. Colour: ${ctx.plan.design.palette}.\n` : ''}Write exactly these files: ${wanted.join(', ')}.` }];
+      const messages = [{ role: 'system', content: `${ctx.baseSystem}\n\n${SHELL_RULES}` }, { role: 'user', content: `${siteHeader(ctx, state)}\n\n${ctx.plan.design ? `DESIGN DIRECTION (${ctx.plan.design.name}): headings: ${ctx.plan.design.headings}. Shapes: ${ctx.plan.design.shape}. Colour: ${ctx.plan.design.palette}.\n` : ''}${ctx.logo ? `LOGO (the organisation's own logo, from its document): in Navbar.jsx show <img src="${ctx.logo.publicPath}" alt="${String(ctx.logo.alt).replace(/"/g, "'")}" width={${ctx.logo.width}} height={${ctx.logo.height}} className="h-10 w-auto object-contain" /> next to the site name, linking to "/"; show it smaller in Footer.jsx. Use exactly this file; never another logo.\n` : ''}Write exactly these files: ${wanted.join(', ')}.` }];
       const answer = await callModel(ctx, messages, ctx.cfg.shellTokens, 'shell');
       const files = filesFromText(answer.text, answer.truncated).filter((file) => wanted.includes(file.path));
       const bad = wanted.filter((path) => { const file = files.find((item) => item.path === path); return !file || (/\.jsx$/.test(path) && (!/export\s+default\b/.test(file.content) || syntaxErrors(file).length)) || (path.endsWith('.css') && !/@tailwind\s+base/.test(file.content)); });
@@ -327,6 +338,28 @@ function depthIssues(ctx, state) {
     section.words = check.words;
     entries.push({ key: `${page.id}/${section.id}`, text: check.text });
     for (const problem of check.problems.filter((item) => item.kind === 'thin' || item.kind === 'placeholder' || item.kind === 'filler')) issues.push({ page, section, kind: problem.kind, message: problem.message });
+  }
+  // A section written from a document must show every piece of that document's content that belongs to it.
+  if (ctx.sourceChecks) {
+    const match = require('../../documentProjects/contentMatch');
+    for (const { page, section } of deepState.allSections(state)) {
+      const source = state.files[section.file];
+      const checks = ctx.sourceChecks[`${page.id}/${section.id}`];
+      if (!source || !checks?.length) continue;
+      const absent = match.missing(checks, depth.visibleText(source));
+      if (absent.length) issues.push({ page, section, kind: 'source-missing', message: `${absent.length} piece(s) of the owner's document are not on this page yet. They MUST appear (every word, number and name): ${absent.slice(0, 14).map((item) => `"${item.text.slice(0, 200)}"`).join(' ; ')}` });
+    }
+  }
+  // Every picture the owner's document gave this section must be shown in it.
+  if (ctx.sourceChecks) {
+    for (const { page, section } of deepState.allSections(state)) {
+      const source = state.files[section.file];
+      const route = ctx.plan.pages.find((item) => item.id === page.id)?.route;
+      const wanted = (ctx.assets || []).filter((asset) => asset.sectionId === section.id && asset.route === route && asset.pdfImageId);
+      if (!source || !wanted.length) continue;
+      const absent = wanted.filter((asset) => !source.includes(asset.publicPath));
+      if (absent.length) issues.push({ page, section, kind: 'document-picture-missing', message: `the owner's picture${absent.length > 1 ? 's' : ''} for this section ${absent.length > 1 ? 'are' : 'is'} not shown. Show ${absent.map((asset) => `<img src="${asset.publicPath}" alt="${String(asset.alt || '').replace(/"/g, "'")}" ... /> (${asset.width}x${asset.height})`).join(' and ')} in this section, exactly with that src, inside a frame with the picture's own proportion.` });
+    }
   }
   // The same picture file in two sections is only allowed for a small logo or a person's portrait: otherwise the later section is rewritten.
   const usedAt = new Map();

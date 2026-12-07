@@ -204,7 +204,7 @@ const isDynamic = (route) => /[:*]/.test(route);
  * Kinds: page-shared-component and page-duplicate-content are blocking; page-thin and page-nav-broken are repaired when
  * possible and otherwise only reported.
  */
-function findPageIssues(files = [], { spec = null } = {}) {
+function findPageIssues(files = [], { spec = null, documentBound = false } = {}) {
   const issues = [];
   const byPath = new Map(files.map((file) => [file.path, file]));
   const all = extractRoutes(files).filter((route) => route.path.startsWith('/'));
@@ -262,7 +262,7 @@ function findPageIssues(files = [], { spec = null } = {}) {
 
   // 3. A page with next to no content of its own.
   for (const page of pages) {
-    if (page.route === '/' || duplicated.has(page.route) || page.wordCount >= 60) continue;
+    if (documentBound || page.route === '/' || duplicated.has(page.route) || page.wordCount >= 60) continue;
     const purpose = purposeOf(page.route);
     add('page-thin', page.target, `${labelOf(page.route)} (${page.route}, ${page.target}) has only about ${page.wordCount} words of its own. Build it out as a complete ${labelOf(page.route)} page${purpose ? `: ${purpose}` : ''} with at least 3 distinct <section> blocks of real, specific content that fit this website's subject.`, { routes: [page.route] });
   }

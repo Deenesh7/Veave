@@ -85,7 +85,7 @@ function luminance(hex) {
  * @param {{prompt?:string, spec?:{pages?:Array}, prototypeBg?:string|null}} context
  * @returns {Array<{category:'completeness', path:string, message:string, kind:string}>}
  */
-function checkCompleteness(files, { prompt = '', spec = null, prototypeBg = null, brokenImageLinks = [], entityAssets = [], compositionPlan = null, imageInfo = null, spareImages = [], missingImages = [], imageFloor = null } = {}) {
+function checkCompleteness(files, { prompt = '', spec = null, prototypeBg = null, brokenImageLinks = [], entityAssets = [], compositionPlan = null, imageInfo = null, spareImages = [], missingImages = [], imageFloor = null, documentBound = false } = {}) {
   const issues = [];
   const byPath = new Map(files.map((file) => [file.path, file]));
   const app = byPath.get('src/App.jsx') || byPath.get('src/App.tsx') || byPath.get('src/App.js');
@@ -128,7 +128,7 @@ function checkCompleteness(files, { prompt = '', spec = null, prototypeBg = null
   // 2b. Every route must be its own page with its own content (not one component under several URLs, not copies of Home).
   if (!singleScreen && pageCount >= 2) {
     const { findPageIssues } = require('./pageDistinctness');
-    for (const issue of findPageIssues(files, { spec }).slice(0, 8)) add(issue.kind, issue.message, issue.path);
+    for (const issue of findPageIssues(files, { spec, documentBound }).slice(0, 8)) add(issue.kind, issue.message, issue.path);
   }
 
   // 3. Page length: the home page and the components it is made of.
@@ -142,7 +142,8 @@ function checkCompleteness(files, { prompt = '', spec = null, prototypeBg = null
   const plannedHome = compositionPlan?.pages?.find((page) => page.route === '/')?.sections?.length || 0;
   const minimumSections = singleScreen ? 4 : (plannedHome ? Math.min(6, Math.max(3, plannedHome)) : 6);
   const minimumWords = singleScreen ? 150 : (plannedHome ? Math.min(350, Math.max(120, plannedHome * 60)) : 350);
-  if (sections < minimumSections || words < minimumWords) {
+  // A website made from a document has exactly as much text as the document gave it: length is not a defect there.
+  if (!documentBound && (sections < minimumSections || words < minimumWords)) {
     add('length', `The home page is too short (${sections} section(s), about ${words} words). ${plannedHome ? 'Build every section of the composition plan for the home page' : `Make it a full-length page with at least ${minimumSections} distinct <section> blocks (hero, key features, detailed content, statistics or timeline, testimonials or highlights, call to action)`} with real, specific copy of at least ${minimumWords} words taken from the request. No placeholders.`, home.path);
   }
 

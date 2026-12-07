@@ -13,6 +13,7 @@ const DesignSystemsPage = lazy(() => import('./pages/DesignSystemsPage'));
 const DocumentationPage = lazy(() => import('./pages/DocumentationPage'));
 const Settings = lazy(() => import('./pages/Settings'));
 const BillingPage = lazy(() => import('./pages/BillingPage'));
+const PdfWebsitePage = lazy(() => import('./features/pdf-website/PdfWebsitePage'));
 import Landing from './pages/Landing';
 import Login from './pages/Login';
 import Register from './pages/Register';
@@ -60,6 +61,10 @@ export default function App() {
         <Route path="/documentation" element={<DocumentationPage />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/billing" element={<BillingPage />} />
+        <Route element={<ProtectedRoute />}>
+          <Route path="/pdf-website" element={<PdfWebsitePage />} />
+          <Route path="/pdf-website/:id" element={<PdfWebsitePage />} />
+        </Route>
         <Route path="/groups" element={<GroupsPage />} />
         <Route path="/groups/:groupId" element={<GroupDetailPage />} />
         <Route path="/invitations" element={<InvitationsPage />} />

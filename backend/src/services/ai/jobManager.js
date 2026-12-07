@@ -619,7 +619,8 @@ class JobManager {
     projectId = null,
     jobId = null,
     conversationId = null,
-    parentGenerationId = null
+    parentGenerationId = null,
+    documentProjectId = null
   }) {
     const finalJobId = jobId || `job_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
 
@@ -685,7 +686,9 @@ class JobManager {
       progress: 5,
       step: 0,
       stepName: 'Generation job queued in background...',
-      payload
+      payload,
+      // Only the PDF-to-website service sets this (never the request body): the job then builds from that project's approved plan.
+      documentProjectId: documentProjectId || null
     });
     } catch (createError) {
       // Two simultaneous requests with the same job ID: the second one gets the job the first one created.
@@ -1004,6 +1007,14 @@ class JobManager {
         systemTokens = await resolveSystemTokens(prompt, designSystem, { customTokens, paletteId, userId });
       }
       if (cloneCapture) systemTokens = buildCloneSourceTokens(cloneCapture, systemTokens);
+      // PDF to website: the approved plan, the document's content and its pictures replace research, web images and sitemap planning.
+      let documentBuild = null;
+      if (job.documentProjectId) {
+        await GenerationJob.updateOne({ jobId }, { $set: { stepName: 'Preparing the approved plan, the document content and its pictures...', progress: 20 } }).catch(() => {});
+        documentBuild = await require('../documentProjects/jobBridge').prepare(job);
+        if (documentBuild.tokens) systemTokens = { ...systemTokens, ...documentBuild.tokens };
+        await GenerationJob.updateOne({ jobId }, { $set: { 'analysis.document': documentBuild.report } }).catch(() => {});
+      }
 
       // Inspiration agent: when the request names a website as a prototype, look at it first. A full-page screenshot is
       // analysed like an uploaded mockup and a measured brief (fonts, palette, section rhythm) is added to the prompt.
@@ -1136,7 +1147,8 @@ class JobManager {
           generationPrompt = generationPrompt.replace(/SCREENSHOT FIDELITY OVERRIDE:[\s\S]*$/, `PROTOTYPE IMAGE:\nThe supplied screenshot is a PROTOTYPE of the website the user wants it to look like. Reproduce its visual language faithfully: page rhythm and section order, full-bleed hero and product-style sections, generous whitespace, typography scale and weights, colour palette, button and card styles, image treatment and navigation style. Use the user's own content, brand and wording for the request above; never copy the prototype's brand name, logos, product names, text or images.`);
         }
         // A faithful screenshot reproduction must not gain extra sections; everything else gets the depth/SEO rules.
-        if (!image || imagePrototype) generationPrompt = `${generationPrompt}\n\n${CREATION_DEPTH_AND_SEO_RULES}\n\n${ALIGNMENT_RULES}`;
+        if ((!image || imagePrototype) && !documentBuild) generationPrompt = `${generationPrompt}\n\n${CREATION_DEPTH_AND_SEO_RULES}\n\n${ALIGNMENT_RULES}`;
+        else if (documentBuild) generationPrompt = `${generationPrompt}\n\n${ALIGNMENT_RULES}`;
       }
 
       // Names in the prompt (people, companies, brands, places...) get real, verified pictures found on the web. They are handed
@@ -1146,6 +1158,7 @@ class JobManager {
       let entityImageReport = null;
       let entityLocal = null;
       let researchDossier = null;
+      if (documentBuild) entityLocal = documentBuild.entityLocal;
       const canAskModel = Boolean(process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key');
       const askModel = (maxTokens, temperature = 0) => (canAskModel ? async (system, user) => {
         const completion = await openrouterService.generateCompletion([{ role: 'system', content: system }, { role: 'user', content: user }], { model, temperature, max_tokens: maxTokens, response_format: false, reasoning: { effort: 'minimal', exclude: true }, signal: validationController.signal });
@@ -1157,7 +1170,7 @@ class JobManager {
       const deepMode = compositionEligible && payloadDeepGeneration !== false && payloadDeepGeneration !== 'false' && String(process.env.DEEP_GENERATION || 'true').toLowerCase() !== 'false';
       let deepPlan = null;
       const wantsNoImages = /\b(no images?|without images?|text[- ]only)\b/i.test(prompt || '');
-      const namedSubjects = !isIncremental && !cloneCapture && job.type !== 'clone' && Boolean(prompt) && (String(process.env.ENTITY_IMAGES || 'true').toLowerCase() !== 'false' || (compositionEligible && String(process.env.RESEARCH || 'true').toLowerCase() !== 'false'));
+      const namedSubjects = !documentBuild && !isIncremental && !cloneCapture && job.type !== 'clone' && Boolean(prompt) && (String(process.env.ENTITY_IMAGES || 'true').toLowerCase() !== 'false' || (compositionEligible && String(process.env.RESEARCH || 'true').toLowerCase() !== 'false'));
       // Orchestration only: each stage below is a worker (workers/) that returns a result; this code decides what a failure means.
       const reportProgress = (set) => { GenerationJob.updateOne({ jobId, status: 'processing' }, { $set: set }).catch(() => {}); };
       const persistJob = (set) => GenerationJob.updateOne({ jobId }, { $set: set }).catch(() => {});
@@ -1185,7 +1198,7 @@ class JobManager {
       // New sites are researched from the request; an edit of an existing site only when the instruction needs real facts or pictures.
       const researchForEdit = isIncremental && !cloneCapture && !template && !image && !prototypeStyle && !prototypeFromUrl && Boolean(prompt) && promptResearch.editNeedsResearch(prompt, project?.name);
       let editResearchContext = '';
-      if ((compositionEligible || researchForEdit) && canAskModel && String(process.env.BROWSER_RESEARCH || 'true').toLowerCase() !== 'false') {
+      if (!documentBuild && (compositionEligible || researchForEdit) && canAskModel && String(process.env.BROWSER_RESEARCH || 'true').toLowerCase() !== 'false') {
         // The in-memory job keeps a copy too: other stages rewrite `job.analysis` as a whole, and a later save must not drop the research record.
         researchProgress = new ResearchProgress({ persist: (queue) => { if (job.analysis) job.analysis.researchQueue = queue; return persistJob({ 'analysis.researchQueue': queue }); } });
         const browsed = await runWorker('browser-research', ({ log, signal }) => browserResearchWorker.runBrowserResearch({
@@ -1284,7 +1297,7 @@ class JobManager {
       }
       // A researched organisation's pictures are the ones its owner reviewed and approved: no stock search, no pictures of other places or
       // people, nothing left from the research of named subjects or from the template the site started from.
-      const isolatedAssets = Boolean(browserResearch) && !isIncremental && approvalSetting !== 'off';
+      const isolatedAssets = (Boolean(browserResearch) && !isIncremental && approvalSetting !== 'off') || Boolean(documentBuild);
       if (namedSubjects) {
         const research = await runWorker('research', ({ log }) => researchWorker.discoverNamedSubjects({
           prompt, compositionEligible, wantsNoImages: wantsNoImages || isolatedAssets, signal: validationController.signal, log,
@@ -1303,7 +1316,7 @@ class JobManager {
       }
       // The pictures the browser found and validated join the named-subject pictures; the same picture is never kept twice.
       if (isolatedAssets) {
-        entityLocal = browserResearch.entityLocal?.assets?.length ? browserResearch.entityLocal : null;
+        entityLocal = documentBuild ? documentBuild.entityLocal : (browserResearch.entityLocal?.assets?.length ? browserResearch.entityLocal : null);
       } else if (browserResearch?.entityLocal?.assets?.length) {
         const { hamming } = require('./images/imageVerification');
         const have = entityLocal?.assets || [];
@@ -1314,7 +1327,7 @@ class JobManager {
       // KNOWLEDGE: every detail of the request becomes a tracked requirement, the organisation's own website is crawled for the content those
       // requirements need, and the people it names get identity-checked portraits. Nothing below is written from the prompt alone.
       let knowledgeResult = null;
-      if (compositionEligible && String(process.env.KNOWLEDGE_RETRIEVAL || 'true').toLowerCase() !== 'false') {
+      if (!documentBuild && compositionEligible && String(process.env.KNOWLEDGE_RETRIEVAL || 'true').toLowerCase() !== 'false') {
         const saved = job.knowledge && job.knowledge.promptHash === deepState.hashPrompt(prompt) ? job.knowledge : null;
         const retrieval = await runWorker('knowledge', ({ log, signal }) => knowledgeWorker.buildKnowledge({
           prompt, ask: makeAsk({ model, maxTokens: 8000, signal }), entityAssets: entityLocal?.assets || [], wantsNoImages, signal, log, officialUrlHint: browserResearch?.officialUrl || '',
@@ -1346,7 +1359,12 @@ class JobManager {
       // The page composition plan is decided before any code is written: which sections each page has, what each says, which layout
       // presents it, which pictures belong in it and how much room it takes. It drives image discovery and the generation prompt.
       let compositionPlan = null;
-      if (compositionEligible) {
+      if (documentBuild) {
+        // The sitemap is the one the owner approved; nothing is planned again.
+        compositionPlan = documentBuild.compositionPlan;
+        deepPlan = documentBuild.deepPlan;
+        persistJob({ stepName: `Using the approved plan: ${compositionPlan.pages.length} page(s)`, progress: 30 });
+      } else if (compositionEligible) {
         researchProgress?.begin('structure', 'planning pages, layout and design');
         const planning = await runWorker('planning', () => planningWorker.planComposition({
           prompt: browserResearch?.planningBrief ? `${prompt}\n\n${browserResearch.planningBrief}` : prompt, spec: job.analysis?.spec || null, entities: entityImageReport?.entities || [], dossier: researchDossier, imageEligible, entityAssets: entityAssetsLocal,
@@ -1398,7 +1416,7 @@ class JobManager {
       // Section-aware image check: each picture is judged against the section it was found for (subject, institution, photograph or
       // illustration, source, identity, uniqueness); the ones that do not belong are withheld and the section is laid out without them.
       // The approved pictures go to the sections they were approved for.
-      if (isolatedAssets && compositionPlan && entityAssetsLocal.some((asset) => asset.userApproved)) {
+      if (!documentBuild && isolatedAssets && compositionPlan && entityAssetsLocal.some((asset) => asset.userApproved)) {
         const placed = imageResearch.mapToPlan(compositionPlan, entityAssetsLocal.filter((asset) => asset.userApproved), { layouts: require('./composition/layoutCatalog').LAYOUTS });
         // The real layout of each section is known now: every approved picture is processed again, from its original, for the frame it really has.
         try {
@@ -1421,7 +1439,7 @@ class JobManager {
       }
       let allSiteAssets = [...entityAssetsLocal, ...(imageDiscoveryReport?.assets || [])];
       let withheldIds = new Set();
-      if (compositionPlan && allSiteAssets.length) {
+      if (compositionPlan && allSiteAssets.length && !documentBuild) {
         const audit = contextualImageSelector.auditAssets({ plan: compositionPlan, requirements: knowledgeResult?.requirements || [], assets: allSiteAssets, personStatus: knowledgeResult?.personStatus || [], registry: imageRegistry, siteName: knowledgeResult?.site?.name || '', officialUrl: knowledgeResult?.site?.officialUrl || '' });
         withheldIds = new Set(audit.rejected.map((item) => item.id));
         if (withheldIds.size) logger.info(`Job ${jobId} image check withheld ${withheldIds.size} picture(s): ${audit.rejected.slice(0, 4).map((item) => `${item.id} (${item.reasons[0]})`).join('; ')}`);
@@ -1436,7 +1454,8 @@ class JobManager {
       if (compositionPlan) {
         const compositionBlock = planningWorker.planPromptBlock(compositionPlan, { assets: allSiteAssets, entityAssets: entityAssetsLocal.length ? [] : (entityImageReport?.assets || []) });
         if (compositionBlock) generationPrompt = `${generationPrompt}\n\n${compositionBlock}`;
-        if (isolatedAssets) generationPrompt = `${generationPrompt}\n\n${assetIsolation.promptBlock(entityAssetsLocal.filter((asset) => asset.userApproved), { organisation: browserResearch.research.organization.name })}`;
+        if (documentBuild) generationPrompt = `${generationPrompt}\n\n${documentBuild.promptBlock}`;
+        if (isolatedAssets) generationPrompt = `${generationPrompt}\n\n${assetIsolation.promptBlock(entityAssetsLocal.filter((asset) => asset.userApproved), { organisation: browserResearch?.research?.organization?.name || documentBuild?.siteName || '' })}`;
         if (knowledgeResult && deepPlan) {
           const verifiedBlock = requirementMapper.knowledgePromptBlock({ plan: compositionPlan, requirements: knowledgeResult.requirements, knowledge: knowledgeResult.knowledge });
           if (verifiedBlock) generationPrompt = `${generationPrompt}\n\n${verifiedBlock}`;
@@ -1878,10 +1897,11 @@ class JobManager {
       researchProgress?.begin('generate', 'writing pages and components');
       if (deepMode && compositionPlan && deepPlan && !isIncremental && !image && process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key') {
         validationController.signal.throwIfAborted();
-        const resumed = deepState.resumable(job.deepGeneration, prompt);
+        const deepPrompt = documentBuild ? `${prompt}\n\n${documentBuild.promptBlock}` : prompt;
+        const resumed = deepState.resumable(job.deepGeneration, deepPrompt);
         if (resumed) logger.info(`Job ${jobId} continues a deep generation (${deepState.summarize(resumed).sections.completed}/${deepState.summarize(resumed).sections.total} sections already written).`);
         const deep = await runWorker('deep-generation', ({ log, signal }) => deepGenerationWorker.generateDeepProject({
-          prompt, plan: compositionPlan, deepPlan, state: resumed, baseSystem: contextData.messages[0].content, designTokens: systemTokens,
+          prompt: deepPrompt, plan: compositionPlan, deepPlan, state: resumed, sourceBySection: documentBuild?.sourceBySection || null, sourceChecks: documentBuild?.sourceChecks || null, logo: documentBuild?.logo || null, baseSystem: contextData.messages[0].content, designTokens: systemTokens,
           assets: allSiteAssets, entityAssets: entityAssetsLocal.length ? [] : (entityImageReport?.assets || []),
           knowledge: knowledgeResult?.knowledge || null,
           retrieve: knowledgeResult ? (requirement, knowledge) => knowledgeWorker.retrieveForRequirement({ requirement, knowledge, requirements: deepPlan.requirements, ask: makeAsk({ model, maxTokens: 8000, signal }), signal, pages: knowledgeResult.pages }) : null,
@@ -2977,12 +2997,12 @@ class JobManager {
          // threshold), and the repair model is shown what the real page contains.
          ...(cloneCapture ? { visualAdvisory: true, visualThreshold: resolveCloneVisualThresholds().minimum, visualTarget: resolveCloneVisualThresholds().target,
            repairContext: (diagnostics) => buildCloneRepairContext(cloneCapture, clonePromptPages, diagnostics) } : {}),
-         completeness: enforceCompleteness ? { prompt, spec: job.analysis?.spec || null, prototypeBg: prototypeStyle?.tokens?.bg || null, entityAssets: entityAssetsLocal.length ? entityAssetsLocal : (entityImageReport?.assets || []), entityMissing: (entityImageReport?.missing || []).map((item) => item.name),
+         completeness: enforceCompleteness ? { documentBound: Boolean(documentBuild), prompt, spec: job.analysis?.spec || null, prototypeBg: prototypeStyle?.tokens?.bg || null, entityAssets: entityAssetsLocal.length ? entityAssetsLocal : (entityImageReport?.assets || []), entityMissing: (entityImageReport?.missing || []).map((item) => item.name),
            imageContext: (imageEligible || entityAssetsLocal.length) ? (() => {
              const assets = [...entityAssetsLocal, ...(imageDiscoveryReport?.assets || [])];
              const files = [...(entityLocal?.files || []), ...(imageDiscoveryReport?.files || []).filter((file) => file.path !== imageDiscovery.MANIFEST_PATH)];
              if (assets.length) files.push(imageDiscovery.manifestFile(assets, imageDiscoveryReport?.plan || compositionPlan));
-             return { jobId, isolated: isolatedAssets, assets, files, missing: imageDiscoveryReport?.missing || [], plan: imageDiscoveryReport?.plan || null, taken: imageDiscoveryReport?.taken || sharedTaken, recoveries: 0, unplaceable: new Set(withheldIds), floor: imageDiscoveryReport?.floor?.waived?.length ? imageDiscoveryReport.floor : null, vision: imageDiscoveryReport?.vision || null, ask: imageDiscoveryReport?.ask || null, site: imageDiscoveryReport?.site || null };
+             return { jobId, isolated: isolatedAssets, assets, files, missing: imageDiscoveryReport?.missing || [], plan: imageDiscoveryReport?.plan || null, taken: imageDiscoveryReport?.taken || sharedTaken, recoveries: 0, unplaceable: new Set(withheldIds), floor: documentBuild ? { home: 0, site: 0, waived: ['pictures come only from the uploaded PDF'] } : (imageDiscoveryReport?.floor?.waived?.length ? imageDiscoveryReport.floor : null), vision: imageDiscoveryReport?.vision || null, ask: imageDiscoveryReport?.ask || null, site: imageDiscoveryReport?.site || null };
            })() : null, compositionPlan } : null,
         onProgress: (report) => {
           progressWrites = progressWrites.then(() => GenerationJob.updateOne({ jobId, status: 'processing' }, {
@@ -3050,7 +3070,7 @@ class JobManager {
       if (isolatedAssets && !degradedInfo) {
         // Asset validation: every approved picture is a real, decodable file of the project, placed in the website; every picture path the code uses resolves.
         const approvedNow = entityAssetsLocal.filter((asset) => asset.userApproved);
-        const verdict = await assetValidation.verifyAssets(updatedFiles, approvedNow, { placeholders: approvedImages?.placeholders || new Set(), expectedSections: imageResearch.CORE_SECTIONS });
+        const verdict = await assetValidation.verifyAssets(updatedFiles, approvedNow, { placeholders: approvedImages?.placeholders || new Set(), expectedSections: documentBuild ? [] : imageResearch.CORE_SECTIONS });
         for (const asset of approvedNow) logger.info(`Job ${jobId} [ASSET_STORAGE] ${asset.publicPath}: file exists ${updatedFiles.some((file) => file.path === `public${asset.publicPath}`)}, ${asset.width}x${asset.height}, ${(asset.variants || []).length} size(s)\n[IMAGE_PLACEMENT] ${asset.page || 'no page'} / ${asset.section || 'no section'} (approved for ${asset.researchSection}): ${verdict.problems.some((problem) => problem.id === asset.id) ? verdict.problems.find((problem) => problem.id === asset.id).kind : 'placed'}`);
         setStage('asset_validation_completed', verdict.ok, verdict.ok ? `${verdict.stats.placed} of ${verdict.stats.assets} approved picture(s) placed, ${verdict.stats.references} picture reference(s) resolved` : verdict.problems.map((problem) => problem.message).join(' ').slice(0, 380));
         persistJob({ 'imageResearch.assetValidation': { ok: verdict.ok, problems: verdict.problems.slice(0, 30), stats: verdict.stats } });

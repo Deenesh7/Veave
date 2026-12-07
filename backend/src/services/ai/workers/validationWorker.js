@@ -92,7 +92,7 @@ class ValidationWorker {
     files = merged.files;
     const baseline = new Set((baselineFiles ? duplicateGuard.findProjectDuplicates(baselineFiles) : []).map((issue) => `${issue.kind}|${issue.message}`));
     const completenessReport = (completeness || duplicateGuard.findProjectDuplicates(files).some((issue) => !baseline.has(`${issue.kind}|${issue.message}`)))
-      ? await this.completeSite(files, { ...(completeness || {}), timingScope: scope, enforceCompleteness: Boolean(completeness), baseline, model, tokens, signal, localizeImages, brokenImageLinks, routeCheck: completeness && localizeImages && process.env.MULTIPAGE_RENDER_CHECK !== 'false' ? (candidate) => this.checkRenderedPages(candidate, { signal, spec: completeness.spec }) : null, imageContext, imageRenderCheck: imageContext && imageConfig().renderCheck ? (candidate, info) => this.checkRenderedImages(candidate, { signal, info, floor: imageContext.floor }) : null, layoutReview: completeness && localizeImages && process.env.LAYOUT_REVIEW !== 'false' ? (candidate) => this.reviewRenderedLayout(candidate, { signal, plan: completeness.compositionPlan }) : null })
+      ? await this.completeSite(files, { ...(completeness || {}), timingScope: scope, enforceCompleteness: Boolean(completeness), baseline, model, tokens, signal, localizeImages, brokenImageLinks, routeCheck: completeness && localizeImages && process.env.MULTIPAGE_RENDER_CHECK !== 'false' ? (candidate) => this.checkRenderedPages(candidate, { signal, spec: completeness.spec }) : null, imageContext, imageRenderCheck: imageContext && imageConfig().renderCheck ? (candidate, info) => this.checkRenderedImages(candidate, { signal, info, floor: imageContext.floor }) : null, layoutReview: completeness && localizeImages && process.env.LAYOUT_REVIEW !== 'false' ? (candidate) => this.reviewRenderedLayout(candidate, { signal, plan: completeness.compositionPlan, documentBound: Boolean(completeness.documentBound) }) : null })
       : null;
     if (completenessReport) {
       files = completenessReport.files;
@@ -379,14 +379,18 @@ class ValidationWorker {
    * Opens every route of a new site at desktop, tablet and mobile width and measures the rendered layout: gaps, empty boxes,
    * overflow, text width, picture proportions, card heights. Returns the repairable issues (and which of them block).
    */
-  async reviewRenderedLayout(files, { signal, plan = null } = {}) {
+  async reviewRenderedLayout(files, { signal, plan = null, documentBound = false } = {}) {
     const found = pageDistinctness.extractRoutes(files).filter((route) => route.path.startsWith('/') && !/[:*]/.test(route.path));
     const names = new Map((plan?.pages || []).map((page) => [page.route, page.name]));
     const labels = pageDistinctness.navLabels(files).labels;
     const unique = [...new Map([{ path: '/' }, ...found].map((route) => [route.path, route])).values()].slice(0, Number.parseInt(process.env.LAYOUT_REVIEW_ROUTES, 10) || 8);
     const routes = unique.map((route) => ({ path: route.path, name: names.get(route.path) || labels.get(route.path) || (route.path === '/' ? 'Home' : pageDistinctness.humanize(route.path)) }));
     const viewports = String(process.env.LAYOUT_REVIEW_VIEWPORTS || 'desktop,tablet,mobile').split(',').map((item) => item.trim()).filter(Boolean);
-    return visualReview.reviewComposition(files, { routes, viewports, signal, concurrency: 3, render: (candidate, options) => inspectRenderedPreview(candidate, { signal, ...options }) });
+    const reviewed = await visualReview.reviewComposition(files, { routes, viewports, signal, concurrency: 3, render: (candidate, options) => inspectRenderedPreview(candidate, { signal, ...options }) });
+    if (!documentBound) return reviewed;
+    // A page made from a document is as long as the document's content; a short page is not unfinished.
+    const issues = reviewed.issues.filter((issue) => issue.kind !== 'layout-short-page');
+    return { ...reviewed, issues, blocking: (reviewed.blocking || []).filter((issue) => issue.kind !== 'layout-short-page') };
   }
 
   /**
@@ -433,11 +437,11 @@ class ValidationWorker {
    * COMPLETENESS_MAX_REPAIRS times (default 2). This phase is soft: a site that still lacks something after that is
    * kept (it passed nothing worse than being short) and the gaps are recorded on the report for the UI.
    */
-  async completeSite(files, { prompt, spec, prototypeBg, entityAssets = [], entityMissing = [], routeCheck = null, imageContext = null, imageRenderCheck = null, layoutReview = null, compositionPlan = null, enforceCompleteness = true, baseline = new Set(), model, tokens, signal, localizeImages = false, brokenImageLinks = [], timingScope = null }) {
+  async completeSite(files, { prompt, spec, prototypeBg, entityAssets = [], entityMissing = [], routeCheck = null, imageContext = null, imageRenderCheck = null, layoutReview = null, compositionPlan = null, documentBound = false, enforceCompleteness = true, baseline = new Set(), model, tokens, signal, localizeImages = false, brokenImageLinks = [], timingScope = null }) {
     const scope = timingScope || imageContext?.jobId || '';
     const maxRounds = Number.parseInt(process.env.COMPLETENESS_MAX_REPAIRS, 10);
     const rounds = Number.isFinite(maxRounds) ? maxRounds : 3;
-    const context = { prompt, spec, prototypeBg, brokenImageLinks, entityAssets, entityMissing, compositionPlan };
+    const context = { prompt, spec, prototypeBg, brokenImageLinks, entityAssets, entityMissing, compositionPlan, documentBound };
     // Completeness (new sites only) plus strict duplicate rules (every candidate; duplicates already in the project are not blamed).
     const findIssues = (candidateFiles) => [
       ...(enforceCompleteness ? checkCompleteness(candidateFiles, context) : []),

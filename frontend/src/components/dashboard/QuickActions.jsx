@@ -1,14 +1,15 @@
 import React, { useState } from 'react';
-import { Image, Github, Figma, Globe2 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Image, FileText, Figma, Globe2 } from 'lucide-react';
 import QuickActionButton from './QuickActionButton';
 import ScreenshotImportModal from './ScreenshotImportModal';
-import GitHubImportModal from './GitHubImportModal';
 import FigmaImportModal from './FigmaImportModal';
 import CloneWebsiteModal from './CloneWebsiteModal';
 import { useProjectStore } from '../../store/projectStore';
 
 export default function QuickActions({ onSelectAction }) {
-  const [activeModal, setActiveModal] = useState(null); // 'screenshot' | 'github' | 'figma' | 'clone' | null
+  const navigate = useNavigate();
+  const [activeModal, setActiveModal] = useState(null); // 'screenshot' | 'figma' | 'clone' | null
   const { fetchProjects } = useProjectStore();
 
   const handleGenerated = (project) => {
@@ -41,10 +42,9 @@ export default function QuickActions({ onSelectAction }) {
         />
 
         <QuickActionButton
-          icon={Github}
-          label="Import from GitHub"
-          onClick={() => handleActionClick('github')}
-          active={activeModal === 'github'}
+          icon={FileText}
+          label="PDF / PPT to Website"
+          onClick={() => navigate('/pdf-website')}
         />
 
         <QuickActionButton
@@ -66,12 +66,6 @@ export default function QuickActions({ onSelectAction }) {
       <CloneWebsiteModal
         isOpen={activeModal === 'clone'}
         onClose={() => setActiveModal(null)}
-      />
-
-      <GitHubImportModal
-        isOpen={activeModal === 'github'}
-        onClose={() => setActiveModal(null)}
-        onGenerated={handleGenerated}
       />
 
       <FigmaImportModal

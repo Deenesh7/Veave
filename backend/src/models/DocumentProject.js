@@ -23,8 +23,16 @@ const documentProjectSchema = new mongoose.Schema({
   planRevision: { type: Number, default: 0 },
   planHistory: { type: [mongoose.Schema.Types.Mixed], default: [] },
   contentStats: { type: mongoose.Schema.Types.Mixed, default: null },
+  // Problems found when the plan was last checked ({ level, code, path, message }); an error blocks approval.
+  planIssues: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  // Identifies the documents the analysis and plan were made from, so they are not made again for the same documents.
+  contentHash: { type: String, default: null },
   approvedAt: { type: Date, default: null },
   approvedPlanRevision: { type: Number, default: null },
+  // What the owner approved: a frozen copy of the plan and its hash. Generation builds from this and refuses to start if the live plan differs.
+  approvedPlan: { type: mongoose.Schema.Types.Mixed, default: null },
+  approvedInstructions: { type: String, default: '' },
+  approvedHash: { type: String, default: null },
   error: { type: String, default: null },
   errorCode: { type: String, default: null },
   generations: { type: [mongoose.Schema.Types.Mixed], default: [] },

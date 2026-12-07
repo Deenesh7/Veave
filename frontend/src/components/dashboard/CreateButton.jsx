@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Plus, ChevronDown, Layout, Globe, Component, FileCode } from 'lucide-react';
+import { Plus, ChevronDown, Layout, Globe, Component, FileCode, FileText } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
 export default function CreateButton() {
@@ -56,6 +56,16 @@ export default function CreateButton() {
             <div>
               <div className="font-semibold">New Website</div>
               <div className="text-[10px] text-[#64748B]">Landing page or web app</div>
+            </div>
+          </button>
+          <button
+            onClick={() => { setOpen(false); navigate('/pdf-website'); }}
+            className="w-full px-3 py-2 text-left flex items-center gap-2.5 rounded-lg hover:bg-zinc-50 text-xs font-medium text-[#111827] transition-colors"
+          >
+            <FileText className="w-4 h-4 text-red-500" />
+            <div>
+              <div className="font-semibold">PDF / PPT to Website</div>
+              <div className="text-[10px] text-[#64748B]">Plan and build from a PDF or PPT</div>
             </div>
           </button>
           <button

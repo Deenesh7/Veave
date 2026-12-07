@@ -35,6 +35,8 @@ const wordCount = (text) => (String(text || '').match(/[\p{L}\p{N}][\p{L}\p{N}'â
 
 /** Adaptive minimum for a section: a share of its planned length, never forced above what the plan asked for. */
 function minimumWords(section) {
+  // A section written from a document has exactly as much to say as the document gave it (set by the PDF-to-website adapter).
+  if (Number.isFinite(section.minWords)) return section.minWords;
   if (STRUCTURAL.test(section.layout || '')) return Math.max(12, Math.round((CONTENT_LENGTH[section.words] ?? 40) * 0.4));
   return Math.max(40, Math.round((CONTENT_LENGTH[section.words] ?? 70) * 0.7));
 }

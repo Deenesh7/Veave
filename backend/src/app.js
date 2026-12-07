@@ -100,6 +100,7 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/templates', templateRoutes);
 app.use('/api/template-sites', templateSiteRoutes.sites);
 app.use('/api/template-jobs', templateSiteRoutes.jobs);
+app.use('/api/document-projects', require('./routes/documentProjects'));
 app.use('/api/admin', adminRoutes);
 
 app.use(errorHandler);
