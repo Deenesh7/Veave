@@ -506,6 +506,9 @@ function cloneProgress(project) {
  * over pages that are not needed, and it was the heaviest part of the job. Returns [] when nothing usable is found (the caller then
  * falls back to the full crawl).
  */
+// Pages that are tools of the site, not content: nothing to clone.
+const UTILITY_PAGE = /^\/(?:search|cart|checkout|account|login|logout|signin|signup|register|wp-admin|wp-login\.php|feed|rss|sitemap|robots\.txt|cdn-cgi|api)(?:\/|$)/i;
+
 async function discoverMissingUrls({ project, signal, exists = () => false, validateUrl, limit = 40 }) {
   const provenance = project.provenance;
   const known = new Set([...(provenance.routes || []).map((route) => normalizePath(route.path).toLowerCase()), ...aliased(provenance)]);
@@ -530,6 +533,7 @@ async function discoverMissingUrls({ project, signal, exists = () => false, vali
     }
     return '';
   };
+  let answered = false;
   const found = new Map();
   const consider = (raw, base) => {
     try {
@@ -537,7 +541,7 @@ async function discoverMissingUrls({ project, signal, exists = () => false, vali
       if (bare(url.hostname) !== bare(new URL(origin).hostname) || /\.(?:jpe?g|png|gif|webp|svg|pdf|docx?|xlsx?|zip|css|js|ico|xml|mp4)$/i.test(url.pathname)) return;
       const path = normalizePath(url.pathname);
       const key = path.toLowerCase();
-      if (path === '/' || /^\/(?:home|index(?:\.html?)?)$/i.test(path) || known.has(key) || found.has(key) || exists(path)) return;
+      if (path === '/' || UTILITY_PAGE.test(path) || /^\/(?:home|index(?:\.html?)?)$/i.test(path) || known.has(key) || found.has(key) || exists(path)) return;
       found.set(key, { path, url: `${origin}${path}` });
     } catch { /* not a usable link */ }
   };
@@ -545,6 +549,7 @@ async function discoverMissingUrls({ project, signal, exists = () => false, vali
     // The pages in the site's own header and menus come first, in menu order: they are the pages a visitor can reach from every page,
     // so a clone that leaves one out has a navigation bar with dead entries. Then the sitemap, then the other links on the home page.
     const home = await get(`${origin}/`).catch(() => '');
+    if (home.length > 200) answered = true;
     const chrome = [...home.matchAll(/<(header|nav)\b[\s\S]*?<\/\1>/gi)].map((match) => match[0]).join('\n');
     for (const m of chrome.matchAll(/<a\b[^>]*?\bhref\s*=\s*["']([^"'#]+)["']/gi)) consider(m[1], origin);
     const sitemaps = [`${origin}/sitemap.xml`];
@@ -562,7 +567,10 @@ async function discoverMissingUrls({ project, signal, exists = () => false, vali
   } catch (error) {
     if (signal?.aborted) throw error;
   }
-  return [...found.values()].slice(0, limit);
+  const list = [...found.values()].slice(0, limit);
+  // Did the real site answer at all? An empty list from a site that answered means "nothing is missing"; from one that did not, "unknown".
+  list.complete = answered;
+  return list;
 }
 
 async function findMissingPages({ project, signal, capture, exists = () => false, maxRoutes = null }) {

@@ -31,6 +31,14 @@ async function recrawlMissingPages({ jobId, project, files, model, signal, onSte
     try {
       const { validatePublicUrl } = require('../../clone/websiteCaptureService');
       const urls = await sourceRefreshService.discoverMissingUrls({ project, signal, exists: (pagePath) => hasRouteDefinition(files, pagePath), validateUrl: validatePublicUrl });
+      if (!urls.length && urls.complete) {
+        // The real website was read and every page it links to is already in the project (or is a duplicate address or a site tool).
+        return {
+          working: files, usage,
+          recrawlResult: { routes: project.provenance?.routes || [], siteMap: project.provenance?.siteMap, created: [], failures: [], remaining: [], unreachable: [], totalCaptured: (project.provenance?.routes || []).length, noNewPages: true,
+            message: `There is nothing new to add: the real website has no other pages that the project is missing (${(project.provenance?.routes || []).length} pages are cloned).` }
+        };
+      }
       if (urls.length) {
         await onStep(`Found ${urls.length} page(s) not in the project yet. Downloading the next ${Math.min(batchSize, urls.length)}...`);
         requestedPaths = urls.slice(0, batchSize + 3).map((item) => item.path);
