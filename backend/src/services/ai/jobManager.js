@@ -1777,7 +1777,7 @@ class JobManager {
             if (validationController.signal.aborted || /^Cancelled$/.test(navigationError?.message)) throw navigationError;
             logger.warn(`Job ${jobId} menu check skipped: ${String(navigationError?.message || navigationError).slice(0, 200)}`);
           }
-          if (recrawlResult.noNewPages && !recrawlResult.navigation?.changed) {
+          if (recrawlResult.noNewPages && !recrawlResult.navigation?.changed && !capturedSlideshows.ensureCapturedSlideshows(working, { clone: true }).applied) {
             throw new Error(`${recrawlResult.message} ${recrawlResult.navigation?.note || 'The menu already matches the real website.'} The project was not changed.`);
           }
           job.analysis = { ...(job.analysis || {}), recrawl: { created: recrawlResult.created, failures: recrawlResult.failures, remaining: recrawlResult.remaining, unreachable: recrawlResult.unreachable } };
@@ -3306,7 +3306,7 @@ class JobManager {
       // Slideshows of a captured website lose their script, so every slide shows at once, stacked. Give them one-slide-at-a-time back.
       if (process.env.CAPTURED_SLIDESHOWS !== '0') {
         try {
-          const slideshows = capturedSlideshows.ensureCapturedSlideshows(updatedFiles);
+          const slideshows = capturedSlideshows.ensureCapturedSlideshows(updatedFiles, { clone: Boolean(cloneCapture) || sourceRefreshService.isCloneProvenance(project?.provenance) });
           if (slideshows.applied) { updatedFiles = slideshows.files; logger.info(`Job ${jobId} added the slideshow runtime for the captured pages.`); }
         } catch (slideError) { logger.warn(`Job ${jobId} slideshow runtime skipped: ${slideError.message}`); }
       }

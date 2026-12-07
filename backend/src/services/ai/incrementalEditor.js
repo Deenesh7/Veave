@@ -1926,6 +1926,12 @@ function validateMinimalDiff(beforeFiles = [], afterFiles = [], targetFiles = []
 const PROJECT_WIDE_REQUEST = /\b(all|every|each|entire|whole|site-?wide|global(?:ly)?|throughout|everywhere|redesign|rebrand|re-?theme|theme|dark mode|rename|migrate|refactor)\b/i;
 const SCOPE_EXEMPT_PATH = /^(?:package(?:-lock)?\.json|tsconfig[^/]*\.json|vite\.config\.[cm]?[jt]s|tailwind\.config\.[cm]?[jt]s|postcss\.config\.[cm]?[jt]s|index\.html|src\/(?:index|App|main)\.(?:css|jsx?|tsx?)|src\/tokens\.json|src\/styles\/.*)$/;
 
+// The files that wire pages into a site: the menu, header, footer, layout and the list of routes. A request that is about the menu, a link,
+// a route or adding a page cannot be done without them, so they are never "unrelated" to it.
+const WIRING_PATH = /(?:^|\/)(?:[\w-]*(?:nav|header|menu|footer|sidebar|layout|routes?)[\w-]*)\.(?:jsx?|tsx?)$/i;
+const WIRING_REQUEST = /\b(?:nav(?:igation|bar)?|menu|header|footer|sidebar|links?|routes?|routing|sitemap|add(?:ing)?\s+(?:a\s+|the\s+|new\s+)?(?:\w+\s+){0,3}pages?|new\s+pages?|create\s+(?:a\s+|the\s+)?(?:\w+\s+){0,3}pages?|pages?\s+(?:is|are)\s+missing)\b/i;
+const wiringFile = (filePath, prompt) => WIRING_PATH.test(filePath) && !/(?:^|\/)pages?\//i.test(filePath) && WIRING_REQUEST.test(String(prompt || ''));
+
 function enforceEditScope(beforeFiles = [], changedFiles = [], targetFiles = [], prompt = '', options = {}) {
   const protocol = require('./aiProtocol');
   if (options?.strict && !PROJECT_WIDE_REQUEST.test(String(prompt || '')) && !isSiteWideRequest(prompt)) {
@@ -1937,7 +1943,7 @@ function enforceEditScope(beforeFiles = [], changedFiles = [], targetFiles = [],
     const reverted = [];
     for (const file of changedFiles) {
       const existing = beforeMap.get(file.path);
-      const inScope = !existing || allowed.has(file.path) || SCOPE_EXEMPT_PATH.test(file.path) || !/\.(?:jsx?|tsx?|css|scss)$/i.test(file.path);
+      const inScope = !existing || allowed.has(file.path) || wiringFile(file.path, prompt) || SCOPE_EXEMPT_PATH.test(file.path) || !/\.(?:jsx?|tsx?|css|scss)$/i.test(file.path);
       if (inScope || existing.content === file.content) kept.push(file); else reverted.push(file.path);
     }
     return { files: kept, reverted, wide: false, strict: true };
@@ -1964,7 +1970,7 @@ function enforceEditScope(beforeFiles = [], changedFiles = [], targetFiles = [],
   const reverted = [];
   for (const file of changedFiles) {
     const existing = before.get(file.path);
-    const inScope = !existing || targetPaths.has(file.path) || related.has(file.path) || SCOPE_EXEMPT_PATH.test(file.path)
+    const inScope = !existing || targetPaths.has(file.path) || related.has(file.path) || wiringFile(file.path, prompt) || SCOPE_EXEMPT_PATH.test(file.path)
       || !/\.(?:jsx?|tsx?|css|scss)$/i.test(file.path);
     if (inScope || existing.content === file.content) kept.push(file); else reverted.push(file.path);
   }

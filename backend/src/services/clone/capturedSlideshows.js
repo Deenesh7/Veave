@@ -20,7 +20,7 @@ const CSS_START = '/* veave-slideshows:start';
 const CSS_END = 'veave-slideshows:end */';
 const IMPORT_LINE = "import './captured-slideshows.js';";
 
-const RUNTIME = `// Gives the slideshows of a captured website their behaviour back (see the Veave clone engine). Safe to remove: the pages still render.
+const RUNTIME_BODY = `// Gives the slideshows of a captured website their behaviour back (see the Veave clone engine). Safe to remove: the pages still render.
 const SLIDE = /(?:^|[-_\\s])(?:slide|swiper-slide|slick-slide|owl-item|splide__slide|carousel-item|glide__slide)(?:$|[-_\\s])/i;
 const NOT_SLIDE = /(?:thumb|strip|dot|bullet|pagination|nav|arrow|prev|next|clone|duplicate)/i;
 const AUTOPLAY_MS = 5000;
@@ -92,6 +92,30 @@ function setup(parent, slides) {
   }
 }
 
+// Pages written by hand (not copied as HTML) show a gallery as a plain list of pictures. A column of several full-width pictures that
+// together are far taller than the screen is what a slideshow looks like once its behaviour is missing, so it gets the behaviour back.
+function pictureOf(child) {
+  if (child.tagName === 'IMG' || child.tagName === 'PICTURE') return child;
+  const pictures = child.querySelectorAll('img, picture');
+  return pictures.length === 1 && child.textContent.trim().length < 40 ? pictures[0] : null;
+}
+
+function scanPictureColumns(root) {
+  for (const parent of root.querySelectorAll('div, ul, section')) {
+    if (parent.hasAttribute('data-veave-slides') || parent.hasAttribute('data-veave-skip') || parent.closest('[data-veave-slides]')) continue;
+    const children = [...parent.children];
+    if (children.length < 4 || children.length > 60) continue;
+    const slides = children.filter((child) => pictureOf(child));
+    if (slides.length !== children.length) continue;
+    const boxes = slides.map((slide) => slide.getBoundingClientRect());
+    const first = boxes[0];
+    const column = boxes.every((box, i) => box.width >= 300 && box.height >= 150 && Math.abs(box.left - first.left) < Math.max(8, first.width * 0.1) && (i === 0 || box.top >= boxes[i - 1].bottom - 4));
+    const total = boxes[boxes.length - 1].bottom - first.top;
+    if (!column || total < window.innerHeight * 1.5) continue;
+    setup(parent, slides);
+  }
+}
+
 function scan(root) {
   const seen = new Set();
   for (const first of root.querySelectorAll('[class*="slide"]')) {
@@ -111,6 +135,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.
   const run = () => {
     queued = false;
     for (const root of document.querySelectorAll('.veave-fallback')) scan(root);
+    const app = document.getElementById('root');
+    if (app) scanPictureColumns(app);
   };
   const schedule = () => { if (!queued) { queued = true; setTimeout(run, 120); } };
   new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
@@ -131,6 +157,16 @@ const CSS = `${CSS_START} (recomputed by the clone engine; do not edit) */
 .veave-thumb-active { outline: 2px solid currentColor; outline-offset: -2px; opacity: 1 !important; }
 ${CSS_END}`;
 
+// The rules ship inside the runtime too: a project without the captured stylesheet (a hand-built clone) still gets them.
+const RUNTIME = `${RUNTIME_BODY}
+if (typeof document !== 'undefined' && !document.getElementById('veave-slideshow-css')) {
+  const style = document.createElement('style');
+  style.id = 'veave-slideshow-css';
+  style.textContent = ${JSON.stringify(CSS)};
+  document.head.appendChild(style);
+}
+`;
+
 const withBlock = (css, block) => {
   const start = css.indexOf(CSS_START);
   const end = css.indexOf(CSS_END);
@@ -141,8 +177,8 @@ const withBlock = (css, block) => {
 const MAIN_CANDIDATES = ['src/main.jsx', 'src/main.js', 'src/main.tsx', 'src/index.jsx', 'src/index.js'];
 
 /** Adds (or refreshes) the slideshow runtime in a project that contains captured pages. Pure: no rendering, no model. */
-function ensureCapturedSlideshows(files) {
-  if (!capturedVisibility.hasCapturedPages(files)) return { files, applied: false, skipped: 'no captured pages' };
+function ensureCapturedSlideshows(files, { clone = false } = {}) {
+  if (!clone && !capturedVisibility.hasCapturedPages(files)) return { files, applied: false, skipped: 'no captured pages' };
   const main = MAIN_CANDIDATES.map((path) => files.find((file) => file.path === path && typeof file.content === 'string')).find(Boolean);
   if (!main) return { files, applied: false, skipped: 'no entry file to load the slideshow runtime from' };
   let next = files.slice();
