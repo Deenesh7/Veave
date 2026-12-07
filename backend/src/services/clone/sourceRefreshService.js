@@ -67,12 +67,22 @@ function routeNamedInPrompt(routes, prompt) {
   return /\b(?:home\s?page|main\s+page|landing\s+page)\b/i.test(prompt) ? (knownRoute(routes, '/') || '/') : null;
 }
 
+/** An instruction to make the menu (navigation bar) of a clone match the real website's. */
+function isNavigationRequest(prompt = '') {
+  const text = String(prompt);
+  return /\b(?:navigation|navbar|nav\s*bar|nav\b|menu|header\s+links?)\b/i.test(text)
+    && /\b(?:real|original|actual|source|live)\b.{0,20}\b(?:web\s*site|site|page|menu|nav)|\bmatch(?:es|ing)?\b|\bmissing\b|\bnot\s+(?:there|showing|present)\b|\bsame\s+as\b/i.test(text)
+    && !/\b(?:colou?r|font|sticky|animation|dropdown\s+style|logo|padding|margin|background|size|dark\s+mode)\b/i.test(text);
+}
+
 async function decideSourceRefresh({ prompt = '', payload = {}, project = null, ask = null } = {}) {
   const provenance = project?.provenance;
   if (!isCloneProvenance(provenance)) return { use: false, route: null };
   if (payload?.refreshFromSource === false) return { use: false, route: null };
   const routes = (provenance.routes || []).filter((route) => route?.path);
   if (payload?.recrawlSite === true) return { use: false, route: null, recrawl: true };
+  // "The navigation is missing Centre of Excellence, fix it like the real website": compare the menu with the real one and repair it.
+  if (isNavigationRequest(prompt)) return { use: false, route: null, recrawl: true, navigationOnly: true, via: 'navigation-request' };
   // "The about page is not correct, re-run the clone for it": a page-level request to clone that one page again. Decided here,
   // not left to the model's mood, because the alternative (an ordinary edit of some unrelated file) reports success and changes nothing.
   if (isRecloneRequest(prompt)) return { use: true, route: routeNamedInPrompt(routes, prompt), fillAll: true, recrawl: false, reclone: true, via: 'reclone-request' };
@@ -638,4 +648,4 @@ function localizeUsedAssets(files, changedPaths, assets) {
 }
 
 module.exports = {
-  isCloneProvenance, cloneProgress, isRecloneRequest, routeNamedInPrompt, PAGE_NOT_CORRECT, expectedOutcome, verifyExpectedOutcome, focusTerms, findMissingPages, discoverMissingUrls, decideSourceRefresh, resolveSourceRoute, sourceUrlForRoute, excerptAroundMissing, readRealSource, localizeUsedAssets };
+  isCloneProvenance, isNavigationRequest, cloneProgress, isRecloneRequest, routeNamedInPrompt, PAGE_NOT_CORRECT, expectedOutcome, verifyExpectedOutcome, focusTerms, findMissingPages, discoverMissingUrls, decideSourceRefresh, resolveSourceRoute, sourceUrlForRoute, excerptAroundMissing, readRealSource, localizeUsedAssets };

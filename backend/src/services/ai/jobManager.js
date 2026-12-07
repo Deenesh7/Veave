@@ -1746,7 +1746,10 @@ class JobManager {
           await job.save();
         };
         if (sourceDecision.recrawl) {
-          const recrawled = await sourceRefreshWorker.recrawlMissingPages({
+          const recrawled = sourceDecision.navigationOnly ? {
+            working: updatedFiles, usage: tokenUsage,
+            recrawlResult: { routes: project.provenance?.routes || [], siteMap: project.provenance?.siteMap, created: [], failures: [], remaining: [], unreachable: [], totalCaptured: (project.provenance?.routes || []).length, noNewPages: true, message: 'The menu was compared with the real website.' }
+          } : await sourceRefreshWorker.recrawlMissingPages({
             jobId, project, files: updatedFiles, model, signal: validationController.signal, onStep: reportSourceStep, usage: tokenUsage,
             maxNewPages: job.payload?.recrawlMaxPages || null,
             deps: { captureWebsite, hasRouteDefinition, pageExistsInFiles, fillMissingFromRealPage, recloneRoute, localizeInternalRouteLinks, sumUsageRecords, logger,
@@ -3451,7 +3454,9 @@ class JobManager {
       const sourceFillNote = sourceFillReport
         ? `Filled ${sourceFillReport.pagePath} from the real website: ${sourceFillReport.before.total - sourceFillReport.before.missing}/${sourceFillReport.before.total} -> ${sourceFillReport.after.total - sourceFillReport.after.missing}/${sourceFillReport.after.total} text blocks present${sourceFillReport.createdPage && !sourceFillReport.before.total ? ' (new page)' : ''}.${sourceFillReport.audit?.after ? ` Styles differing: ${sourceFillReport.audit.before.styleMismatches} -> ${sourceFillReport.audit.after.styleMismatches}; images placed: ${sourceFillReport.audit.before.assetsPlaced} -> ${sourceFillReport.audit.after.assetsPlaced} of ${sourceFillReport.audit.after.assetsNeeded}.` : ''} `
         : '';
-      const recrawlNote = recrawlResult
+      const recrawlNote = recrawlResult?.noNewPages
+        ? (recrawlResult.navigation?.note || 'Compared the menu with the real website.')
+        : recrawlResult
         ? `Re-crawled the real website (${recrawlResult.totalCaptured} pages found) and added ${recrawlResult.created.length} missing page(s): ${recrawlResult.created.map((item) => item.path).join(', ')}.${recrawlResult.remaining.length ? ` ${recrawlResult.remaining.length} more are still missing (${recrawlResult.remaining.slice(0, 8).join(', ')}); ask again to add the next batch.` : ''}${recrawlResult.failures.length ? ` Could not build: ${recrawlResult.failures.map((item) => item.path).join(', ')}.` : ''} `
         : '';
       // Only what the rendered page proved is reported as done.
