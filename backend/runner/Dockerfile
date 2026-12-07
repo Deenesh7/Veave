@@ -1,5 +1,8 @@
 FROM mcr.microsoft.com/playwright:v1.58.2-noble
 
+# Marks the image as one the cleanup script must never remove (it is only used while a build runs, so a prune sees it as unused).
+LABEL veave.keep=true
+
 ENV NODE_PATH=/opt/veave-runner/node_modules \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
