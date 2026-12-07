@@ -14,6 +14,7 @@
  * complete by itself: it returns the verdict (`status`, uncovered requirements) and the orchestrator decides.
  */
 const aiProtocol = require('../aiProtocol');
+const briefOutline = require('../deep/briefOutline');
 const generationPipeline = require('../generationPipeline');
 const planner = require('../composition/compositionPlanner');
 const { TOKENS } = require('../composition/layoutCatalog');
@@ -40,9 +41,10 @@ OUTPUT: only complete <FILE path="..." operation="create"> blocks, one per reque
 EACH FILE: a self-contained React component with a default export whose name is exactly the file's base name. It renders ONE <section> (with aria-labelledby pointing at its heading). The first section of a page (layout page-intro or a hero) holds the page's single <h1>; every other section uses <h2> and <h3> inside it. Allowed imports: react, react-router-dom, lucide-react. No data fetching, no other local imports, no CSS files.
 NO FILLER: never write navigation-style or promotional filler such as "Explore the institution's story", "Find the course information available on this site", "Learn more about our...", "Discover our..." in place of information. Every sentence states something a visitor can learn; when the sources gave nothing for a point, leave the point out instead of describing the act of looking for it.
 CONTENT (MANDATORY): write real, specific, useful copy at the planned length: informational sections carry roughly 60-150 words of substance in paragraphs of 2-4 sentences plus the structure the layout calls for (cards, timeline entries, lists, profiles, FAQ items) with their own text. Every card, list item and timeline entry says something different. Never repeat a sentence, fact or card from another section (the other sections are listed for that purpose), never pad, never write lorem ipsum, "coming soon", placeholders or instructions. State only facts present in the request, the researched facts or general knowledge about the subject that is certainly true; never invent names, dates, figures, prices, awards, rankings or quotations, and where a specific is not given describe the subject in general terms (the "missing information" list shows what must not be invented).
+INTERACTION (MANDATORY): everything the brief asks to be interactive works with React state: forms (labelled inputs, required-field validation, an inline confirmation after submit; no network call), filters and tabs that really filter or switch content, programme explorers, accordions/FAQs, timelines with selectable steps, galleries with a lightbox or carousel controls. A button either links to a listed route, opens or toggles something on the page, or submits a form: never a dead button. A brief item that needs official data not given (fees, dates, placement figures, partners, logos) is shown as a clearly labelled editable placeholder ("To be confirmed by the institution"), never invented and never silently left out.
 LINKS: internal links use <Link to="..."> and only to the routes listed in SITE ROUTES. No external links except mailto: / tel: when the request gives that contact detail.
 PICTURES: use an <img> only for a picture listed for that exact section, with its exact src and alt, loading="lazy", inside an aspect-ratio frame with w-full object-cover. Never write another image URL and never use a picture for a section it was not listed for.
-STYLE: Tailwind utility classes; colours only through the theme tokens (bg-bg, bg-surface, bg-surface-2, border-line, text-fg, text-muted, bg-brand-600 with text-on-brand); the spacing, container and type classes from the composition plan; responsive from mobile up; no min-h-screen or fixed heights; no animations that hide content.`;
+STYLE: Tailwind utility classes; colours only through the theme tokens (bg-bg, bg-surface, bg-surface-2, border-line, text-fg, text-muted, bg-brand-600 with text-on-brand, text-brand-600, bg-accent / text-accent for highlights, icons, eyebrows and badges); use BOTH the brand and the accent colour across the page (buttons and links in the brand, icon tiles, eyebrows, highlights and stat numbers in the accent, tinted bands in bg-surface-2) so the page is never one flat colour; the spacing, container and type classes from the composition plan; responsive from mobile up; no min-h-screen or fixed heights; no animations that hide content.`;
 
 // Added only when the sections are written from the owner's uploaded document (PDF to website): the content is given, not invented.
 const DOCUMENT_RULES = `SOURCE CONTENT RULES (this website is made from the owner's own document):
@@ -54,10 +56,53 @@ const DOCUMENT_RULES = `SOURCE CONTENT RULES (this website is made from the owne
 const SHELL_RULES = `You write the shared frame of a multi-page React website. OUTPUT: only complete <FILE path="..." operation="create"> blocks closed with </FILE>, no commentary.
 FILES: src/components/Navbar.jsx (default export Navbar), src/components/Footer.jsx (default export Footer), src/index.css.
 Navbar (one sticky bar, compact and neatly aligned): the inner wrapper is 'mx-auto flex w-full max-w-6xl items-center justify-between gap-8 px-4 py-3 sm:px-6 lg:px-8'. LEFT: the logo when one is given, then the brand name in 'text-base font-semibold leading-tight sm:text-lg'; the bar holds the brand name only (no tagline, subtitle or description under or beside it); the brand name is NEVER cut off with an ellipsis or 'truncate': it may wrap onto two lines ('max-w-[14rem]'), and the whole brand block is 'shrink-0'. RIGHT (lg and wider): ONE row of at most five items: the main-menu routes only (not the ones marked footer only), written with their short menu labels, each a <NavLink> with 'text-sm font-medium whitespace-nowrap', evenly spaced ('gap-x-7'), the active one in the brand colour with a 2px underline ('underline underline-offset-8 decoration-2') and the others in the muted colour. When more than five routes are in the main menu show the first four and a "More" button (aria-expanded, chevron) that opens a small right-aligned dropdown (absolute, rounded border, bg-surface, shadow, py-1) with the rest; it closes on outside click and on Escape. When a Contact route exists show it as a small filled button ('rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-on-brand') at the far right instead of a plain link (it counts as one of the five). Below lg: a hamburger button (useState) that opens a full-width panel listing EVERY route with full labels, one per row with comfortable tap targets. Never put more than these items in the bar, never two rows, never a long page title. Footer: brand, a short line about the site, link columns grouping ALL routes, contact details only when the request gives them, copyright with the current year computed in code. Use only <Link>/<NavLink> to listed routes.
-src/index.css: the @tailwind base/components/utilities directives and a :root block defining --bg, --surface, --surface-2, --line, --fg, --muted, --brand, --on-brand as space-separated RGB triplets (for example 255 255 255) for the site's palette, plus a body rule using them and the site's font. Default to a light theme unless the design direction says otherwise.
+src/index.css: the @tailwind base/components/utilities directives and a :root block defining --bg, --surface, --surface-2, --line, --fg, --muted, --brand, --on-brand, --accent as space-separated RGB triplets (for example 255 255 255), taken from the DESIGN TOKENS (--brand = primary, --accent = accent, --bg = background, --surface = card, --line = border, --fg = text; --surface-2 a light tint of the brand; --on-brand white or near-black, whichever reads on the brand), plus a body rule using them and the site's font (and, when the DESIGN TOKENS give a heading font, an h1, h2, h3 rule with that font-family). Default to a light theme unless the design direction says otherwise.
 Allowed imports: react, react-router-dom, lucide-react. Style with Tailwind and the theme tokens (bg-bg, bg-surface, border-line, text-fg, text-muted, bg-brand-600, text-on-brand).`;
 
-const ctxOf = (input, cfg) => ({ ...input, cfg, usage: null, aborted: () => input.signal?.throwIfAborted() });
+// The request asks for motion ("an animated website", "with scroll animations", "parallax", "interactive"): the writer may then use framer-motion.
+const ANIMATION_WORDS = /\b(animat\w*|motion|moving|scroll[- ]?(?:reveal|effect|animation)s?|parallax|gsap|framer|transitions?|fade[- ]?in|micro[- ]?interactions?|hover effects?|interactive|lively|dynamic effects?)\b/i;
+const NO_ANIMATION = /\b(?:no|without|avoid|don'?t (?:use|add)|static)\s+(?:any\s+)?(?:animations?|motion|effects?)\b/i;
+const wantsAnimation = (prompt) => ANIMATION_WORDS.test(String(prompt || '')) && !NO_ANIMATION.test(String(prompt || ''));
+
+const ANIMATION_RULES = `ANIMATION (the request asks for an animated website, so motion is REQUIRED in every section):
+- Import exactly: import { motion } from 'framer-motion'. Framer Motion is the only animation library; never import gsap or 'motion/react'.
+- Cards, list items, stats and timeline entries stagger in when scrolled into view: a parent motion.div with variants (hidden / show, staggerChildren 0.08 to 0.12) and initial="hidden" whileInView="show" viewport={{ once: true, amount: 0.15 }}; children motion.div with hidden { opacity: 0, y: 24 } and show { opacity: 1, y: 0, transition: { duration: 0.5, ease: 'easeOut' } }.
+- Cards and buttons react: whileHover={{ y: -6 }} (cards) or whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }} (buttons), with a short spring.
+- A hero animates on load with animate (not whileInView): headline, text and buttons rise in with a short stagger; a hero picture may scale from 1.06 to 1.
+- Stat numbers may count up once when in view. Pictures may zoom slightly on hover (overflow-hidden frame, motion.img whileHover={{ scale: 1.05 }}).
+- Tasteful: 0.3 to 0.8 s, distances of 16 to 40 px, no endless loops on content, no bouncing; respect useReducedMotion() from 'framer-motion' for large movements.`;
+
+const sectionRules = (ctx) => (ctx.animated ? `${SECTION_RULES.replace('Allowed imports: react, react-router-dom, lucide-react.', 'Allowed imports: react, react-router-dom, lucide-react, framer-motion.').replace('; no animations that hide content.', '.')}\n${ANIMATION_RULES}` : SECTION_RULES);
+/**
+ * The shell a structured brief asks for: its utility and primary menus, the highlighted button, mega menus and the footer items. It
+ * replaces the default "at most five items" bar, because the owner specified the navigation.
+ */
+function briefShellBlock(ctx, state) {
+  const outline = ctx.sourceBySection ? null : briefOutline.parseBrief(ctx.prompt);
+  if (!outline || (!outline.navigation && !outline.footer)) return '';
+  const routes = state.pages.map((page) => `${page.name} -> ${page.route}`).join('; ');
+  const lines = ["NAVIGATION AND FOOTER FROM THE OWNER'S BRIEF (these OVERRIDE the default bar above: build exactly this):"];
+  const nav = outline.navigation;
+  if (nav) {
+    if (nav.utility.length) lines.push(`- A slim UTILITY BAR above the main bar (text-xs, the brand-dark or a muted surface), lg and wider, with: ${nav.utility.join(' | ')}. Each links to its matching route when one exists (${routes}); one with no page of its own links to the closest page (for example Contact Us -> the admissions or contact page, International Applicants -> the global or admissions page). On mobile these items are listed at the bottom of the menu panel.`);
+    if (nav.primary.length) lines.push(`- The MAIN BAR shows ALL of these primary items on xl screens, in this order, with these labels: ${nav.primary.join(' | ')} (use text-[13px] xl:text-sm and gap-x-5 so they fit on one row; on lg show the first items and put the rest in a "More" dropdown). No "Home" item: the brand links home.`);
+    if (nav.button) lines.push(`- A prominent "${nav.button}" button at the far right of the main bar in the ACCENT colour (bg-accent text-white, rounded-md px-4 py-2 font-semibold), linking to the admissions or application page; also at the top of the mobile panel.`);
+    if (/mega[- ]?menu/i.test(nav.notes)) lines.push('- MEGA MENUS: hovering or focusing a primary item (or clicking its chevron) opens a full-width panel below the bar (absolute, bg-surface, border-b, shadow) with the page\'s name, one sentence on what it offers and 3-4 links to that page; it closes on mouse leave, Escape and outside click, and is keyboard reachable (aria-expanded).');
+    if (/sticky|compact/i.test(nav.notes)) lines.push('- The header is sticky and becomes compact once the page is scrolled (useEffect on scroll: smaller padding, a shadow).');
+  }
+  if (outline.footer?.items.length) {
+    lines.push(`- FOOTER (${/navy|dark/i.test(outline.footer.notes) ? 'a dark band in the brand colour with light text' : 'as the design direction says'}) containing every one of these: ${outline.footer.items.join(' | ')}. Items that are pages link to their route; legal items (privacy, accessibility, disclosures, grievance) link to the policies page when one exists; contact details, addresses and social links the brief does not give are labelled placeholders ("To be confirmed"), never invented.`);
+    if (/newsletter/i.test(outline.footer.notes + outline.footer.items.join(' '))) lines.push(`- A newsletter sign-up in the footer (${(/newsletter subscription for ([^.\n]+)/i.exec(outline.footer.notes) || [])[1] || 'the site\'s updates'}): a labelled email input with validation and an inline thank-you message after submit (useState, no network call).`);
+  }
+  return lines.join('\n');
+}
+
+const shellRules = (ctx) => (ctx.animated ? `${SHELL_RULES.replace('Allowed imports: react, react-router-dom, lucide-react.', 'Allowed imports: react, react-router-dom, lucide-react, framer-motion.')}\nANIMATION (requested): the navbar slides down on load (motion.header initial={{ y: -24, opacity: 0 }} animate={{ y: 0, opacity: 1 }}); the mobile panel opens and closes with AnimatePresence (key="mobile-menu", height and opacity); nav links have an animated active underline (motion.span layoutId="nav-underline"). Import { motion, AnimatePresence } from 'framer-motion'.` : SHELL_RULES);
+
+// Every section of an animated website fades and rises in as it scrolls into view, even when its own code has no motion.
+const REVEAL_SOURCE = `import React from 'react';\nimport { motion, useReducedMotion } from 'framer-motion';\n\nexport default function Reveal({ children }) {\n  const reduce = useReducedMotion();\n  if (reduce) return <>{children}</>;\n  return (\n    <motion.div initial={{ opacity: 0, y: 32 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.1 }} transition={{ duration: 0.6, ease: 'easeOut' }}>\n      {children}\n    </motion.div>\n  );\n}\n`;
+
+const ctxOf = (input, cfg) => ({ ...input, cfg, animated: input.animated ?? (!input.sourceBySection && wantsAnimation(input.prompt)), usage: null, aborted: () => input.signal?.throwIfAborted() });
 
 /** One model call that survives truncation: closed FILE blocks are kept even when the continuation fails. */
 async function callModel(ctx, messages, maxTokens, label) {
@@ -95,15 +140,26 @@ const componentName = (file) => file.split('/').pop().replace(/\.jsx$/, '');
 
 /* ---------------------------------------------------------------- prompts ---------------------------------------------------------------- */
 
-const tokenLines = (tokens = {}) => `DESIGN TOKENS: mood ${tokens.mood || 'clean'}; primary ${tokens.primary || '#18181B'}; secondary ${tokens.secondary || '#71717A'}; background ${tokens.bg || '#F8F9FA'}; card ${tokens.cardBg || '#FFFFFF'}; text ${tokens.text || '#111827'}; radius ${tokens.radius || '14px'}; font ${tokens.font || 'Inter, sans-serif'}.`;
+const tokenLines = (tokens = {}) => `DESIGN TOKENS (the palette chosen for THIS website; use these exact colours, do not fall back to black, grey or another palette): mood ${tokens.mood || 'clean'}; brand/primary ${tokens.primary || '#18181B'}; accent ${tokens.accent || tokens.primary || '#27272A'}; secondary ${tokens.secondary || '#71717A'}; background ${tokens.bg || '#F8F9FA'}; card ${tokens.cardBg || '#FFFFFF'}; border ${tokens.border || '#E2E5E8'}; text ${tokens.text || '#111827'}; radius ${tokens.radius || '14px'}; font ${tokens.font || 'Inter, sans-serif'}${tokens.headingFont ? `; HEADING font ${tokens.headingFont} (every h1, h2 and h3 uses the font-serif class)` : ''}. --brand is the primary colour and --accent the accent colour.`;
 
 const routesBlock = (state) => `SITE ROUTES (the only valid internal links):\n${state.pages.map((page) => `- ${page.route}  ${page.name}${page.navLabel && page.navLabel !== page.name ? ` (menu label: "${page.navLabel}")` : ''}${page.inMenu === false ? ' [footer only: not in the main menu]' : ''}`).join('\n')}`;
 
 const missingBlock = (state) => (state.missingInfo?.length ? `\nMISSING INFORMATION (never invent these; write around them in general terms):\n${state.missingInfo.map((item) => `- ${item}`).join('\n')}` : '');
 
+/**
+ * What every section writer reads of the request. A structured brief gives its directions for every page (objective, visual design,
+ * technical requirements, creative direction); each section gets its own part of the brief separately. Other requests are given whole.
+ */
+function requestBlock(ctx) {
+  const outline = ctx.sourceBySection ? null : briefOutline.parseBrief(ctx.prompt);
+  if (!outline) return `ORIGINAL REQUEST:\n"${String(ctx.prompt).slice(0, 12000)}"`;
+  const { direction, design, technical } = outline.directives;
+  return `THE OWNER'S BRIEF - DIRECTIONS FOR EVERY PAGE (follow them; never describe them to visitors as content):\n${[direction, design, technical].filter(Boolean).join('\n\n').slice(0, 7000)}`;
+}
+
 function siteHeader(ctx, state) {
   const { plan } = ctx;
-  return `ORIGINAL REQUEST:\n"${String(ctx.prompt).slice(0, 5000)}"\n\nSITE: ${state.siteName || 'the website'}${plan.industry ? ` (${plan.industry})` : ''}${plan.tone ? `; tone: ${plan.tone}` : ''}${plan.audience ? `; audience: ${plan.audience}` : ''}${plan.visualDirection ? `\nVISUAL DIRECTION: ${plan.visualDirection}` : ''}\n${tokenLines(ctx.designTokens)}\n${routesBlock(state)}${missingBlock(state)}`;
+  return `${requestBlock(ctx)}\n\nSITE: ${state.siteName || 'the website'}${plan.industry ? ` (${plan.industry})` : ''}${plan.tone ? `; tone: ${plan.tone}` : ''}${plan.audience ? `; audience: ${plan.audience}` : ''}${plan.visualDirection ? `\nVISUAL DIRECTION: ${plan.visualDirection}` : ''}\n${tokenLines(ctx.designTokens)}\n${routesBlock(state)}${missingBlock(state)}`;
 }
 
 /** For a person's profile: the verified portrait to use, or the instruction to use a neutral design when none could be verified. */
@@ -127,7 +183,7 @@ function buildSectionMessages(ctx, state, statePage, batch, written) {
   const files = batch.map((section) => {
     const covers = section.requirementIds.map((id) => labels.get(id)).filter(Boolean);
     const planSection = planPage.sections.find((item) => item.id === section.id);
-    return `- ${section.file} (default export ${componentName(section.file)}; section id "${section.id}"${section.id === first ? '; FIRST section of the page: contains the page\'s only <h1>' : ''}${planSection?.words ? `; about ${planSection.words === 'long' ? '220-300' : planSection.words === 'medium' ? '100-150' : '40-80'} words of copy` : ''})${covers.length ? `\n    must cover in depth: ${covers.join('; ')}` : ''}${section.note ? `\n    FIX THIS TIME: ${section.note}` : ''}`;
+    return `- ${section.file} (default export ${componentName(section.file)}; section id "${section.id}"${section.id === first ? '; FIRST section of the page: contains the page\'s only <h1>' : ''}${planSection?.words ? `; about ${planSection.words === 'long' ? '220-300' : planSection.words === 'medium' ? '100-150' : '40-80'} words of copy` : ''})${covers.length ? `\n    must cover in depth: ${covers.join('; ')}` : ''}${planSection?.exactHeading ? `\n    EXACT HEADING (word for word): "${planSection.exactHeading}"` : ''}${planSection?.exactStatement ? `\n    EXACT SUPPORTING STATEMENT (word for word): "${planSection.exactStatement}"` : ''}${planSection?.exactCtas?.length ? `\n    EXACT BUTTONS: ${planSection.exactCtas.map((label) => `"${label}"`).join(', ')}` : ''}${planSection?.briefExcerpt ? `\n    THE OWNER'S BRIEF FOR THIS SECTION (build everything it asks for: every item, block, interaction and button; its instructions are not copy):\n${planSection.briefExcerpt.split('\n').map((line) => `      ${line}`).join('\n')}` : ''}${section.note ? `\n    FIX THIS TIME: ${section.note}` : ''}`;
   }).join('\n');
   // What the sources verified for these sections (every course, the person, the dated facts) and what must not be invented.
   const verified = batch.map((section) => {
@@ -151,7 +207,7 @@ function buildSectionMessages(ctx, state, statePage, batch, written) {
   const writtenHere = written.length ? `\nALREADY WRITTEN ON THIS PAGE (do not repeat any of it):\n${written.map((item) => `- ${item.heading}: ${item.text.replace(/\s+/g, ' ').slice(0, 180)}`).join('\n')}` : '';
   const elsewhere = state.pages.filter((page) => page.id !== statePage.id).map((page) => `- ${page.name}: ${page.sections.map((section) => section.heading).join(' | ')}`).join('\n');
   return [
-    { role: 'system', content: `${ctx.baseSystem}\n\n${SECTION_RULES}${ctx.sourceBySection ? `\n\n${DOCUMENT_RULES}` : ''}` },
+    { role: 'system', content: `${ctx.baseSystem}\n\n${sectionRules(ctx)}${ctx.sourceBySection ? `\n\n${DOCUMENT_RULES}` : ''}` },
     { role: 'user', content: `${siteHeader(ctx, state)}\n\nPAGE: ${statePage.name} (${statePage.route})${planPage.purpose ? ` - ${planPage.purpose}` : ''}\nWRITE THESE FILES NOW:\n${files}\n${layouts ? `\n${layouts}\n` : ''}${verified ? `\nVERIFIED CONTENT (retrieved from the organisation's own sources; this is the ground truth for these sections):\n${verified}\n` : ''}${sources ? `\nSOURCE CONTENT FROM THE OWNER'S DOCUMENT (the ground truth for these sections; present all of it):\n${sources}\n` : ''}${writtenHere}\n\nOTHER PAGES' SECTIONS (their content must not be repeated here):\n${elsewhere || '(none)'}\n\n${block}${existing ? `\n\n${existing}` : ''}` }
   ];
 }
@@ -159,14 +215,15 @@ function buildSectionMessages(ctx, state, statePage, batch, written) {
 /* ---------------------------------------------------------------- shell ---------------------------------------------------------------- */
 
 /** A plain but complete frame, used only when the model could not produce a valid one after its retries. */
-function fallbackShell(state) {
+function fallbackShell(state, tokens = {}) {
+  const rgb = (hex, fallback) => { const v = String(hex || '').replace('#', ''); return /^[0-9a-f]{6}$/i.test(v) ? [0, 2, 4].map((i) => parseInt(v.slice(i, i + 2), 16)).join(' ') : fallback; };
   const links = state.pages.map((page) => `    { to: ${JSON.stringify(page.route)}, label: ${JSON.stringify(page.navLabel || page.name)} },`).join('\n');
   const menu = state.pages.filter((page) => page.inMenu !== false).slice(0, 5).map((page) => `    { to: ${JSON.stringify(page.route)}, label: ${JSON.stringify(page.navLabel || page.name)} },`).join('\n');
   const name = JSON.stringify(state.siteName || 'Home');
   return [
     { path: 'src/components/Navbar.jsx', content: `import React, { useState } from 'react';\nimport { NavLink, Link } from 'react-router-dom';\n\nconst links = [\n${menu}\n];\n\nexport default function Navbar() {\n  const [open, setOpen] = useState(false);\n  return (\n    <header className="sticky top-0 z-40 border-b border-line bg-bg/90 backdrop-blur">\n      <nav className="${TOKENS.container.wide} flex items-center justify-between py-3" aria-label="Main">\n        <Link to="/" className="text-lg font-semibold text-fg">{${name}}</Link>\n        <button type="button" className="md:hidden rounded-md border border-line px-3 py-1.5 text-sm text-fg" aria-expanded={open} onClick={() => setOpen(!open)}>Menu</button>\n        <ul className="hidden md:flex flex-wrap items-center gap-x-5 gap-y-1">\n          {links.map((link) => (\n            <li key={link.to}><NavLink to={link.to} end={link.to === '/'} className={({ isActive }) => \`text-sm \${isActive ? 'font-semibold text-brand-600' : 'text-muted hover:text-fg'}\`}>{link.label}</NavLink></li>\n          ))}\n        </ul>\n      </nav>\n      {open && (\n        <ul className="md:hidden border-t border-line bg-bg px-4 py-2">\n          {links.map((link) => (\n            <li key={link.to}><NavLink to={link.to} end={link.to === '/'} onClick={() => setOpen(false)} className="block py-2 text-sm text-fg">{link.label}</NavLink></li>\n          ))}\n        </ul>\n      )}\n    </header>\n  );\n}\n`, language: 'javascript', encoding: 'utf8' },
     { path: 'src/components/Footer.jsx', content: `import React from 'react';\nimport { Link } from 'react-router-dom';\n\nconst links = [\n${links}\n];\n\nexport default function Footer() {\n  return (\n    <footer className="border-t border-line bg-surface">\n      <div className="${TOKENS.container.wide} py-10">\n        <p className="text-lg font-semibold text-fg">{${name}}</p>\n        <ul className="mt-4 flex flex-wrap gap-x-6 gap-y-2">\n          {links.map((link) => (<li key={link.to}><Link to={link.to} className="text-sm text-muted hover:text-fg">{link.label}</Link></li>))}\n        </ul>\n        <p className="mt-6 text-sm text-muted">&copy; {new Date().getFullYear()} {${name}}. All rights reserved.</p>\n      </div>\n    </footer>\n  );\n}\n`, language: 'javascript', encoding: 'utf8' },
-    { path: 'src/index.css', content: `@tailwind base;\n@tailwind components;\n@tailwind utilities;\n\n:root {\n  --bg: 255 255 255;\n  --surface: 248 250 252;\n  --surface-2: 241 245 249;\n  --line: 226 232 240;\n  --fg: 15 23 42;\n  --muted: 100 116 139;\n  --brand: 37 99 235;\n  --on-brand: 255 255 255;\n}\n\nbody {\n  background-color: rgb(var(--bg));\n  color: rgb(var(--fg));\n  font-family: Inter, system-ui, sans-serif;\n}\n`, language: 'css', encoding: 'utf8' }
+    { path: 'src/index.css', content: `@tailwind base;\n@tailwind components;\n@tailwind utilities;\n\n:root {\n  --bg: ${rgb(tokens.bg, '255 255 255')};\n  --surface: ${rgb(tokens.cardBg, '248 250 252')};\n  --surface-2: 241 245 249;\n  --line: ${rgb(tokens.border, '226 232 240')};\n  --fg: ${rgb(tokens.text, '15 23 42')};\n  --muted: ${rgb(tokens.secondary, '100 116 139')};\n  --brand: ${rgb(tokens.primary, '37 99 235')};\n  --on-brand: 255 255 255;\n  --accent: ${rgb(tokens.accent, '14 165 233')};\n}\n\nbody {\n  background-color: rgb(var(--bg));\n  color: rgb(var(--fg));\n  font-family: Inter, system-ui, sans-serif;\n}\n`, language: 'css', encoding: 'utf8' }
   ];
 }
 
@@ -178,7 +235,7 @@ async function runShell(ctx, state, save) {
   while (state.shell.retries < ctx.cfg.taskRetries) {
     ctx.onProgress?.({ stepName: 'Building the shared navigation, footer and design tokens...' });
     try {
-      const messages = [{ role: 'system', content: `${ctx.baseSystem}\n\n${SHELL_RULES}` }, { role: 'user', content: `${siteHeader(ctx, state)}\n\n${ctx.plan.design ? `DESIGN DIRECTION (${ctx.plan.design.name}): headings: ${ctx.plan.design.headings}. Shapes: ${ctx.plan.design.shape}. Colour: ${ctx.plan.design.palette}.\n` : ''}${ctx.logo ? `LOGO (the organisation's own logo, from its document): in Navbar.jsx show <img src="${ctx.logo.publicPath}" alt="${String(ctx.logo.alt).replace(/"/g, "'")}" width={${ctx.logo.width}} height={${ctx.logo.height}} className="h-10 w-auto object-contain" /> next to the site name, linking to "/"; show it smaller in Footer.jsx. Use exactly this file; never another logo.\n` : ''}Write exactly these files: ${wanted.join(', ')}.` }];
+      const messages = [{ role: 'system', content: `${ctx.baseSystem}\n\n${shellRules(ctx)}` }, { role: 'user', content: `${siteHeader(ctx, state)}\n\n${ctx.plan.design ? `DESIGN DIRECTION (${ctx.plan.design.name}): headings: ${ctx.plan.design.headings}. Shapes: ${ctx.plan.design.shape}. Colour: ${ctx.plan.design.palette}.\n` : ''}${ctx.logo ? `LOGO (the organisation's own logo, from its document): in Navbar.jsx show <img src="${ctx.logo.publicPath}" alt="${String(ctx.logo.alt).replace(/"/g, "'")}" width={${ctx.logo.width}} height={${ctx.logo.height}} className="h-10 w-auto object-contain" /> next to the site name, linking to "/"; show it smaller in Footer.jsx. Use exactly this file; never another logo.\n` : ''}${briefShellBlock(ctx, state) ? `${briefShellBlock(ctx, state)}\n` : ''}Write exactly these files: ${wanted.join(', ')}.` }];
       const answer = await callModel(ctx, messages, ctx.cfg.shellTokens, 'shell');
       const files = filesFromText(answer.text, answer.truncated).filter((file) => wanted.includes(file.path));
       const bad = wanted.filter((path) => { const file = files.find((item) => item.path === path); return !file || (/\.jsx$/.test(path) && (!/export\s+default\b/.test(file.content) || syntaxErrors(file).length)) || (path.endsWith('.css') && !/@tailwind\s+base/.test(file.content)); });
@@ -197,7 +254,7 @@ async function runShell(ctx, state, save) {
     if (!wanted.length) break;
   }
   const missing = all.filter((path) => !state.files[path]);
-  for (const file of fallbackShell(state).filter((item) => missing.includes(item.path))) state.files[file.path] = file.content;
+  for (const file of fallbackShell(state, ctx.designTokens || {}).filter((item) => missing.includes(item.path))) state.files[file.path] = file.content;
   state.shell.status = deepState.DONE;
   await save(state);
 }
@@ -210,7 +267,9 @@ function pageSource(ctx, state, statePage) {
   const name = componentName(statePage.file);
   const description = String(planPage?.purpose || `${statePage.name} - ${state.siteName || ''}`).replace(/\s+/g, ' ').trim().slice(0, 158);
   const imports = sections.map((section) => `import ${componentName(section.file)} from '../components/sections/${componentName(section.file)}';`).join('\n');
-  return `import React from 'react';\nimport useSeo from '../hooks/useSeo';\n${imports}\n\nexport default function ${name}() {\n  useSeo({ title: ${JSON.stringify(`${statePage.name}${state.siteName ? ` | ${state.siteName}` : ''}`)}, description: ${JSON.stringify(description)} });\n  return (\n    <>\n${sections.map((section) => `      <${componentName(section.file)} />`).join('\n')}\n    </>\n  );\n}\n`;
+  const animated = Boolean(ctx.animated);
+  const body = sections.map((section, index) => (animated && index > 0 ? `      <Reveal><${componentName(section.file)} /></Reveal>` : `      <${componentName(section.file)} />`)).join('\n');
+  return `import React from 'react';\nimport useSeo from '../hooks/useSeo';\n${animated ? "import Reveal from '../components/Reveal';\n" : ''}${imports}\n\nexport default function ${name}() {\n  useSeo({ title: ${JSON.stringify(`${statePage.name}${state.siteName ? ` | ${state.siteName}` : ''}`)}, description: ${JSON.stringify(description)} });\n  return (\n    <>\n${body}\n    </>\n  );\n}\n`;
 }
 
 function appSource(state) {
@@ -253,6 +312,10 @@ async function runPage(ctx, state, statePage, save) {
         if (hard.length) { section.error = hard.map((problem) => problem.message).join('; '); delete state.files[section.file]; continue; }
         produced.add(section.id);
         if (thin.length && section.retries < ctx.cfg.taskRetries - 1) { section.note = `the last version had ${thin[0].message}; write the full planned depth with specific, non-repetitive substance.`; section.retries += 1; state.retries += 1; section.status = 'pending'; continue; }
+        // The owner's exact headline must be on the page, word for word.
+        const exact = planPage.sections.find((item) => item.id === section.id)?.exactHeading;
+        const plainText = (value) => String(value || '').toLowerCase().replace(/&apos;|&#39;|’|‘/g, "'").replace(/[^a-z0-9']+/g, ' ').trim();
+        if (exact && !plainText(depth.visibleText(file.content)).includes(plainText(exact)) && section.retries < ctx.cfg.taskRetries - 1) { section.note = `the heading must be exactly "${exact}" (the owner's own words); keep everything else that is good.`; section.retries += 1; state.retries += 1; section.status = 'pending'; continue; }
         section.status = deepState.DONE; section.note = ''; section.error = '';
       }
     } catch (error) {
@@ -291,7 +354,8 @@ async function runPages(ctx, state, save) {
 const fileObject = (path, content) => ({ path, content, language: path.endsWith('.css') ? 'css' : 'javascript', encoding: 'utf8' });
 
 function assemble(ctx, state) {
-  const files = Object.entries(state.files).filter(([path]) => path !== 'src/App.jsx').map(([path, content]) => fileObject(path, content));
+  const files = Object.entries(state.files).filter(([path]) => path !== 'src/App.jsx' && path !== 'src/components/Reveal.jsx').map(([path, content]) => fileObject(path, content));
+  if (ctx.animated) files.push(fileObject('src/components/Reveal.jsx', REVEAL_SOURCE));
   files.push(fileObject('src/App.jsx', appSource(state)));
   return files;
 }
@@ -495,4 +559,4 @@ async function generateDeepProject(input, deps) {
   }
 }
 
-module.exports = { generateDeepProject, filesFromText, fallbackShell, appSource, pageSource, buildSectionMessages, SECTION_RULES };
+module.exports = { briefShellBlock, requestBlock, wantsAnimation, generateDeepProject, filesFromText, fallbackShell, appSource, pageSource, buildSectionMessages, SECTION_RULES };

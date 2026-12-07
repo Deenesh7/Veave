@@ -651,6 +651,7 @@ export default {
         fg: 'rgb(var(--fg) / <alpha-value>)',
         muted: 'rgb(var(--muted) / <alpha-value>)',
         'on-brand': 'rgb(var(--on-brand) / <alpha-value>)',
+        accent: 'rgb(var(--accent, var(--brand)) / <alpha-value>)',
         brand: {
           500: 'rgb(var(--brand) / <alpha-value>)',
           600: 'rgb(var(--brand) / <alpha-value>)'

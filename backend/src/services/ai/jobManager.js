@@ -780,7 +780,7 @@ class JobManager {
       if (!started) return;
       job = started;
       // Every OpenRouter call this job makes is logged against its owner and project, with the kind of work, also for a job resumed after a restart.
-      require('../../utils/aiContext').enter({ userId: job.userId || null, projectId: job.payload?.projectId || job.projectId || null, feature: require('./openrouterCallLog').featureForJob(job.type) });
+      require('../../utils/aiContext').enter({ userId: job.userId || null, projectId: job.payload?.projectId || job.projectId || null, feature: require('./openrouterCallLog').featureForJob(job.type), allowPurple: /\b(purple|violet|lavender|magenta|fuchsia|plum|lilac|mauve)\b/i.test(String(job.payload?.prompt || '')) });
       // `analysis` starts as null, and MongoDB cannot $set 'analysis.imagePipeline...' inside a null: those progress and diagnostic
       // writes (which swallow their errors) were silently lost for text-prompt jobs. Make it an object first.
       if (job.analysis == null) {
@@ -1339,7 +1339,10 @@ class JobManager {
       }
       // A researched organisation's pictures are the ones its owner reviewed and approved: no stock search, no pictures of other places or
       // people, nothing left from the research of named subjects or from the template the site started from.
-      const isolatedAssets = (Boolean(browserResearch) && !isIncremental && approvalSetting !== 'off') || Boolean(documentBuild);
+      // Only when the research really produced the organisation's own pictures: a generic subject ("a bakery", "a gym") that the browser
+      // found nothing for would otherwise be locked out of every picture source and end up with placeholders only.
+      const researchedPictures = Boolean(browserResearch?.entityLocal?.assets?.length);
+      const isolatedAssets = (Boolean(browserResearch) && researchedPictures && !isIncremental && approvalSetting !== 'off') || Boolean(documentBuild);
       if (namedSubjects) {
         const research = await runWorker('research', ({ log }) => researchWorker.discoverNamedSubjects({
           prompt, compositionEligible, wantsNoImages: wantsNoImages || isolatedAssets, signal: validationController.signal, log,
@@ -1372,7 +1375,7 @@ class JobManager {
       if (!documentBuild && compositionEligible && String(process.env.KNOWLEDGE_RETRIEVAL || 'true').toLowerCase() !== 'false') {
         const saved = job.knowledge && job.knowledge.promptHash === deepState.hashPrompt(prompt) ? job.knowledge : null;
         const retrieval = await runWorker('knowledge', ({ log, signal }) => knowledgeWorker.buildKnowledge({
-          prompt, ask: makeAsk({ model, maxTokens: 8000, signal }), entityAssets: entityLocal?.assets || [], wantsNoImages, signal, log, officialUrlHint: browserResearch?.officialUrl || '',
+          prompt, ask: makeAsk({ model, maxTokens: String(prompt || '').length > 6000 ? 14000 : 8000, signal }), entityAssets: entityLocal?.assets || [], wantsNoImages, signal, log, officialUrlHint: browserResearch?.officialUrl || '',
           reuse: saved, onProgress: ({ stepName, stage }) => reportProgress({ stepName, 'analysis.imagePipeline.stage': stage })
         }), { jobId, signal: validationController.signal });
         if (!softFail(retrieval, 'requirement and knowledge retrieval')) {
@@ -1410,7 +1413,7 @@ class JobManager {
         researchProgress?.begin('structure', 'planning pages, layout and design');
         const planning = await runWorker('planning', () => planningWorker.planComposition({
           prompt: browserResearch?.planningBrief ? `${prompt}\n\n${browserResearch.planningBrief}` : prompt, spec: job.analysis?.spec || null, entities: entityImageReport?.entities || [], dossier: researchDossier, imageEligible, entityAssets: entityAssetsLocal,
-          ask: makeAsk({ model, maxTokens: deepMode ? 14000 : 4200, temperature: 0.2, signal: validationController.signal }),
+          ask: makeAsk({ model, maxTokens: deepMode ? (String(prompt || '').length > 6000 ? 22000 : 14000) : 4200, temperature: 0.2, signal: validationController.signal }),
           deep: deepMode, requirements: knowledgeResult?.requirements || null, knowledge: knowledgeResult?.knowledge || null, personStatus: knowledgeResult?.personStatus || [],
           onProgress: ({ stepName, stage }) => reportProgress({ stepName, 'analysis.imagePipeline.stage': stage })
         }), { jobId, signal: validationController.signal });
@@ -3133,7 +3136,7 @@ class JobManager {
       }
       if (browserResearch?.contentPlan && !isIncremental && !degradedInfo) {
         // Content validation: the website's wording against the research it was written from (invented figures and names, filler, repeats, missing sources).
-        const report = contentValidation.validateContent(updatedFiles, { plan: browserResearch.contentPlan, research: browserResearch.research, organisation: browserResearch.research.organization.name });
+        const report = contentValidation.validateContent(updatedFiles, { plan: browserResearch.contentPlan, research: browserResearch.research, organisation: browserResearch.research.organization.name, request: prompt, knowledge: knowledgeResult?.knowledge?.entries || [] });
         for (const issue of report.issues.slice(0, 12)) logger.warn(`Job ${jobId} [CONTENT_VALIDATION] ${issue.severity} ${issue.kind}: ${issue.message}`);
         setStage('content_validation_completed', report.ok, report.ok ? `${report.stats.pages} page(s), ${report.stats.words} words checked against the research${report.stats.advisory ? `; ${report.stats.advisory} advisory note(s)` : ''}` : report.issues.filter((issue) => issue.severity === 'blocking').map((issue) => issue.message).join(' ').slice(0, 380));
         persistJob({ 'analysis.contentValidation': { ok: report.ok, issues: report.issues.slice(0, 40), stats: report.stats } });

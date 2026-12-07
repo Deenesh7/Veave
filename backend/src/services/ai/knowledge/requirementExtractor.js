@@ -90,7 +90,7 @@ function siteNameIn(prompt) {
 
 const SYSTEM = `You read a website request completely and turn EVERY detail into a tracked requirement. Reply with ONLY JSON, no prose:
 {"site": {"name": string, "kind": string, "officialUrl": string}, "requirements": [{"label": string, "description": string, "category": string, "contentKind": "person"|"catalogue"|"timeline"|"achievements"|"facilities"|"narrative"|"contact", "importance": "core"|"supporting", "expectedPage": string, "expectedSection": string, "requiredContent": [string], "requiredAssets": [{"type": "person_portrait"|"campus"|"historical"|"facility"|"product"|"team"|"none", "subject": string, "priority": "required"|"recommended"}]}]}
-RULES: "site.name" is the organisation, person or product the site is about (from the request; never invented); "officialUrl" only when the request gives a web address. Do NOT shorten the request to a description: every thing it names or clearly implies becomes its own requirement. Split broad asks into their parts: "all the courses" becomes separate catalogue requirements such as undergraduate programmes, postgraduate programmes, specialisations and departments (use the categories that fit THIS kind of organisation: for a store, product categories and product listings; for software, features, integrations and plans); "chancellor" becomes the person's profile, and the portrait is a required asset of that profile; "legacy" becomes the introduction/history and its milestones; "achievements" becomes supported awards and recognitions; "clinical facilities" or "campus" becomes the facilities requirement. A site introduction or identity requirement is always included. "label" is 2-6 words; "description" says exactly what must appear; "requiredContent" lists the concrete content (for a catalogue: "the actual item names", never "a description of the items"). "expectedPage" and "expectedSection" propose where it belongs. "core" = the request names it; "supporting" = implied. Do not invent requirements the request does not support.`;
+RULES: "site.name" is the organisation, person or product the site is about (from the request; never invented); "officialUrl" only when the request gives a web address. Do NOT shorten the request to a description: every thing it names or clearly implies becomes its own requirement. Split broad asks into their parts: "all the courses" becomes separate catalogue requirements such as undergraduate programmes, postgraduate programmes, specialisations and departments (use the categories that fit THIS kind of organisation: for a store, product categories and product listings; for software, features, integrations and plans); "chancellor" becomes the person's profile, and the portrait is a required asset of that profile; "legacy" becomes the introduction/history and its milestones; "achievements" becomes supported awards and recognitions; "clinical facilities" or "campus" becomes the facilities requirement. A site introduction or identity requirement is always included. "label" is 2-6 words; "description" says exactly what must appear; "requiredContent" lists the concrete content (for a catalogue: "the actual item names", never "a description of the items"). "expectedPage" and "expectedSection" propose where it belongs. "core" = the request names it; "supporting" = implied. Do not invent requirements the request does not support. Instructions about how the site looks or works (visual design, colours, typography, header, navigation, mega menus, footer, animation, technical or functional requirements, creative direction, design inspiration) are NOT requirements: they shape every page and are never a section of their own. When the request is written as numbered sections, every content section (and every block it gives a title) becomes at least one requirement, in the order of the request; use its quoted headline as "expectedSection".`;
 
 function normalizeOne(raw, index, siteName) {
   const label = String(raw?.label || '').replace(/\s+/g, ' ').trim().slice(0, 100);
@@ -141,7 +141,7 @@ async function extractRequirements({ prompt, ask = null } = {}) {
   let source = 'heuristic';
   if (ask) {
     try {
-      const text = await ask(SYSTEM, `WEBSITE REQUEST (read all of it):\n${String(prompt || '').slice(0, 8000)}`);
+      const text = await ask(SYSTEM, `WEBSITE REQUEST (read all of it):\n${require('../deep/briefOutline').planningText(prompt)}`);
       const json = (/\{[\s\S]*\}/.exec(String(text || '')) || [])[0];
       const parsed = json ? JSON.parse(json) : null;
       if (parsed && Array.isArray(parsed.requirements) && parsed.requirements.length) { reading = parsed; source = 'model'; }
@@ -152,12 +152,14 @@ async function extractRequirements({ prompt, ask = null } = {}) {
   const siteName = String(reading.site?.name || siteNameIn(prompt) || '').replace(/\s+/g, ' ').trim().slice(0, 100);
   const seen = new Set();
   const requirements = [];
-  for (const raw of reading.requirements.slice(0, 40)) {
+  for (const raw of reading.requirements.slice(0, 80)) {
     const item = normalizeOne(raw, requirements.length, siteName);
+    if (item && source === 'heuristic') item.source = 'heuristic';
     if (!item || seen.has(item.label.toLowerCase())) continue;
     seen.add(item.label.toLowerCase());
     requirements.push(item);
   }
+  refineWithBrief(requirements, prompt, siteName);
   // The site's identity and introduction are always tracked, whatever the reading produced.
   if (siteName && !requirements.some((item) => item.contentKind === 'narrative' && terms(item.label).some((word) => terms(siteName).includes(word)))) {
     requirements.unshift(normalizeOne({ label: `${siteName} introduction`, description: `Who ${siteName} is and what it offers.`, contentKind: 'narrative', importance: 'core', expectedPage: 'Home', expectedSection: 'Introduction' }, 0, siteName));
@@ -166,4 +168,70 @@ async function extractRequirements({ prompt, ask = null } = {}) {
   return { site: { name: siteName, kind: String(reading.site?.kind || '').slice(0, 60), officialUrl: String(reading.site?.officialUrl || urls[0] || '') }, requirements, urls, source };
 }
 
-module.exports = { extractRequirements, heuristicReading, kindOf, urlsIn, siteNameIn, normalizeOne, KINDS, SYSTEM };
+/**
+ * A structured brief (numbered sections) makes the requirements exact: instructions are not requirements, every content section of the
+ * brief has one (in the brief's order), and each carries its section's headline, buttons and own words for the writer. Mutates the list.
+ */
+function refineWithBrief(requirements, prompt, siteName) {
+  const brief = require('../deep/briefOutline');
+  const outline = brief.parseBrief(prompt);
+  if (!outline) return requirements;
+  for (let index = requirements.length - 1; index >= 0; index -= 1) if (brief.isDirectiveRequirement(requirements[index], outline)) requirements.splice(index, 1);
+  // Without a model the topic list of a long brief is guesswork: the brief's own sections are the requirements.
+  if (requirements.every((item) => item.source === 'heuristic')) requirements.splice(0, requirements.length);
+  const content = outline.sections.filter((section) => section.kind === 'content');
+  for (const item of requirements) item.brief = brief.briefSectionFor(item, outline)?.index ?? null;
+  const { overlap } = require('../deep/deepPlanner');
+  const menu = outline.navigation?.primary || [];
+  // The page of the menu a brief section belongs to ("Campus and Student Experience" -> "Campus Life"); homepage sections stay on Home.
+  const pageFor = (section) => {
+    if (section.role === 'hero' || section.role === 'closing' || /^home|institutional|advantage/i.test(section.title) || /\b(homepage|immediately following the hero)\b/i.test(section.body.slice(0, 300))) return 'Home';
+    const { terms } = require('../deep/deepPlanner');
+    // The section's title decides first; its text only adds evidence. A one-word menu name ("About SSM" -> "ssm") is matched on titles only,
+    // because the site's own name is written in almost every section.
+    const ranked = menu.map((name, order) => ({ name, order, score: overlap(name, `${section.title} ${section.headline} ${section.named.join(' ')}`) + (terms(name).length >= 2 ? overlap(name, section.body.slice(0, 800)) * 0.6 : 0) })).sort((a, b) => b.score - a.score || a.order - b.order);
+    // Nothing in the menu fits well: the closest page of the menu, or Home (never a page of its own that the brief does not name).
+    return ranked[0] && ranked[0].score >= 0.45 ? ranked[0].name : 'Home';
+  };
+  const primary = new Map();
+  for (const section of content) {
+    // The requirement that IS this section (by title or headline) carries its headline; the brief's other requirements are its parts.
+    const ranked = requirements.filter((item) => item.brief === section.index && !item.primaryOf).map((item) => ({ item, score: brief.primaryScore(item, section) })).sort((a, b) => b.score - a.score);
+    let main = ranked[0] && ranked[0].score >= 0.6 ? ranked[0].item : null;
+    if (!main) {
+      main = { ...normalizeOne({ label: section.title.slice(0, 60), description: `${section.headline ? `${section.headline} ` : ''}${section.body.replace(/\s+/g, ' ').slice(0, 240)}`, contentKind: kindOf(section.title), importance: 'core', expectedPage: pageFor(section), expectedSection: section.headline || section.title }, requirements.length, siteName), brief: section.index };
+      requirements.push(main);
+    }
+    main.primaryOf = section.index;
+    primary.set(section.index, main);
+    // Titled blocks ("The Founder's Journey", "SSM Insights", "Inside SSM") are their own sections.
+    for (const name of section.named) {
+      const existing = requirements.find((item) => item.label.toLowerCase() === name.toLowerCase() || String(item.expectedSection).toLowerCase() === name.toLowerCase());
+      const block = existing || { ...normalizeOne({ label: name.slice(0, 60), description: `The block "${name}" of ${section.title}, as the brief describes it.`, contentKind: 'narrative', importance: 'core', expectedPage: '', expectedSection: name }, requirements.length, siteName), brief: section.index };
+      if (!existing) requirements.push(block);
+      block.brief = section.index;
+      block.namedBlock = name;
+    }
+  }
+  // Every requirement remembers its brief section: the order on the page, the exact headline, the buttons and the brief's own words.
+  for (const item of requirements) {
+    const section = item.brief !== undefined && item.brief !== null ? outline.sections[item.brief] : null;
+    if (!section) { item.brief = null; continue; }
+    item.briefRole = section.role;
+    const isMain = primary.get(section.index) === item;
+    item.exactHeading = item.namedBlock || (isMain ? section.headline : '');
+    // Within one brief section: its main part first, then its other parts, then its titled blocks.
+    item.briefPart = isMain ? 0 : item.namedBlock ? 0.5 : 0.25;
+    item.exactStatement = isMain ? section.statement : '';
+    item.exactCtas = isMain ? section.ctas : [];
+    item.briefExcerpt = brief.excerptOf(section);
+    const page = pageFor(section);
+    if (page) item.expectedPage = page;
+    delete item.primaryOf;
+    delete item.namedBlock;
+  }
+  requirements.forEach((item, index) => { item.id = `r${index + 1}`; });
+  return requirements;
+}
+
+module.exports = { refineWithBrief, extractRequirements, heuristicReading, kindOf, urlsIn, siteNameIn, normalizeOne, KINDS, SYSTEM };

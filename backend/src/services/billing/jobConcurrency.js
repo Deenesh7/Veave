@@ -5,6 +5,7 @@
  *   - 'website'  building a website from a prompt, a screenshot, an import, or cloning one (clone and create share this lane)
  *   - 'template' starting from a template, and every job of the template workspace
  *
+ * Post Paid accounts run any number of jobs at once.
  * Free accounts run ONE job at a time, whatever its lane. Paid accounts run one job per lane, so a website being created
  * never runs beside a clone, while a template job runs in its own pipeline beside it.
  */
@@ -33,6 +34,9 @@ async function isFreeAccount(userId) {
  */
 async function assertCanStart(userId, lane, { ignoreJobId = null, workspace = false } = {}) {
   if (!userId) return;
+  // Post Paid accounts (and the root, credits-exempt accounts and the people they sponsor) have no limit on how many generations run at once,
+  // in any lane, for any number of projects. Everyone else keeps the plan rules below.
+  if (await require('./usageService').hasUnlimitedCredits(userId)) return;
   const since = new Date(Date.now() - STALE_MS);
   const free = await isFreeAccount(userId);
 

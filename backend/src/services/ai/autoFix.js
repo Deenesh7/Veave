@@ -173,7 +173,8 @@ const PALETTE_SWAPS = [[/\b(purple)-(\d{2,3})\b/g, 'blue-$2'], [/\b(violet)-(\d{
 
 function fixClassList(value) {
   let out = value;
-  for (const [pattern, replacement] of PALETTE_SWAPS) out = out.replace(pattern, replacement);
+  // The owner asked for purple, violet or pink colours: they are kept.
+  if (!require('../../utils/aiContext').get().allowPurple) for (const [pattern, replacement] of PALETTE_SWAPS) out = out.replace(pattern, replacement);
   const tokens = out.split(/\s+/).filter(Boolean);
   const has = (re) => tokens.some((t) => re.test(t.replace(/^(?:[a-z0-9-]+:)+/, '')));
   const hasGradient = has(/^bg-(?:gradient-to-|linear-to-|linear-\d)/) || has(/^bg-\[(?:linear|radial)-gradient/);

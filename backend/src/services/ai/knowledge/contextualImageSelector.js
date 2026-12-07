@@ -48,7 +48,8 @@ function judge(asset, { page, section, type, siteName = '', officialUrl = '', re
   } else {
     if (asset.entity && asset.entityType === 'person' && type !== 'gallery') reasons.push('a picture of a named person belongs in that person\'s profile');
     if (type === 'hero_scene' && ratioOf(asset) < 0.9) reasons.push('a tall picture does not suit a wide hero');
-    if (type === 'none') reasons.push('this section does not call for a picture');
+    // A picture the owner approved for this section is wanted there, even when the plan had not reserved a frame for it.
+    if (type === 'none' && !asset.userApproved) reasons.push('this section does not call for a picture');
   }
   // Evidence-based relevance: subject, institution, photograph or illustration, source, identity. Not the search keywords.
   // A picture the owner approved was reviewed by a person: its relevance is not judged again (its size, shape and repeats still are).

@@ -1,131 +1,141 @@
 const openrouterService = require('./openrouterService');
 const logger = require('../../utils/logger');
 
-// Design system generator based on inferred mood & prompt
+// Colours a request can name, as a brand colour and a darker partner. "maroon and gold", "#0A7D5C" and "emerald green" all work.
+const COLOR_WORDS = {
+  red: ['#DC2626', '#991B1B'], crimson: ['#BE123C', '#881337'], maroon: ['#7F1D1D', '#450A0A'], burgundy: ['#7F1D3A', '#4C0519'], wine: ['#7F1D3A', '#4C0519'],
+  orange: ['#EA580C', '#9A3412'], coral: ['#F97366', '#C2410C'], peach: ['#FB923C', '#C2410C'], amber: ['#D97706', '#92400E'],
+  yellow: ['#EAB308', '#854D0E'], gold: ['#B8860B', '#78550A'], golden: ['#B8860B', '#78550A'], mustard: ['#CA8A04', '#713F12'],
+  green: ['#16A34A', '#166534'], emerald: ['#059669', '#065F46'], olive: ['#65772E', '#3F4A1C'], sage: ['#6B8F71', '#3F5B45'], mint: ['#34D399', '#047857'], lime: ['#65A30D', '#3F6212'], forest: ['#166534', '#14532D'],
+  teal: ['#0D9488', '#115E59'], turquoise: ['#14B8A6', '#0F766E'], aqua: ['#06B6D4', '#0E7490'], cyan: ['#0891B2', '#155E75'],
+  blue: ['#2563EB', '#1E3A8A'], navy: ['#1E3A8A', '#172554'], sky: ['#0EA5E9', '#0369A1'], azure: ['#0284C7', '#075985'], cobalt: ['#1D4ED8', '#1E3A8A'], royal: ['#1D4ED8', '#1E3A8A'],
+  indigo: ['#4F46E5', '#3730A3'], purple: ['#9333EA', '#6B21A8'], violet: ['#7C3AED', '#5B21B6'], lavender: ['#8B5CF6', '#6D28D9'], plum: ['#86198F', '#581C87'], magenta: ['#C026D3', '#86198F'],
+  pink: ['#DB2777', '#9D174D'], rose: ['#E11D48', '#9F1239'], blush: ['#EC4899', '#BE185D'], fuchsia: ['#C026D3', '#86198F'],
+  brown: ['#92400E', '#78350F'], chocolate: ['#7C2D12', '#431407'], coffee: ['#6F4E37', '#3E2A1E'], beige: ['#A8916B', '#6B5B3E'], tan: ['#B08B5B', '#7A5C35'], terracotta: ['#C2552D', '#8A3A1D'], rust: ['#B7410E', '#7C2D12'],
+  black: ['#18181B', '#000000'], charcoal: ['#27272A', '#18181B'], gray: ['#4B5563', '#1F2937'], grey: ['#4B5563', '#1F2937'], silver: ['#71717A', '#3F3F46'], white: null
+};
+
+// Distinct palettes by kind of website. Each has its own brand, accent, page tint and type; none is the same near-black.
+const PALETTES = {
+  food: { primary: '#C2410C', accent: '#D97706', bg: '#FFFBF5', border: '#F5E1C8', text: '#3B1F0E', secondary: '#7C6A5C', radius: '18px', font: 'Playfair Display, Georgia, serif', mood: 'Warm & Artisanal' },
+  fitness: { primary: '#EA580C', accent: '#DC2626', bg: '#FAFAFA', border: '#E4E4E7', text: '#18181B', secondary: '#71717A', radius: '10px', font: 'Plus Jakarta Sans, sans-serif', mood: 'Bold & Energetic' },
+  finance: { primary: '#047857', accent: '#0EA5E9', bg: '#F6FBF9', border: '#D5EDE3', text: '#0B2E24', secondary: '#5B6B66', radius: '12px', font: 'Inter, system-ui, sans-serif', mood: 'Trust & Prosperity' },
+  education: { primary: '#1E40AF', accent: '#D97706', bg: '#F8FAFF', border: '#DCE4F5', text: '#0F1B3D', secondary: '#5B6478', radius: '12px', font: 'Merriweather, Georgia, serif', mood: 'Academic' },
+  health: { primary: '#0D9488', accent: '#0284C7', bg: '#F4FBFB', border: '#CDECEA', text: '#0F2E2C', secondary: '#5E7472', radius: '16px', font: 'Plus Jakarta Sans, Inter, sans-serif', mood: 'Calm & Caring' },
+  beauty: { primary: '#BE185D', accent: '#C08457', bg: '#FFF7F9', border: '#F7D9E3', text: '#3B0D1F', secondary: '#7D5F6A', radius: '20px', font: 'Cormorant Garamond, Georgia, serif', mood: 'Soft & Elegant' },
+  tech: { primary: '#4F46E5', accent: '#06B6D4', bg: '#F8FAFC', border: '#E2E8F0', text: '#0F172A', secondary: '#64748B', radius: '14px', font: 'Inter, system-ui, sans-serif', mood: 'Modern Tech' },
+  creative: { primary: '#18181B', accent: '#F43F5E', bg: '#FFFFFF', border: '#E4E4E7', text: '#09090B', secondary: '#71717A', radius: '8px', font: 'Plus Jakarta Sans, sans-serif', mood: 'Minimalist Editorial' },
+  realestate: { primary: '#1F4E5F', accent: '#C9A227', bg: '#F7F9FA', border: '#DDE5E8', text: '#132A33', secondary: '#5F7178', radius: '12px', font: 'DM Serif Display, Georgia, serif', mood: 'Refined & Trustworthy' },
+  legal: { primary: '#1E3A5F', accent: '#A67C29', bg: '#FAF9F6', border: '#E4DFD3', text: '#16202D', secondary: '#666A70', radius: '6px', font: 'Libre Baskerville, Georgia, serif', mood: 'Classic Authority' },
+  travel: { primary: '#0369A1', accent: '#F59E0B', bg: '#F5FAFD', border: '#D6E8F3', text: '#0C2A3D', secondary: '#5A7080', radius: '18px', font: 'Poppins, sans-serif', mood: 'Bright & Adventurous' },
+  nature: { primary: '#3F6212', accent: '#B45309', bg: '#F8FAF3', border: '#E0E8CF', text: '#1F2A0E', secondary: '#66705A', radius: '16px', font: 'Lora, Georgia, serif', mood: 'Natural & Earthy' },
+  automotive: { primary: '#B91C1C', accent: '#18181B', bg: '#FAFAFA', border: '#E5E5E5', text: '#111111', secondary: '#6B6B6B', radius: '8px', font: 'Barlow, sans-serif', mood: 'Powerful' },
+  kids: { primary: '#7C3AED', accent: '#F59E0B', bg: '#FFFCF5', border: '#F1E6CC', text: '#2A1B47', secondary: '#6E6585', radius: '22px', font: 'Nunito, sans-serif', mood: 'Playful' },
+  luxury: { primary: '#1C1917', accent: '#B8860B', bg: '#FAF8F5', border: '#E7E2D9', text: '#1C1917', secondary: '#78716C', radius: '4px', font: 'Cormorant Garamond, Georgia, serif', mood: 'Luxury' },
+  nonprofit: { primary: '#C2410C', accent: '#15803D', bg: '#FFFAF5', border: '#F3E3D3', text: '#2D1A0E', secondary: '#77685C', radius: '14px', font: 'Source Sans 3, sans-serif', mood: 'Warm & Hopeful' }
+};
+
+const KIND_WORDS = [
+  ['food', /\b(restaurant|food|cafe|café|coffee|dining|bakery|bakes?|chef|catering|pizza|burger|bistro|bar|brewery|kitchen|menu|sweets?|dessert)\b/],
+  ['fitness', /\b(gym|fitness|sports?|sneakers?|yoga|crossfit|athlet\w*|trainer|martial|boxing|streetwear)\b/],
+  ['finance', /\b(finance|financial|bank\w*|crypto|money|invest\w*|wealth|accounting|insurance|loan|fintech|tax)\b/],
+  ['education', /\b(school|college|universit\w*|education|academy|institute|course|tutor\w*|learning|students?|coaching)\b/],
+  ['health', /\b(clinic|hospital|health\w*|medical|doctor|dental|dentist|pharma\w*|therapy|wellness|care|physio\w*)\b/],
+  ['beauty', /\b(salon|spa|beauty|cosmetic\w*|skincare|makeup|bridal|wedding|florist|flowers?|boutique|jewel\w*)\b/],
+  ['tech', /\b(ai|saas|startup|tech\w*|cloud|software|app|platform|developer|api|cyber\w*|data|digital agency|it services)\b/],
+  ['creative', /\b(portfolio|creative|designer|studio|photograph\w*|artist|agency|architect\w*|musician|band)\b/],
+  ['realestate', /\b(real estate|realty|property|properties|homes?|apartments?|interior|construction|builder)\b/],
+  ['legal', /\b(law|legal|lawyer|attorney|advocate|consult\w*|firm)\b/],
+  ['travel', /\b(travel|tour\w*|hotel|resort|holiday|vacation|airline|trip|hostel|booking)\b/],
+  ['nature', /\b(farm|organic|garden\w*|eco|sustainab\w*|agricultur\w*|landscap\w*|outdoor|camping)\b/],
+  ['automotive', /\b(car|cars|auto\w*|garage|motor\w*|bike|vehicle|dealership|mechanic)\b/],
+  ['kids', /\b(kids?|children|toys?|daycare|preschool|kindergarten|nursery|play\s?school)\b/],
+  ['luxury', /\b(luxury|premium|watches?|perfume|fashion|couture|designer label)\b/],
+  ['nonprofit', /\b(ngo|non-?profit|charity|foundation|volunteer\w*|church|temple|community|donat\w*)\b/]
+];
+
+const hexToRgb = (hex) => { const v = hex.replace('#', ''); const full = v.length === 3 ? v.split('').map((c) => c + c).join('') : v; return [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16)); };
+const rgbToHex = (rgb) => `#${rgb.map((c) => Math.max(0, Math.min(255, Math.round(c))).toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+const mix = (hex, withHex, amount) => { const a = hexToRgb(hex); const b = hexToRgb(withHex); return rgbToHex(a.map((c, i) => c + (b[i] - c) * amount)); };
+const luminance = (hex) => { const [r, g, b] = hexToRgb(hex).map((c) => { const s = c / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+
+const AMBIGUOUS = new Set(['royal', 'sky', 'forest', 'wine', 'coffee', 'chocolate', 'rose', 'mint', 'olive', 'peach', 'lime', 'plum', 'rust', 'tan', 'silver', 'black', 'charcoal']);
+
+/** The colours the request names, in the order they appear: ['#9333EA', '#B8860B'] for "purple and gold". */
+function requestedColors(text) {
+  const found = [];
+  for (const match of text.matchAll(/#([0-9a-f]{6}|[0-9a-f]{3})\b/gi)) found.push({ at: match.index, hex: rgbToHex(hexToRgb(match[1])) });
+  const words = Object.keys(COLOR_WORDS).filter((word) => COLOR_WORDS[word]).join('|');
+  let lastEnd = -10;
+  for (const match of text.matchAll(new RegExp(`\\b(${words})\\b`, 'g'))) {
+    // Words that are colours only beside a colour word ("royal blue", "sky blue", "forest green", "coffee brown").
+    if (AMBIGUOUS.has(match[1]) && !/^\s*(?:-|\s)?(?:blue|green|red|brown|pink|colou?r|theme|tone|accent|shade)\b/.test(text.slice(match.index + match[1].length, match.index + match[1].length + 12))) continue;
+    // "emerald green" or "navy blue" is ONE colour: the first word names the shade.
+    if (match.index - lastEnd <= 2) { lastEnd = match.index + match[1].length; continue; }
+    lastEnd = match.index + match[1].length;
+    // A shade word before the colour ("midnight navy", "champagne gold", "deep green", "pale blue") adjusts it.
+    const before = text.slice(Math.max(0, match.index - 14), match.index);
+    let hex = COLOR_WORDS[match[1]][0];
+    if (/\b(midnight|deep|dark|rich)\s*$/.test(before)) hex = mix(hex, '#000000', /midnight/.test(before) ? 0.45 : 0.25);
+    else if (/\b(champagne|pale|soft|light|pastel|muted)\s*$/.test(before)) hex = mix(hex, '#FFFFFF', /champagne/.test(before) ? 0.18 : 0.3);
+    found.push({ at: match.index, hex, partner: COLOR_WORDS[match[1]][1] });
+  }
+  return found.sort((a, b) => a.at - b.at).filter((item, index, list) => list.findIndex((other) => other.hex === item.hex) === index);
+}
+
+/** A stable pick from a list for one prompt, so two different requests rarely get the same palette and the same request always does. */
+const pickFor = (text, list) => { let h = 0; for (const c of text) h = (h * 31 + c.charCodeAt(0)) >>> 0; return list[h % list.length]; };
+
+// Design system generator: the colours the request names first, then a palette for the kind of website, never one fixed colour for all.
 function generateDesignSystem(prompt, userPreference = 'Modern') {
-  const p = prompt.toLowerCase();
-  
-  // Strict Color Usage Rule: Default to neutral choices. Use blue or purple ONLY when explicitly requested.
-  let primary = '#18181B';
-  let secondary = '#71717A';
-  let bg = '#F8F9FA';
+  const p = String(prompt || '').toLowerCase();
+  // The kind of site is read from the opening of the request: a long brief mentions sports, food or law somewhere without being about them.
+  const opening = p.slice(0, 1200);
+  const kind = (KIND_WORDS.find(([, pattern]) => pattern.test(opening)) || [null])[0];
+  const base = { ...(PALETTES[kind] || PALETTES[pickFor(p, ['tech', 'health', 'travel', 'finance', 'nature', 'realestate', 'beauty', 'education'])]) };
+  let { primary, accent, bg, border, text, secondary, radius, font, mood } = base;
   let cardBg = '#FFFFFF';
-  let text = '#111827';
-  let border = '#E2E5E8';
-  let accent = '#27272A';
-  let radius = '16px';
-  let font = 'Inter, system-ui, sans-serif';
-  let mood = 'Clean Neutral';
 
-  const wantsBlue = /\b(?:blue|azure|cyan|sky|navy|cobalt)\b/.test(p);
-  const wantsPurple = /\b(?:purple|violet|indigo|lavender|magenta)\b/.test(p);
+  const colors = requestedColors(p);
+  if (colors.length) {
+    primary = colors[0].hex;
+    // A brand colour too light for white text on buttons is darkened until it can carry it.
+    while (luminance(primary) > 0.32) primary = mix(primary, '#000000', 0.12);
+    accent = colors[1]?.hex || colors[0].partner || mix(colors[0].hex, '#000000', 0.3);
+    bg = mix(primary, '#FFFFFF', 0.965);
+    border = mix(primary, '#FFFFFF', 0.84);
+    text = mix(primary, '#0B0B0F', 0.85);
+    secondary = mix(primary, '#6B7280', 0.75);
+    mood = `${colors.map((item) => item.hex).slice(0, 2).join(' & ')} palette`;
+  }
+  // Page and text colours the request names: "warm ivory", "cream", "off-white" pages; "charcoal" text.
+  const PAGE_WORDS = { ivory: '#FBF8F1', cream: '#FAF6EC', 'off-white': '#FAFAF7', parchment: '#F7F1E3', sand: '#F5EFE4', pearl: '#F8F7F4' };
+  const page = Object.keys(PAGE_WORDS).find((word) => new RegExp(`\\b${word}\\b`).test(p));
+  if (page) { bg = PAGE_WORDS[page]; border = mix(bg, '#000000', 0.1); }
+  if (/\bcharcoal\b/.test(p)) text = '#1F2328';
+  // "Elegant serif typography for headlines": the headings get a serif face, the body keeps the sans face.
+  const headingFont = /\bserif\b[^.\n]{0,60}\b(head|headline|title|display)/.test(p) || /\b(head|headline|title|display)[^.\n]{0,40}\bserif\b/.test(p) ? 'Playfair Display, Georgia, serif' : (/serif/.test(font) && !/sans/.test(font) ? font : null);
+  if (headingFont && /serif/.test(font) && !/sans/.test(font)) font = 'Inter, system-ui, sans-serif';
 
-  if (wantsBlue && wantsPurple) {
-    primary = '#4F46E5';
-    secondary = '#7C3AED';
-    accent = '#2563EB';
-    mood = 'Blue & Purple';
-  } else if (wantsBlue) {
-    primary = '#2563EB';
-    secondary = '#64748B';
-    accent = '#0EA5E9';
-    mood = 'Blue Palette';
-  } else if (wantsPurple) {
-    primary = '#7C3AED';
-    secondary = '#6D28D9';
-    accent = '#A855F7';
-    mood = 'Purple Palette';
-  } else if (p.includes('dark') || p.includes('cyber') || p.includes('space') || p.includes('night') || p.includes('gaming')) {
-    primary = '#F8FAFC';
-    secondary = '#94A3B8';
-    bg = '#09090B';
-    cardBg = '#18181B';
-    text = '#F8FAFC';
-    border = '#27272A';
-    accent = '#52525B';
-    radius = '14px';
-    font = 'Geist, Inter, sans-serif';
-    mood = 'Deep Dark';
-  } else if (p.includes('sneaker') || p.includes('fashion') || p.includes('street') || p.includes('sport') || p.includes('fitness')) {
-    primary = '#F97316';
-    secondary = '#71717A';
-    bg = '#FAFAFA';
-    cardBg = '#FFFFFF';
-    text = '#18181B';
-    border = '#E4E4E7';
-    accent = '#EF4444';
-    radius = '18px';
-    font = 'Plus Jakarta Sans, sans-serif';
-    mood = 'Bold & Dynamic';
-  } else if (p.includes('finance') || p.includes('bank') || p.includes('crypto') || p.includes('money') || p.includes('invest') || p.includes('wealth')) {
-    primary = '#10B981';
-    secondary = '#64748B';
-    bg = '#F0FDF4';
-    cardBg = '#FFFFFF';
-    text = '#064E3B';
-    border = '#D1FAE5';
-    accent = '#059669';
-    radius = '12px';
-    font = 'Inter, system-ui, sans-serif';
-    mood = 'Trust & Prosperity';
-  } else if (p.includes('restaurant') || p.includes('food') || p.includes('cafe') || p.includes('dining') || p.includes('bakery') || p.includes('chef')) {
-    primary = '#E11D48';
-    secondary = '#78716C';
-    bg = '#FFFBEB';
-    cardBg = '#FFFFFF';
-    text = '#451A03';
-    border = '#FDE68A';
-    accent = '#D97706';
-    radius = '20px';
-    font = 'Playfair Display, Georgia, serif';
-    mood = 'Warm & Artisanal';
-  } else if (p.includes('student') || p.includes('attendance') || p.includes('school') || p.includes('education') || p.includes('learn') || p.includes('class')) {
-    primary = '#0D9488';
-    secondary = '#6B7280';
-    bg = '#F0FDFA';
-    cardBg = '#FFFFFF';
-    text = '#134E4A';
-    border = '#CCFBF1';
-    accent = '#0F766E';
-    radius = '14px';
-    font = 'Plus Jakarta Sans, Inter, sans-serif';
-    mood = 'Academic Focus';
-  } else if (p.includes('ai') || p.includes('startup') || p.includes('tech') || p.includes('cloud') || p.includes('saas') || p.includes('software')) {
-    primary = '#0F172A';
-    secondary = '#475569';
-    bg = '#F8FAFC';
-    cardBg = '#FFFFFF';
-    text = '#0F172A';
-    border = '#E2E8F0';
-    accent = '#334155';
-    radius = '16px';
-    font = 'Inter, system-ui, sans-serif';
-    mood = 'Modern Tech';
-  } else if (p.includes('portfolio') || p.includes('creative') || p.includes('design') || p.includes('studio') || p.includes('photograph')) {
-    primary = '#18181B';
-    secondary = '#71717A';
-    bg = '#FFFFFF';
-    cardBg = '#F4F4F5';
-    text = '#09090B';
-    border = '#E4E4E7';
-    accent = '#E11D48';
-    radius = '8px';
-    font = 'Plus Jakarta Sans, sans-serif';
-    mood = 'Minimalist Editorial';
+  // A dark SITE, not a dark overlay on a hero or one dark section.
+  if (/\b(dark (?:theme|mode|website|site|design|ui|look|palette)|night mode|black (?:theme|background)|cyber\w*|gaming|neon)\b/.test(p) && !/\b(no|not|without)\s+dark\b/.test(p)) {
+    const brand = colors.length ? primary : (kind ? primary : '#8B5CF6');
+    primary = luminance(brand) < 0.08 ? mix(brand, '#FFFFFF', 0.45) : brand;
+    bg = '#0B0B10';
+    cardBg = '#16161D';
+    border = '#2A2A35';
+    text = '#F4F4F5';
+    secondary = '#A1A1AA';
+    mood = colors.length || kind ? `Dark ${mood}` : 'Deep Dark';
   }
 
-  // Adjust if user explicitly chose a preference
   if (userPreference === 'Minimal') {
     radius = '6px';
-    bg = '#FFFFFF';
-    cardBg = '#FAFAFA';
-    border = '#E5E5E5';
+    border = mix(border, '#E5E5E5', 0.5);
   } else if (userPreference === 'Professional') {
     radius = '10px';
-    primary = '#0F172A';
   } else if (userPreference === 'Creative') {
     radius = '24px';
-    accent = '#F43F5E';
   }
 
   return {
@@ -139,6 +149,7 @@ function generateDesignSystem(prompt, userPreference = 'Modern') {
     accent,
     radius,
     font,
+    ...(headingFont ? { headingFont } : {}),
     shadow: '0 10px 30px -10px rgba(0,0,0,0.06)'
   };
 }

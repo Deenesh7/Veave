@@ -75,14 +75,15 @@ function decide({ kind = 'narrative', count = 0, hasImage = false, groups = [] }
     return { layout: 'achievement-grid', mode: 'grid', columns: gridFor(count).columns, gridClass: gridFor(count, { textHeavy: true }).className, notes: [gridFor(count).note] };
   }
   if (kind === 'catalogue') {
-    if (count === 0) return { layout: 'text-block', mode: 'narrative', columns: 1, gridClass: '', notes: ['no verified items: say what is offered in general terms, no cards, no invented list'] };
+    if (count === 0) return { layout: 'three-column-cards', mode: 'grid', columns: 3, gridClass: gridFor(3).className, notes: ['no verified items: three cards describing the kinds of things offered in general terms (a lucide icon, an H3 and one or two sentences each; a picture only where one is listed), never invented names, prices or numbers'] };
     const sized = (groups.length ? groups : [{ name: 'Items', count }]).map((group) => ({ ...group, ...gridFor(group.count, { textHeavy: true }), list: group.count >= LIST_MIN }));
     return { layout: 'three-column-cards', mode: 'categorised-grid', columns: Math.max(...sized.map((group) => group.columns)), gridClass: '', groups: sized.map(({ name, count: n, className, list, note }) => ({ name, count: n, className, list, note })), notes: [`${count} items in ${sized.length} categor${sized.length === 1 ? 'y' : 'ies'}: each category has its own heading and a grid sized to ITS number of items`] };
   }
   if (kind === 'facilities') {
     if (count >= 3 && hasImage) return { layout: 'alternating-editorial', mode: 'image-text-features', columns: 2, gridClass: '', notes: [`${count} facilities: alternating image-text feature rows (picture only where one exists for that facility)`] };
     if (count >= 3) return { layout: 'three-column-cards', mode: 'grid', columns: gridFor(count).columns, gridClass: gridFor(count).className, notes: [gridFor(count).note] };
-    return { layout: hasImage ? 'editorial-image-right' : 'two-column', mode: 'editorial', columns: 2, gridClass: '', notes: [`${count || 'few'} facilit${count === 1 ? 'y' : 'ies'}: an editorial section`] };
+    if (hasImage) return { layout: 'editorial-image-right', mode: 'editorial', columns: 2, gridClass: '', notes: [`${count || 'few'} facilit${count === 1 ? 'y' : 'ies'}: an editorial section`] };
+    return { layout: 'three-column-cards', mode: 'grid', columns: 3, gridClass: gridFor(3).className, notes: ['facilities as three icon cards (a lucide icon, an H3 and one or two general sentences each)'] };
   }
   if (kind === 'contact') return { layout: 'contact-split', mode: 'split', columns: 2, gridClass: '', notes: [] };
   return { layout: hasImage ? 'editorial-image-right' : 'two-column', mode: hasImage ? 'editorial' : 'two-column-text', columns: hasImage ? 2 : 1, gridClass: '', notes: [hasImage ? 'text beside its picture' : 'no picture: full-width text in two readable columns or one column of at most 68ch, never an empty image frame'] };
@@ -94,9 +95,11 @@ function decide({ kind = 'narrative', count = 0, hasImage = false, groups = [] }
  */
 function adaptPlan({ plan, requirements = [], knowledge = null, assets = [], finalPass = false }) {
   const decisions = [];
-  for (const page of plan.pages) for (const section of page.sections) {
+  for (const page of plan.pages) for (const [index, section] of page.sections.entries()) {
     const mine = requirements.filter((item) => (section.requirementIds || []).includes(item.id));
     if (!mine.length) continue;
+    // A page's opening (hero or intro) and its closing call to action keep their layout: they are not content blocks to be re-laid out.
+    if ((index === 0 && /hero|page-intro/.test(section.layout)) || /cta-band/.test(section.layout)) continue;
     // The strongest kind among the requirements of the section decides; a section about a person stays a profile.
     const order = ['person', 'catalogue', 'timeline', 'achievements', 'facilities', 'contact', 'narrative'];
     const kind = order.find((name) => mine.some((item) => item.contentKind === name)) || 'narrative';

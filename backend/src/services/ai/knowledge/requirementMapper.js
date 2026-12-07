@@ -63,9 +63,13 @@ function buildSection(plan, page, requirement, entries) {
 function bestSection(plan, requirement) {
   const query = `${requirement.label} ${requirement.expectedSection || ''}`;
   let best = null;
-  for (const page of plan.pages) {
-    for (const section of page.sections) {
+  // A brief section names its page: it is placed on that page (or gets a section there), never on another page that shares a word.
+  const ownPage = Number.isInteger(requirement.brief) && requirement.expectedPage ? plan.pages.find((page) => overlap(requirement.expectedPage, page.name) >= 0.67 || (/^home$/i.test(requirement.expectedPage) && page.route === '/')) : null;
+  for (const page of ownPage ? [ownPage] : plan.pages) {
+    for (const [index, section] of page.sections.entries()) {
       if (/cta-band|page-intro|hero/.test(section.layout) && requirement.contentKind !== 'narrative') continue;
+      // The opening of a page is the page's own title, not a topic of the brief.
+      if (index === 0 && /page-intro|hero/.test(section.layout) && Number.isInteger(requirement.brief)) continue;
       // A section that already answers another tracked requirement is not shared: two requirements are two sections (undergraduate and postgraduate courses stay apart).
       if ((section.requirementIds || []).length && !section.requirementIds.includes(requirement.id)) continue;
       const score = overlap(query, sectionText(page, section)) + (requirement.expectedPage && overlap(requirement.expectedPage, page.name) >= 0.5 ? 0.25 : 0);
@@ -73,6 +77,24 @@ function bestSection(plan, requirement) {
     }
   }
   return best && best.score >= 0.67 ? best : null;
+}
+
+const homeOf = (plan) => plan.pages.find((page) => page.route === '/') || plan.pages.find((page) => /^home/i.test(page.name)) || plan.pages[0];
+
+function briefAnchor(plan, requirement) {
+  if (!requirement.exactHeading || !['hero', 'closing'].includes(requirement.briefRole)) return null;
+  const page = homeOf(plan);
+  if (!page?.sections.length) return null;
+  if (requirement.briefRole === 'hero') {
+    const section = page.sections[0];
+    if (!/hero/.test(section.layout)) Object.assign(section, { layout: 'full-width-hero', spacing: LAYOUTS['full-width-hero'].spacing, width: LAYOUTS['full-width-hero'].width });
+    return { page, section };
+  }
+  const last = page.sections[page.sections.length - 1];
+  if (/cta-band/.test(last.layout)) return { page, section: last };
+  const section = { id: 'closing', purpose: requirement.description, eyebrow: '', heading: requirement.exactHeading, summary: requirement.description, facts: [], factIds: [], words: 'short', layout: 'cta-band', spacing: LAYOUTS['cta-band'].spacing, width: LAYOUTS['cta-band'].width, images: [], imageShortfall: 0, order: page.sections.length + 1, requirementIds: [] };
+  page.sections.push(section);
+  return { page, section };
 }
 
 /**
@@ -84,7 +106,8 @@ function mapRequirements({ requirements, plan, knowledge }) {
   const created = [];
   for (const requirement of requirements) {
     const entries = entriesFor(knowledge, requirement.id);
-    let target = bestSection(plan, requirement);
+    // The brief's hero is the first section of Home and its closing section the last: never a second hero further down the page.
+    let target = briefAnchor(plan, requirement) || bestSection(plan, requirement);
     // A requirement whose content is a catalogue of its own deserves a page when the request implies one and the sitemap has none.
     if (!target && requirement.expectedPage && requirement.contentKind === 'catalogue' && entries.length >= 6) {
       const page = ensurePage(plan, requirement.expectedPage, requirement.description);
@@ -92,7 +115,8 @@ function mapRequirements({ requirements, plan, knowledge }) {
       if (!target.section) { target.section = buildSection(plan, page, requirement, entries); created.push({ requirementId: requirement.id, page: page.id, section: target.section.id }); tasks.push({ type: 'create-section', requirementId: requirement.id, detail: `${page.name} / ${target.section.heading}` }); }
     }
     if (!target) {
-      const page = (requirement.expectedPage && ensurePageIfSensible(plan, requirement)) || defaultPage(plan, requirement);
+      const named = Number.isInteger(requirement.brief) && requirement.expectedPage ? plan.pages.find((item) => overlap(requirement.expectedPage, item.name) >= 0.67 || (/^home$/i.test(requirement.expectedPage) && item.route === '/')) : null;
+      const page = named || (requirement.expectedPage && ensurePageIfSensible(plan, requirement)) || defaultPage(plan, requirement);
       const section = buildSection(plan, page, requirement, entries);
       target = { page, section };
       created.push({ requirementId: requirement.id, page: page.id, section: section.id });

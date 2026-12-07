@@ -49,7 +49,7 @@ function rebalance(page) {
   for (const section of page.sections) {
     const density = estimateDensity(section);
     let next = { ...section, density };
-    if (density.state === 'light' && !/hero|intro|statistics|cta-band|contact|gallery/.test(next.layout) && next.images.length === 0) {
+    if (density.state === 'light' && !/hero|intro|statistics|cta-band|contact|gallery|cards|grid/.test(next.layout) && next.images.length === 0) {
       next = { ...next, layout: 'text-block', spacing: 'compact' };
       notes.push(`${next.id}: very little to say, so it uses a compact text layout`);
     } else if (density.state === 'light' && /editorial|profile/.test(next.layout) && next.images.length) {
@@ -91,6 +91,8 @@ function normalizeImageNeeds(rawNeeds, layoutId) {
 function defaultLayout(index, total, pageKey) {
   if (index === 0) return /^home|landing|index$/.test(pageKey) ? 'split-hero' : 'page-intro';
   if (index === total - 1) return 'cta-band';
+  // Every third middle section is a card grid, so a page never becomes a stack of text beside pictures only.
+  if (index % 3 === 2) return 'three-column-cards';
   return index % 2 ? 'editorial-image-right' : 'editorial-image-left';
 }
 
@@ -172,6 +174,9 @@ function pageKind(name) {
 
 /** "with home, life and legacy, achievements, colleges, about and contact pages" -> the page names the request lists. */
 function requestedPageNames(prompt = '') {
+  // A structured brief lists its pages in its primary navigation.
+  const menu = require('../deep/briefOutline').parseBrief(prompt)?.navigation?.primary || [];
+  if (menu.length >= 2) return ['Home', ...menu.filter((name) => !/^home$/i.test(name))].slice(0, 14);
   const match = /\b(?:with|including|containing|featuring|pages?\s*(?:for|:)?)\s+((?:[a-z&' -]{2,30}?,\s*){1,9}[a-z&' -]{2,30}?)\s+pages?\b/i.exec(String(prompt).replace(/\s+/g, ' '));
   if (!match) return [];
   const parts = match[1].split(',').map((part) => part.trim()).filter(Boolean);
@@ -188,7 +193,7 @@ function heuristicPlan({ prompt, spec = null, entities = [], cfg = imageConfig()
   const industry = requirementsModule.detectIndustry(prompt, spec);
   const listed = requestedPageNames(prompt);
   const pages = wantsSinglePage(prompt) ? [{ name: 'Home', route: '/', purpose: '' }] : listed.length >= 2
-    ? listed.map((name) => { const title = name.split(' ').map((word, i) => (i > 0 && /^(and|of|the|&)$/i.test(word) ? word.toLowerCase() : word.charAt(0).toUpperCase() + word.slice(1))).join(' '); return { name: title, route: /^home$/i.test(name) ? '/' : `/${slug(name)}`, purpose: '' }; })
+    ? listed.map((name) => { const title = name.split(' ').map((word, i) => (i > 0 && /^(and|of|the|&)$/i.test(word) ? word.toLowerCase() : word.charAt(0).toUpperCase() + word.slice(1))).join(' '); return { name: title.replace(/^./, (c) => c.toUpperCase()), route: /^home$/i.test(name) ? '/' : `/${slug(name)}`, purpose: '' }; })
     : requirementsModule.pagesFor(prompt, spec, industry);
   const subject = entities.find((entity) => entity.type === 'person')?.name || entities[0]?.name || requirementsModule.promptSubject(prompt) || industry.subject;
   const need = (query, extra = {}) => ({ role: 'photo', query, alt: '', entity: '', fallbackQuery: '', ...extra });
@@ -256,7 +261,7 @@ function heuristicPlan({ prompt, spec = null, entities = [], cfg = imageConfig()
     return { id: slug(page.name), name: page.name, route: page.route, purpose: page.purpose || '', sections };
   }) };
   // The deterministic plan only stands where the request names the content: never invent a statistics row from nothing.
-  return normalizePlan(plan, { entities }) || { industry: industry.id, audience: '', tone: '', pages: [] };
+  return normalizePlan(plan, { entities, deep: plan.pages.length > 8 }) || { industry: industry.id, audience: '', tone: '', pages: [] };
 }
 
 /* ------------------------------------------------------------------ model plan ------------------------------------------------------------------ */
@@ -272,9 +277,28 @@ RULES: "visualDirection" is one sentence on the photographic direction of the wh
 const PLAN_SYSTEM_DEEP = `${PLAN_SYSTEM
   .replace(/3 to 7 pages, each with 2 to 7 sections/, '4 to 12 pages, each with 4 to 12 sections')
   .replace(/when the request gives little, plan fewer, shorter sections \(words "brief"\/"short"\) instead of padding/, 'when the request gives little on a topic, still plan the section but describe it in general, factual terms without inventing specifics')}
-DEEP SITE MODE (overrides the section counts above): build a complete, detailed website, not a landing page. First decide the website category (institution, e-commerce store, SaaS product, portfolio, local business, publication...) and derive the sitemap FROM that category and from every topic the request names: each named topic, person, department, course, product, feature, achievement or service must be visible in a page or section of its own. Never reuse one generic sitemap. Typical depth, adapted to the request: Home 8 to 12 sections, main content pages 6 to 10, supporting pages (contact, legal, FAQ, policies) 4 to 8. Pages that a visitor would expect in this category and that the request implies (for a store: categories, product listing, product detail, cart, company, support; for a SaaS: features, integrations, pricing, security, use cases, documentation, contact; for an institution: about, leadership, academics, research, facilities, achievements, admissions, news, contact) get their own page. Every section has ONE distinct purpose and a "summary" that says what to write, so no two sections or pages repeat each other; use sections such as timelines, leadership profiles, programme lists, facilities, statistics (only from the request), FAQs and related-links bands where they carry real information. Informational sections are "medium" or "long". Do not pad and do not repeat.`;
+DEEP SITE MODE (overrides the section counts above): build a complete, detailed website, not a landing page. First decide the website category (institution, e-commerce store, SaaS product, portfolio, local business, publication...) and derive the sitemap FROM that category and from every topic the request names: each named topic, person, department, course, product, feature, achievement or service must be visible in a page or section of its own. Never reuse one generic sitemap. Typical depth, adapted to the request: Home 8 to 12 sections, main content pages 6 to 10, supporting pages (contact, legal, FAQ, policies) 4 to 8. Pages that a visitor would expect in this category and that the request implies (for a store: categories, product listing, product detail, cart, company, support; for a SaaS: features, integrations, pricing, security, use cases, documentation, contact; for an institution: about, leadership, academics, research, facilities, achievements, admissions, news, contact) get their own page. Every section has ONE distinct purpose and a "summary" that says what to write, so no two sections or pages repeat each other; use sections such as card grids (three-column-cards for services, features, products, programmes, values or reasons to choose; achievement-grid for highlights), timelines, leadership profiles, programme lists, facilities, statistics (only from the request), FAQs and related-links bands where they carry real information. Home has at least two card-grid sections, and every content page has at least one: parallel items are shown as cards, never as one long paragraph. Informational sections are "medium" or "long". Do not pad and do not repeat.`;
 
 const factList = (dossier) => (dossier?.subjects || []).flatMap((subject) => subject.facts.map((fact) => ({ ...fact, subject: subject.name }))).map((fact, index) => ({ ...fact, n: index + 1 }));
+
+/**
+ * For a structured brief (numbered sections): the pages it names, its content sections in order with their exact headlines, and which of its
+ * sections are instructions (design, navigation, footer, technical) that must never become sections of their own.
+ */
+function briefPlanBlock(prompt) {
+  const outline = require('../deep/briefOutline').parseBrief(prompt);
+  if (!outline) return '';
+  const lines = ['\n\nSTRUCTURED BRIEF (the request above is written as numbered sections; plan from it exactly):'];
+  if (outline.navigation?.primary?.length) lines.push(`- PAGES: the primary navigation lists the pages, in this order, plus Home first: ${outline.navigation.primary.join(' | ')}. Use these names as the page names.`);
+  lines.push('- CONTENT SECTIONS of the brief, in the order they must appear. Each becomes at least one section (homepage ones on Home, in this order; the others on the page they belong to, and summarised on Home only when the brief puts them there). A quoted headline is the section\'s heading, word for word:');
+  for (const section of outline.sections.filter((item) => item.kind === 'content')) {
+    lines.push(`  ${section.index}. ${section.title}${section.role === 'hero' ? ' [THE HERO: the first section of Home, layout full-width-hero or split-hero, with a picture]' : ''}${section.role === 'closing' ? ' [the LAST section of Home]' : ''}${section.headline ? ` - heading "${section.headline}"` : ''}${section.named.length ? ` - also its own titled block(s): ${section.named.map((name) => `"${name}"`).join(', ')}` : ''}`);
+  }
+  const directives = outline.sections.filter((item) => item.kind !== 'content').map((item) => item.title);
+  if (directives.length) lines.push(`- INSTRUCTIONS, NOT SECTIONS: ${directives.join(' | ')}. They decide how every page looks and works (shell, menus, footer, design, behaviour). Never plan a section that describes them to visitors (no "visual language", "navigation", "mega menu", "technical requirements" or "creative direction" section).`);
+  lines.push('- Pages the brief asks for in words ("a separate corporate engagement page", "individual article pages", "each programme page") are planned as pages or sections; forms, filters, explorers, timelines and maps the brief asks for are planned in the section that holds them.');
+  return lines.join('\n');
+}
 
 async function buildCompositionPlan({ prompt, spec = null, ask = null, entities = [], dossier = null, cfg = imageConfig(), deep = false, context = '' } = {}) {
   const facts = factList(dossier);
@@ -283,7 +307,7 @@ async function buildCompositionPlan({ prompt, spec = null, ask = null, entities 
       const entityLine = entities.length ? `\nNamed subjects in the request: ${entities.map((e) => `${e.name} (${e.type}${e.role ? `, ${e.role}` : ''})`).join('; ')}.` : '';
       const pagesLine = spec?.pages?.length ? `\nPlanned pages: ${spec.pages.map((p) => `${p.name} (${p.route}) ${p.purpose || ''}`).join('; ')}.` : '';
       const factLine = facts.length ? `\nResearched facts (numbered; use their numbers in "factIds"):\n${facts.slice(0, 48).map((fact) => `${fact.n}. [${fact.category}${fact.date ? `, ${fact.date}` : ''}] ${fact.text}`).join('\n')}` : '';
-      const raw = await ask(deep ? PLAN_SYSTEM_DEEP : PLAN_SYSTEM, `Website request:\n${String(prompt || '').slice(0, 4000)}${entityLine}${pagesLine}${factLine}${context ? `\n\n${context}` : ''}`);
+      const raw = await ask(deep ? PLAN_SYSTEM_DEEP : PLAN_SYSTEM, `Website request:\n${require('../deep/briefOutline').planningText(prompt)}${briefPlanBlock(prompt)}${entityLine}${pagesLine}${factLine}${context ? `\n\n${context}` : ''}`);
       const json = (/\{[\s\S]*\}/.exec(String(raw || '')) || [])[0];
       const plan = normalizePlan(json ? JSON.parse(json) : null, { entities, deep });
       // A one-page request is a valid one-page plan (it used to be discarded for having fewer than 2 pages, which replaced a good model plan with the generic one).
@@ -507,7 +531,7 @@ function buildPromptBlock(plan, { assets = [], entityAssets = [] } = {}) {
       const unmet = section.images.filter((need) => need.entity && !named(need.entity).length && !mine.some((asset) => asset.generic));
       const density = section.density && section.density.state !== 'balanced' ? `; density ${section.density.state}` : '';
       lines.push(`${index + 1}. [${section.id}] layout=${section.layout}; spacing=${section.spacing}; width=${section.width}; ~${CONTENT_LENGTH[section.words] ?? 70} words${density}`
-        + `\n   brief (instruction, not copy): ${section.summary && section.summary !== section.purpose ? `${section.purpose} ${section.summary}` : section.purpose}${section.eyebrow ? `\n   eyebrow: "${section.eyebrow}"` : ''}${section.heading ? `\n   ${plan.source === 'heuristic' ? 'working title (write a real, specific heading)' : 'heading'}: "${section.heading}"` : ''}`
+        + `\n   brief (instruction, not copy): ${section.summary && section.summary !== section.purpose ? `${section.purpose} ${section.summary}` : section.purpose}${section.eyebrow ? `\n   eyebrow: "${section.eyebrow}"` : ''}${section.exactHeading ? `\n   EXACT HEADING from the owner's brief (write it word for word, no changes): "${section.exactHeading}"` : section.heading ? `\n   ${plan.source === 'heuristic' ? 'working title (write a real, specific heading)' : 'heading'}: "${section.heading}"` : ''}${section.exactStatement ? `\n   EXACT SUPPORTING STATEMENT (word for word, directly under the heading): "${section.exactStatement}"` : ''}${section.exactCtas?.length ? `\n   EXACT BUTTONS (these labels, each linking to the fitting route): ${section.exactCtas.map((label) => `"${label}"`).join(', ')}` : ''}`
         + `${section.facts.length ? `\n   facts to write from (in your own words):\n     - ${section.facts.join('\n     - ')}` : ''}`
         + `${pictures.length ? `\n   pictures: ${pictures.join(' ; ')}` : (section.images.length ? '\n   pictures: none could be verified; lay the section out without a picture slot' : '')}`
         + `${unmet.length ? `\n   no verified picture of ${unmet.map((need) => need.entity).join(', ')} exists: never show anyone else's face under that name` : ''}`

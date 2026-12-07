@@ -39,13 +39,15 @@ const sentences = (text) => String(text).replace(/\b(Dr|Prof|Mr|Mrs|Ms|Shri|Smt|
  * @param input  { plan (content plan), research (research object), organisation, pages: [{ name, route, componentPath }], now }
  * @returns {{ ok, issues: [{ kind, severity, page, message }], stats }}
  */
-function validateContent(files, { plan, research, organisation = '', pages = [], now = new Date(), checkOrganisation = true, checkSources = true }) {
+function validateContent(files, { plan, research, organisation = '', pages = [], now = new Date(), checkOrganisation = true, checkSources = true, request = '', knowledge = [] }) {
   const issues = [];
   const add = (kind, severity, page, message) => issues.push({ kind, severity, page: page || '', message });
   const corpus = [
     organisation, research?.organization?.name, research?.organization?.location, research?.organization?.type, research?.contact?.address, ...(research?.contact?.phones || []), ...(research?.contact?.emails || []),
     ...(research?.verifiedFacts || []).map((fact) => fact.claim), ...(research?.unverifiedFacts || []).map((fact) => fact.claim),
-    ...(plan?.pages || []).flatMap((page) => page.sections.flatMap((section) => [section.heading, ...section.paragraphs, ...section.bullets])), ...(plan?.sources || [])
+    ...(plan?.pages || []).flatMap((page) => page.sections.flatMap((section) => [section.heading, ...section.paragraphs, ...section.bullets])), ...(plan?.sources || []),
+    // What the owner wrote in the request ("NIRF Management Ranking - 63") and what the official pages gave are sources too.
+    String(request || ''), ...knowledge.map((entry) => (typeof entry === 'string' ? entry : JSON.stringify(entry)))
   ].join(' ');
   const corpusNorm = norm(corpus);
   const corpusNumbers = new Set(numbersIn(corpus).flatMap((value) => [value, value.replace(/[+%]/g, '')]));

@@ -59,7 +59,7 @@ function normalizeRequirements(raw, plan, prompt) {
   const source = Array.isArray(raw) && raw.length ? raw : heuristicRequirements(prompt);
   const seen = new Set();
   const requirements = [];
-  for (const item of source.slice(0, 40)) {
+  for (const item of source.slice(0, 80)) {
     const label = String(item?.label || '').replace(/\s+/g, ' ').trim().slice(0, 100);
     if (!label || seen.has(label.toLowerCase())) continue;
     seen.add(label.toLowerCase());
@@ -79,7 +79,7 @@ function outline(plan) {
   return plan.pages.map((page) => `${page.id} "${page.name}" ${page.route}${page.purpose ? ` - ${page.purpose}` : ''}\n${page.sections.map((section) => `  ${page.id}/${section.id}: ${section.heading || section.purpose} [${section.layout}]`).join('\n')}`).join('\n');
 }
 
-const nextLayout = (page) => (page.sections.filter((section) => /editorial/.test(section.layout)).length % 2 ? 'two-column' : 'editorial-image-right');
+const nextLayout = (page) => (!page.sections.some((section) => /cards|grid/.test(section.layout)) ? 'three-column-cards' : page.sections.filter((section) => /editorial/.test(section.layout)).length % 2 ? 'two-column' : 'editorial-image-right');
 
 /** A real section for a requirement the sitemap does not cover yet, on the page that fits it best, before the closing call to action. */
 function addRequirementSection(plan, requirement) {
@@ -124,7 +124,7 @@ async function planRequirements({ prompt, plan, ask = null }) {
   let source = 'heuristic';
   if (ask) {
     try {
-      const text = await ask(REQUIREMENTS_SYSTEM, `WEBSITE REQUEST:\n${String(prompt || '').slice(0, 5000)}\n\nPLANNED SITEMAP:\n${outline(plan)}`);
+      const text = await ask(REQUIREMENTS_SYSTEM, `WEBSITE REQUEST:\n${require('./briefOutline').planningText(prompt)}\n\nPLANNED SITEMAP:\n${outline(plan)}`);
       const json = (/\{[\s\S]*\}/.exec(String(text || '')) || [])[0];
       raw = json ? JSON.parse(json) : null;
       if (raw && Array.isArray(raw.requirements) && raw.requirements.length) source = 'model'; else raw = null;

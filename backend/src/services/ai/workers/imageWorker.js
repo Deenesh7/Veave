@@ -11,6 +11,7 @@ const STAGE_TEXT = {
   image_discovery: 'Searching for real photographs...',
   image_selection: 'Choosing the photographs that fit each section...',
   image_verification: 'Checking the photographs...',
+  image_generation: 'Creating pictures with AI for the sections without a photograph...',
   image_download: 'Saving the verified photographs...',
   asset_mapping: 'Matching photographs to your pages...'
 };

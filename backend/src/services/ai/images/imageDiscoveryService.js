@@ -11,6 +11,7 @@ const { searchTopic } = require('./imageSources');
 const { verifyAndPrepare, relevanceOf, rejectCandidate, hamming } = require('./imageVerification');
 const { evaluateCandidate, avoidHit, clearEvaluationCache } = require('./imageEvaluator');
 const remoteImageLocalizer = require('../remoteImageLocalizer');
+const logger = require('../../../utils/logger');
 
 const STAGES = ['image_requirements', 'image_discovery', 'image_selection', 'image_verification', 'image_download', 'asset_mapping'];
 const IMAGE_DIR = 'public/assets/images';
@@ -258,6 +259,59 @@ function manifestFile(assets, plan) {
   return { path: MANIFEST_PATH, content: `${JSON.stringify(body, null, 2)}\n`, language: 'json', encoding: 'utf8' };
 }
 
+const GENERATE_ASPECT = { '16:9': '16:9', '21:9': '16:9', '3:2': '4:3', '4:3': '4:3', '1:1': '1:1', '4:5': '1:1', '3:4': '1:1' };
+
+/** AI pictures for the slots that stayed empty: [{ slot, asset, file }]. Never throws; a picture that cannot be made leaves its slot empty. */
+async function generateMissing({ plan, missing, site, signal, existingPaths = new Set(), scope = 'job', stage = () => {}, generator = null }) {
+  if (String(process.env.IMAGE_AI_FALLBACK || 'true').toLowerCase() === 'false') return [];
+  let gen = generator;
+  try { gen = gen || require('../../templateSites/templateImageGenerator'); } catch { return []; }
+  if (!gen.isEnabled()) return [];
+  const sharp = require('sharp');
+  const crypto = require('node:crypto');
+  const limit = Math.max(0, Number.parseInt(process.env.IMAGE_AI_FALLBACK_MAX, 10) || gen.maxImages());
+  const wanted = missing.filter((item) => item.code !== 'timeout').slice(0, limit);
+  if (!wanted.length) return [];
+  stage('image_generation', { slots: wanted.length });
+  const out = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < wanted.length && !signal?.aborted) {
+      const item = wanted[next++];
+      const requirement = plan.requirements.find((entry) => entry.slot === item.slot);
+      if (!requirement) continue;
+      try {
+        const subject = [requirement.subject || requirement.query || requirement.section, requirement.sectionHeading ? `for the section "${requirement.sectionHeading}"` : ''].filter(Boolean).join(' ');
+        const picture = await gen.generateImage({ plan: { identity: { category: site?.industry || plan.industry || 'organisation', organizationType: site?.name || '' } }, subject, aspect: GENERATE_ASPECT[requirement.aspect] || '16:9', signal });
+        const buffer = await sharp(picture.buffer).webp({ quality: 82 }).toBuffer();
+        const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+        let path = `${IMAGE_DIR}/${requirement.slot}.webp`;
+        if (existingPaths.has(path)) path = `${IMAGE_DIR}/${requirement.slot}-${sha256.slice(0, 6)}.webp`;
+        out.push({
+          slot: item.slot,
+          asset: {
+            id: requirement.slot, jobId: scope, page: requirement.page, route: requirement.route, section: requirement.section, sectionId: requirement.sectionId || null, layout: requirement.layout || null, generic: Boolean(requirement.generic), category: requirement.category,
+            alt: sentence(requirement.altHint || subject).slice(0, 160), aspect: requirement.aspect, hero: Boolean(requirement.hero), component: requirement.component || null,
+            path, publicPath: `/${path.slice('public/'.length)}`, mime: 'image/webp', width: picture.width, height: picture.height, bytes: buffer.length, sha256,
+            sourceUrl: null, sourcePage: null, provider: 'ai-generated', creator: picture.model || 'AI', license: 'generated', licenseUrl: '',
+            query: requirement.query || '', attempts: 1, status: 'verified', storage: 'pending_commit', aiGenerated: true,
+            evaluation: { mode: 'generated', visuallyVerified: false, score: null, threshold: null, scores: null },
+            requirementHints: { subject: requirement.subject || '', style: requirement.style || '', avoid: requirement.avoid || [], sectionSummary: requirement.sectionSummary || '', sectionHeading: requirement.sectionHeading || '', component: requirement.component || '', orientation: requirement.orientation },
+            objectPosition: null, overlay: 'light', textSafeZone: null, tone: null
+          },
+          file: { path, content: buffer.toString('base64'), language: 'binary', encoding: 'base64' }
+        });
+      } catch (error) {
+        if (signal?.aborted) break;
+        logger.warn(`AI picture for ${item.slot} could not be made: ${String(error?.message || error).slice(0, 160)}`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(3, wanted.length) }, worker));
+  stage('image_generation', { generated: out.length });
+  return out;
+}
+
 /**
  * Plans the site's images and obtains a verified file for each one.
  * @param ask    optional async (system, user) => string used for a better plan; the deterministic plan is the fallback
@@ -301,6 +355,16 @@ async function discoverImages({ prompt, spec = null, ask = null, vision = null, 
       assets.push(asset);
       files.push(file);
     } else missing.push(result.missing);
+  }
+  // Slots no real photograph qualified for get an AI-made picture (same image model as the template workspace), so a new website is
+  // never left without pictures. IMAGE_AI_FALLBACK=false turns this off.
+  if (missing.length && !signal?.aborted) {
+    const generated = await generateMissing({ plan, missing, site, signal, existingPaths, scope, stage });
+    for (const { asset, file, slot } of generated) {
+      assets.push(asset);
+      files.push(file);
+      missing.splice(missing.findIndex((item) => item.slot === slot), 1);
+    }
   }
   stage('image_download', { downloaded: assets.length });
   if (assets.length) files.push(manifestFile(assets, plan));
@@ -399,9 +463,13 @@ function mergeAssetFiles(files, assetFiles = []) {
 function pruneUnused(files, assets = []) {
   if (!assets.length) return { files, removed: [] };
   const sources = files.filter((file) => file && file.encoding !== 'base64' && typeof file.content === 'string' && file.path !== MANIFEST_PATH && /\.(?:jsx?|tsx?|css|html|json)$/i.test(file.path || '')).map((file) => file.content).join('\n');
-  const unused = assets.filter((asset) => !sources.includes(asset.publicPath) && !sources.includes(asset.path.split('/').pop()));
+  // A picture used through one of its sizes (srcSet "-768.webp") is used: its main file stays.
+  const referenced = (asset) => [asset.publicPath, asset.path.split('/').pop(), ...(asset.variants || []).map((variant) => variant.path)].filter(Boolean).some((ref) => sources.includes(ref));
+  const unused = assets.filter((asset) => !referenced(asset));
   if (!unused.length) return { files, removed: [] };
-  const drop = new Set(unused.map((asset) => asset.path));
+  // An unused picture goes with all of its sizes, never leaving a size without its main file.
+  const variantPath = (variant) => (variant.path.startsWith('public/') ? variant.path : `public${variant.path}`);
+  const drop = new Set(unused.flatMap((asset) => [asset.path, ...(asset.variants || []).map(variantPath)]));
   const kept = assets.filter((asset) => !drop.has(asset.path));
   const next = files.filter((file) => !drop.has(file.path)).map((file) => (file.path === MANIFEST_PATH ? manifestFile(kept, null) : file));
   return { files: next, removed: unused.map((asset) => asset.path) };
@@ -446,4 +514,4 @@ function extraRequirements({ plan, assets, count, prompt, spec, targets = null, 
 
 function clearCaches() { downloadCache.clear(); searchCache.clear(); inflight.clear(); clearEvaluationCache(); }
 
-module.exports = { discoverImages, runSlots, floorFor, replaceAsset, extraRequirements, buildPromptBlock, spareAssets, mergeAssetFiles, pruneUnused, manifestFile, summarizeDiagnostics, reasonFor, fulfilSlot, clearCaches, STAGES, IMAGE_DIR, MANIFEST_PATH };
+module.exports = { discoverImages, generateMissing, runSlots, floorFor, replaceAsset, extraRequirements, buildPromptBlock, spareAssets, mergeAssetFiles, pruneUnused, manifestFile, summarizeDiagnostics, reasonFor, fulfilSlot, clearCaches, STAGES, IMAGE_DIR, MANIFEST_PATH };
