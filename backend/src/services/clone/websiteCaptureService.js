@@ -1355,8 +1355,23 @@ async function captureWebsite(sourceUrl, { signal, maxRoutes, onlyRoutes = null,
       if (workerPage.url() !== route) {
         let navigationFailed = false;
         let navigationError = null;
+        let navigated = null;
         await navigateForCapture(workerPage, route, { navigationTimeout: 20000, contentTimeout: 7000, maxAttempts: 2 })
+          .then((result) => { navigated = result; })
           .catch((error) => { navigationFailed = true; navigationError = error; });
+        // A link that the real site itself answers with "not found" (or an error) is not a page: cloning it would copy the site's error page
+        // as if it were content. It is reported as unavailable instead, and its slot goes to the next candidate.
+        if (!navigationFailed && navigated && Number.isFinite(navigated.status) && navigated.status >= 400 && normalizeRoute(workerPage.url(), origin) === route) {
+          const missing = new URL(route);
+          pagesByIndex[routeIndex] = {
+            url: route, path: `${missing.pathname}${missing.search}`, title: '', description: '', headings: [], sections: [], controls: [], images: [], design: {},
+            captureStatus: navigated.status === 404 || navigated.status === 410 ? 'not-found' : 'http-error', httpStatus: navigated.status,
+            pageType: classifyPage({ path: missing.pathname, title: missing.pathname }),
+            discoveredFrom: discoveryMetadata.get(route) || null
+          };
+          failedRoutes.add(route);
+          return;
+        }
         if (navigationFailed && normalizeRoute(workerPage.url(), origin) !== route) {
           const unavailable = new URL(route);
           pagesByIndex[routeIndex] = {

@@ -17,6 +17,13 @@ const sourceRefreshService = require('../../clone/sourceRefreshService');
  *  (`mergeOpenRouterUsage` reads the provider's snake_case fields and would count these as zero tokens.)
  * @returns {Promise<{ working, recrawlResult, usage }>} usage is the summed usage of every page built, on top of `usage` passed in
  */
+/** A page the site served with a 200 but whose content is its "page not found" screen. */
+function looksNotFound(page) {
+  const title = String(page?.title || '').trim();
+  const text = String((page?.headings || []).map((heading) => (typeof heading === 'string' ? heading : heading?.text || '')).join(' '));
+  return /^(?:404\b|error 404|page not found|not found|the page you (?:are|were) looking for)/i.test(title) || /\b(?:404|page not found|we couldn't find that page|this page (?:doesn't|does not) exist)\b/i.test(text) && (page?.sections || []).length <= 2;
+}
+
 async function recrawlMissingPages({ jobId, project, files, model, signal, onStep, usage = null, maxNewPages = null, deps }) {
   const { captureWebsite, hasRouteDefinition, pageExistsInFiles, fillMissingFromRealPage, recloneRoute = null, localizeInternalRouteLinks, sumUsageRecords, logger } = deps;
   await onStep('Crawling the real website again to find the pages that were missed...');
@@ -43,7 +50,7 @@ async function recrawlMissingPages({ jobId, project, files, model, signal, onSte
         await onStep(`Found ${urls.length} page(s) not in the project yet. Downloading the next ${Math.min(batchSize, urls.length)}...`);
         requestedPaths = urls.slice(0, batchSize + 3).map((item) => item.path);
         const targeted = await captureWebsite(project.provenance.sourceUrl, { signal, onlyRoutes: urls.slice(0, batchSize + 3).map((item) => item.url) });
-        const usable = (targeted.pages || []).filter((page) => page.captureStatus === 'captured' && page.path);
+        const usable = (targeted.pages || []).filter((page) => page.captureStatus === 'captured' && page.path && !looksNotFound(page));
         if (usable.length) {
           found = { capture: targeted, missing: usable, failed: (targeted.pages || []).filter((page) => page.captureStatus !== 'captured').map((page) => ({ path: page.path, status: page.captureStatus })), totalCaptured: usable.length };
           lightRemaining = urls.slice(batchSize + 3).map((item) => item.path);
@@ -218,4 +225,4 @@ async function repairRecloned({ jobId, files, source, signal, onState, ask, deps
   }
 }
 
-module.exports = { recrawlMissingPages, repairRecloned };
+module.exports = { recrawlMissingPages, repairRecloned, looksNotFound };

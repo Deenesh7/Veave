@@ -567,7 +567,29 @@ async function discoverMissingUrls({ project, signal, exists = () => false, vali
   } catch (error) {
     if (signal?.aborted) throw error;
   }
-  const list = [...found.values()].slice(0, limit);
+  let list = [...found.values()].slice(0, limit);
+  // Links the real site itself answers with "not found" are not pages (broken links, removed pages): they are dropped before anything is cloned.
+  if (answered && list.length) {
+    const status = async (start) => {
+      let url = start;
+      for (let hop = 0; hop < 4; hop += 1) {
+        signal?.throwIfAborted();
+        await validateUrl(url);
+        const response = await fetch(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(12000), headers: { 'user-agent': 'Mozilla/5.0 (compatible; VeaveCloner/1.0)' } });
+        const next = response.headers.get('location');
+        if (response.status >= 300 && response.status < 400 && next) { url = new URL(next, url).href; continue; }
+        return response.status;
+      }
+      return 200;
+    };
+    const alive = [];
+    for (let i = 0; i < list.length; i += 6) {
+      const batch = list.slice(i, i + 6);
+      const results = await Promise.all(batch.map((item) => status(item.url).catch(() => 200)));
+      batch.forEach((item, index) => { if (![404, 410].includes(results[index])) alive.push(item); });
+    }
+    list = alive;
+  }
   // Did the real site answer at all? An empty list from a site that answered means "nothing is missing"; from one that did not, "unknown".
   list.complete = answered;
   return list;
