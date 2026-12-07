@@ -207,7 +207,7 @@ const handlers = {
 
   async configuring_dns(c, deps) {
     const site = await loadSite(c);
-    if (!site) { fail(c, 'The project is no longer published.', deps, { recoverable: false }); return; }
+    if (!site) { waitFor(c, 30000, deps, { message: 'The project is not published (the build failed or was taken down). Fix that and press Publish again; this domain stays connected and continues from here.' }); return; }
     const target = await endpoint(c, site, deps);
     const provider = { id: c.dns.provider || 'unknown', found: Boolean(c.dns.provider && c.dns.provider !== 'unknown'), label: c.dns.provider || 'your DNS provider' };
     const access = await deps.providers.resolveAdapter(c.apex, { provider, adapters: await adaptersOf(c, deps) });
@@ -265,7 +265,7 @@ const handlers = {
   async dns_pending(c, deps) {
     const cfg = domainConfig();
     const site = await loadSite(c);
-    if (!site) { fail(c, 'The project is no longer published.', deps, { recoverable: false }); return; }
+    if (!site) { waitFor(c, 30000, deps, { message: 'The project is not published (the build failed or was taken down). Fix that and press Publish again; this domain stays connected and continues from here.' }); return; }
     const expected = await expectedAddresses(c, site, deps);
     if (!expected.length) { fail(c, 'The hosting endpoint address is not configured, so DNS cannot be checked.', deps); return; }
     const checks = await Promise.all(c.hostnames.map((hostname) => dnsPointsHere(hostname, expected, deps)));
@@ -289,7 +289,7 @@ const handlers = {
   async deploying(c, deps) {
     const cfg = domainConfig();
     const site = await loadSite(c);
-    if (!site) { fail(c, 'The project is no longer published.', deps, { recoverable: false }); return; }
+    if (!site) { waitFor(c, 30000, deps, { message: 'The project is not published (the build failed or was taken down). Fix that and press Publish again; this domain stays connected and continues from here.' }); return; }
     c.siteId = site._id;
     const live = site.status === 'published' && site.activeVersion;
     const running = await Deployment.findOne({ siteId: site._id, status: 'running' }).select('deploymentId').lean();
