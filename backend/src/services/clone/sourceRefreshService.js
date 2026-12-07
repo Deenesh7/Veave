@@ -539,6 +539,11 @@ async function discoverMissingUrls({ project, signal, exists = () => false, vali
     } catch { /* not a usable link */ }
   };
   try {
+    // The pages in the site's own header and menus come first, in menu order: they are the pages a visitor can reach from every page,
+    // so a clone that leaves one out has a navigation bar with dead entries. Then the sitemap, then the other links on the home page.
+    const home = await get(`${origin}/`).catch(() => '');
+    const chrome = [...home.matchAll(/<(header|nav)\b[\s\S]*?<\/\1>/gi)].map((match) => match[0]).join('\n');
+    for (const m of chrome.matchAll(/<a\b[^>]*?\bhref\s*=\s*["']([^"'#]+)["']/gi)) consider(m[1], origin);
     const sitemaps = [`${origin}/sitemap.xml`];
     try { for (const m of (await get(`${origin}/robots.txt`)).matchAll(/^\s*sitemap:\s*(\S+)/gim)) sitemaps.push(m[1]); } catch { /* robots.txt is optional */ }
     const seen = new Set();
@@ -550,10 +555,7 @@ async function discoverMissingUrls({ project, signal, exists = () => false, vali
       try { body = await get(url); } catch { continue; }
       for (const m of body.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)) { if (/\.xml(?:\?|$)/i.test(m[1])) sitemaps.push(m[1]); else consider(m[1], origin); }
     }
-    if (found.size < limit) {
-      const home = await get(`${origin}/`).catch(() => '');
-      for (const m of home.matchAll(/<a\b[^>]*?\bhref\s*=\s*["']([^"'#]+)["']/gi)) consider(m[1], origin);
-    }
+    for (const m of home.matchAll(/<a\b[^>]*?\bhref\s*=\s*["']([^"'#]+)["']/gi)) consider(m[1], origin);
   } catch (error) {
     if (signal?.aborted) throw error;
   }

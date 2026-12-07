@@ -22,6 +22,7 @@ const lspTargeting = require('../lsp/lspTargeting');
 const projectIndexHooks = require('../search/projectIndexHooks');
 const capturedVisibility = require('../clone/capturedVisibility');
 const capturedSpace = require('../clone/capturedSpace');
+const capturedSlideshows = require('../clone/capturedSlideshows');
 const sourceIdentity = require('../clone/sourceIdentity');
 const capturedHtmlView = require('../clone/capturedHtmlView');
 const cloneVisualRepair = require('../clone/cloneVisualRepair');
@@ -3261,6 +3262,13 @@ class JobManager {
           const identity = sourceIdentity.applySourceIdentity(updatedFiles, { assets: cloneCapture.assets || [], title: home.title, description: home.description });
           if (identity.applied.length) { updatedFiles = identity.files; logger.info(`Job ${jobId} applied the source site's ${identity.applied.join(', ')}.`); }
         } catch (identityError) { logger.warn(`Job ${jobId} source identity skipped: ${identityError.message}`); }
+      }
+      // Slideshows of a captured website lose their script, so every slide shows at once, stacked. Give them one-slide-at-a-time back.
+      if (process.env.CAPTURED_SLIDESHOWS !== '0') {
+        try {
+          const slideshows = capturedSlideshows.ensureCapturedSlideshows(updatedFiles);
+          if (slideshows.applied) { updatedFiles = slideshows.files; logger.info(`Job ${jobId} added the slideshow runtime for the captured pages.`); }
+        } catch (slideError) { logger.warn(`Job ${jobId} slideshow runtime skipped: ${slideError.message}`); }
       }
       // Pages rebuilt from a captured website: images the source site revealed with JavaScript must be visible. Applies to every
       // job that saves such a project (new clone, retry, or an edit of an existing clone), not just the first build.
