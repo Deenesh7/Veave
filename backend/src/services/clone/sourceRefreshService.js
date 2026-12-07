@@ -481,6 +481,9 @@ function verifyExpectedOutcome(expected, rendered, before = null) {
  * Built pages come from provenance.routes; pages the first crawl found but did not capture come from the crawl report
  * (robots-disallowed ones are never offered). Returns { isClone: false } for projects that were not cloned.
  */
+/** Addresses that were opened and turned out to be the same page as one the project already has: they are not missing pages. */
+const aliased = (provenance) => new Set((provenance?.aliases || []).map((path) => normalizePath(path).toLowerCase()));
+
 function cloneProgress(project) {
   const provenance = project?.provenance;
   if (!isCloneProvenance(provenance)) return { isClone: false };
@@ -491,7 +494,7 @@ function cloneProgress(project) {
     let pathname;
     try { pathname = new URL(item.route, provenance.sourceUrl).pathname; } catch { continue; }
     const key = normalizePath(pathname).toLowerCase();
-    if (!built.has(key)) pending.add(key);
+    if (!built.has(key) && !aliased(provenance).has(key)) pending.add(key);
   }
   const batchSize = Math.max(1, Math.min(25, Number.parseInt(process.env.SOURCE_RECRAWL_BATCH, 10) || 10));
   return { isClone: true, sourceUrl: provenance.sourceUrl, built: built.size, remaining: pending.size, total: built.size + pending.size, batchSize };
@@ -505,7 +508,7 @@ function cloneProgress(project) {
  */
 async function discoverMissingUrls({ project, signal, exists = () => false, validateUrl, limit = 40 }) {
   const provenance = project.provenance;
-  const known = new Set((provenance.routes || []).map((route) => normalizePath(route.path).toLowerCase()));
+  const known = new Set([...(provenance.routes || []).map((route) => normalizePath(route.path).toLowerCase()), ...aliased(provenance)]);
   let origin;
   try { origin = new URL(provenance.sourceUrl).origin; } catch { return []; }
   const bare = (host) => host.replace(/^www\./i, '').toLowerCase();
@@ -564,7 +567,7 @@ async function discoverMissingUrls({ project, signal, exists = () => false, vali
 
 async function findMissingPages({ project, signal, capture, exists = () => false, maxRoutes = null }) {
   const provenance = project.provenance;
-  const known = new Set((provenance.routes || []).map((route) => normalizePath(route.path).toLowerCase()));
+  const known = new Set([...(provenance.routes || []).map((route) => normalizePath(route.path).toLowerCase()), ...aliased(provenance)]);
   const previouslySeen = (provenance.routes || []).length;
   const limit = maxRoutes || Math.max(previouslySeen + 100, Number.parseInt(process.env.CLONE_RECRAWL_MAX_ROUTES, 10) || 200);
   let result;

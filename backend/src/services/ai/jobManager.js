@@ -1733,7 +1733,8 @@ class JobManager {
           const recrawled = await sourceRefreshWorker.recrawlMissingPages({
             jobId, project, files: updatedFiles, model, signal: validationController.signal, onStep: reportSourceStep, usage: tokenUsage,
             maxNewPages: job.payload?.recrawlMaxPages || null,
-            deps: { captureWebsite, hasRouteDefinition, pageExistsInFiles, fillMissingFromRealPage, recloneRoute, localizeInternalRouteLinks, sumUsageRecords, logger }
+            deps: { captureWebsite, hasRouteDefinition, pageExistsInFiles, fillMissingFromRealPage, recloneRoute, localizeInternalRouteLinks, sumUsageRecords, logger,
+              recordAliases: (aliases) => Project.updateOne({ _id: project._id }, { $addToSet: { 'provenance.aliases': { $each: aliases } } }) }
           });
           const working = recrawled.working;
           tokenUsage = recrawled.usage;
