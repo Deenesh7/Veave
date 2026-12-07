@@ -497,6 +497,69 @@ function cloneProgress(project) {
   return { isClone: true, sourceUrl: provenance.sourceUrl, built: built.size, remaining: pending.size, total: built.size + pending.size, batchSize };
 }
 
+/**
+ * The addresses of real pages the project does not have yet, found WITHOUT opening a browser: the sitemap and the links on the home page.
+ * The full discovery crawl downloads every page and image of the site, which for "clone the next 10 pages" meant one long browser run
+ * over pages that are not needed, and it was the heaviest part of the job. Returns [] when nothing usable is found (the caller then
+ * falls back to the full crawl).
+ */
+async function discoverMissingUrls({ project, signal, exists = () => false, validateUrl, limit = 40 }) {
+  const provenance = project.provenance;
+  const known = new Set((provenance.routes || []).map((route) => normalizePath(route.path).toLowerCase()));
+  let origin;
+  try { origin = new URL(provenance.sourceUrl).origin; } catch { return []; }
+  const bare = (host) => host.replace(/^www\./i, '').toLowerCase();
+  const get = async (start) => {
+    // Redirects are followed by hand so every hop is checked as a public address, and only within this site (www and the bare name count as one).
+    let url = start;
+    for (let hop = 0; hop < 4; hop += 1) {
+      signal?.throwIfAborted();
+      await validateUrl(url);
+      const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'user-agent': 'Mozilla/5.0 (compatible; VeaveCloner/1.0)' } });
+      if (response.status >= 300 && response.status < 400 && response.headers.get('location')) {
+        const next = new URL(response.headers.get('location'), url);
+        if (bare(next.hostname) !== bare(new URL(origin).hostname)) return '';
+        url = next.href;
+        continue;
+      }
+      const text = response.ok ? await response.text() : '';
+      return text.length > 8 * 1024 * 1024 ? '' : text;
+    }
+    return '';
+  };
+  const found = new Map();
+  const consider = (raw, base) => {
+    try {
+      const url = new URL(String(raw).trim().replace(/&amp;/g, '&'), base);
+      if (bare(url.hostname) !== bare(new URL(origin).hostname) || /\.(?:jpe?g|png|gif|webp|svg|pdf|docx?|xlsx?|zip|css|js|ico|xml|mp4)$/i.test(url.pathname)) return;
+      const path = normalizePath(url.pathname);
+      const key = path.toLowerCase();
+      if (path === '/' || /^\/(?:home|index(?:\.html?)?)$/i.test(path) || known.has(key) || found.has(key) || exists(path)) return;
+      found.set(key, { path, url: `${origin}${path}` });
+    } catch { /* not a usable link */ }
+  };
+  try {
+    const sitemaps = [`${origin}/sitemap.xml`];
+    try { for (const m of (await get(`${origin}/robots.txt`)).matchAll(/^\s*sitemap:\s*(\S+)/gim)) sitemaps.push(m[1]); } catch { /* robots.txt is optional */ }
+    const seen = new Set();
+    while (sitemaps.length && seen.size < 10) {
+      const url = sitemaps.shift();
+      if (seen.has(url)) continue;
+      seen.add(url);
+      let body = '';
+      try { body = await get(url); } catch { continue; }
+      for (const m of body.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)) { if (/\.xml(?:\?|$)/i.test(m[1])) sitemaps.push(m[1]); else consider(m[1], origin); }
+    }
+    if (found.size < limit) {
+      const home = await get(`${origin}/`).catch(() => '');
+      for (const m of home.matchAll(/<a\b[^>]*?\bhref\s*=\s*["']([^"'#]+)["']/gi)) consider(m[1], origin);
+    }
+  } catch (error) {
+    if (signal?.aborted) throw error;
+  }
+  return [...found.values()].slice(0, limit);
+}
+
 async function findMissingPages({ project, signal, capture, exists = () => false, maxRoutes = null }) {
   const provenance = project.provenance;
   const known = new Set((provenance.routes || []).map((route) => normalizePath(route.path).toLowerCase()));
@@ -540,4 +603,4 @@ function localizeUsedAssets(files, changedPaths, assets) {
 }
 
 module.exports = {
-  isCloneProvenance, cloneProgress, isRecloneRequest, routeNamedInPrompt, PAGE_NOT_CORRECT, expectedOutcome, verifyExpectedOutcome, focusTerms, findMissingPages, decideSourceRefresh, resolveSourceRoute, sourceUrlForRoute, excerptAroundMissing, readRealSource, localizeUsedAssets };
+  isCloneProvenance, cloneProgress, isRecloneRequest, routeNamedInPrompt, PAGE_NOT_CORRECT, expectedOutcome, verifyExpectedOutcome, focusTerms, findMissingPages, discoverMissingUrls, decideSourceRefresh, resolveSourceRoute, sourceUrlForRoute, excerptAroundMissing, readRealSource, localizeUsedAssets };

@@ -181,7 +181,7 @@ const handlers = {
     if (c.dns.authorized) {
       waitFor(c, backoff(deps, c.retries, 15000, 5 * 60 * 1000), deps, { message: `${result.reason} Waiting for DNS to propagate.` });
     } else {
-      const instructions = planner.manualInstructions(c, site ? target : {}, record);
+      const instructions = planner.manualInstructions(c, {}, record) /* ownership first: the CNAME / A record is shown only after Publish */;
       waitFor(c, 60000, deps, { status: 'action_required', message: result.reason, action: {
         type: 'add-dns-records', message: `Add these records at ${c.dns.provider && c.dns.provider !== 'unknown' ? c.dns.provider : 'your DNS provider'}. Ownership is verified automatically as soon as the TXT record is visible.`, records: instructions } });
     }

@@ -23,13 +23,34 @@ async function recrawlMissingPages({ jobId, project, files, model, signal, onSte
   const batchSize = Math.max(1, Math.min(25, Number.parseInt(maxNewPages, 10) || Number.parseInt(process.env.SOURCE_RECRAWL_MAX_PAGES, 10) || 8));
   // An explicit batch only needs the crawl to reach that many pages past the ones the project has (plus a margin for pages that fail to open).
   const crawlLimit = maxNewPages ? (project.provenance?.routes?.length || 0) + batchSize + 5 : null;
-  const found = await sourceRefreshService.findMissingPages({
+  let found = null;
+  let lightRemaining = null;
+  // "Clone the next N pages": find the addresses without a browser and capture only those pages (no full crawl of the pages the project already has).
+  if (maxNewPages) {
+    try {
+      const { validatePublicUrl } = require('../../clone/websiteCaptureService');
+      const urls = await sourceRefreshService.discoverMissingUrls({ project, signal, exists: (pagePath) => hasRouteDefinition(files, pagePath), validateUrl: validatePublicUrl });
+      if (urls.length) {
+        await onStep(`Found ${urls.length} page(s) not in the project yet. Downloading the next ${Math.min(batchSize, urls.length)}...`);
+        const targeted = await captureWebsite(project.provenance.sourceUrl, { signal, onlyRoutes: urls.slice(0, batchSize + 3).map((item) => item.url) });
+        const usable = (targeted.pages || []).filter((page) => page.captureStatus === 'captured' && page.path);
+        if (usable.length) {
+          found = { capture: targeted, missing: usable, failed: (targeted.pages || []).filter((page) => page.captureStatus !== 'captured').map((page) => ({ path: page.path, status: page.captureStatus })), totalCaptured: usable.length };
+          lightRemaining = urls.slice(batchSize + 3).map((item) => item.path);
+        }
+      }
+    } catch (error) {
+      if (signal?.aborted || error?.name === 'AbortError' || /^Cancelled$/.test(error?.message)) throw error;
+      logger.warn(`Job ${jobId} light page discovery failed (${String(error?.message || error).slice(0, 160)}); crawling the site instead.`);
+    }
+  }
+  if (!found) found = await sourceRefreshService.findMissingPages({
     project, signal, capture: captureWebsite, maxRoutes: crawlLimit,
     exists: (pagePath) => hasRouteDefinition(files, pagePath)
   });
   let batch = found.missing.slice(0, batchSize);
   let capture = found.capture;
-  if (batch.length) {
+  if (batch.length && !lightRemaining) {
     // The discovery crawl also re-downloads every page the project already has, and those images use up the asset budget, so the new
     // pages would get about half of theirs. Capture just the new pages: they then get the whole budget, as in a first clone.
     try {
@@ -102,7 +123,7 @@ async function recrawlMissingPages({ jobId, project, files, model, signal, onSte
     usage: totalUsage,
     recrawlResult: {
       routes, siteMap: found.capture.siteMap, created, failures,
-      remaining: found.missing.slice(batchSize).map((page) => page.path),
+      remaining: lightRemaining ? [...found.missing.slice(batchSize).map((page) => page.path), ...lightRemaining] : found.missing.slice(batchSize).map((page) => page.path),
       unreachable: found.failed.slice(0, 20), totalCaptured: found.totalCaptured
     }
   };

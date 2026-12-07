@@ -658,6 +658,17 @@ class JobManager {
     const targetProjectId = projectId || payload.projectId || null;
     const isNewProject = startsNewProject(type, targetProjectId);
 
+    // The same request for the same project that is still running is that job, not a second one (two crawls at once doubled the browser load).
+    if (userId && targetProjectId && payload?.prompt && !isNewProject) {
+      const running = await GenerationJob.findOne({
+        userId, projectId: targetProjectId, type,
+        status: { $in: ['queued', 'processing', 'committing'] },
+        'payload.prompt': payload.prompt,
+        createdAt: { $gte: new Date(Date.now() - 2 * 60 * 60 * 1000) }
+      });
+      if (running) return running;
+    }
+
     // A persisted browser conversation is only valid when it belongs to this project.
     // This prevents edits made after cloning from inheriting another project's lineage.
     const requestedConvId = conversationId || payload.conversationId || null;
@@ -1206,7 +1217,7 @@ class JobManager {
       let browserResearch = null;
       let researchProgress = null;
       // New sites are researched from the request; an edit of an existing site only when the instruction needs real facts or pictures.
-      const researchForEdit = isIncremental && !cloneCapture && !template && !image && !prototypeStyle && !prototypeFromUrl && Boolean(prompt) && promptResearch.editNeedsResearch(prompt, project?.name) && !sourceRefreshService.isRecloneRequest(prompt);
+      const researchForEdit = isIncremental && !cloneCapture && !template && !image && !prototypeStyle && !prototypeFromUrl && Boolean(prompt) && promptResearch.editNeedsResearch(prompt, project?.name) && !sourceRefreshService.isRecloneRequest(prompt) && job.payload?.recrawlSite !== true;
       let editResearchContext = '';
       if (!documentBuild && (compositionEligible || researchForEdit) && canAskModel && String(process.env.BROWSER_RESEARCH || 'true').toLowerCase() !== 'false') {
         // The in-memory job keeps a copy too: other stages rewrite `job.analysis` as a whole, and a later save must not drop the research record.
