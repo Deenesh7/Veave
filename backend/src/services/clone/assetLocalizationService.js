@@ -386,7 +386,7 @@ function wireNavigationLinks(files = [], pages = []) {
   const wired = [];
   const note = (label, target) => { wired.push({ label: label.trim(), path: target }); return target; };
   let next = files.map((file) => {
-    if (file.encoding === 'base64' || file.blob || !/^src\/.+\.(jsx?|tsx?)$/.test(file.path) || file.path === 'src/data/routes.js') return file;
+    if (file.encoding === 'base64' || (file.blob && !file.content) || !/^src\/.+\.(jsx?|tsx?)$/.test(file.path) || file.path === 'src/data/routes.js') return file;
     let content = String(file.content || '');
     const original = content;
     // ['Label', '/']
@@ -412,7 +412,7 @@ function wireNavigationLinks(files = [], pages = []) {
   });
   const listed = [];
   next = next.map((file) => {
-    if (file.path !== 'src/data/routes.js' || file.blob) return file;
+    if (file.path !== 'src/data/routes.js' || (file.blob && !file.content)) return file;
     const content = String(file.content || '');
     const close = content.lastIndexOf('];');
     if (!/export\s+const\s+routes\s*=\s*\[/.test(content) || close < 0) return file;

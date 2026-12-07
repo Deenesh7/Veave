@@ -45,7 +45,7 @@ function menuEntriesFromHtml(html, origin) {
 function linksInProject(files) {
   const links = [];
   for (const file of files) {
-    if (file.encoding === 'base64' || file.blob || typeof file.content !== 'string') continue;
+    if (file.encoding === 'base64' || typeof file.content !== 'string' || !file.content) continue;
     if (!NAV_FILE.test(file.path) || /\/pages\//.test(file.path)) continue;
     const text = file.content;
     for (const match of text.matchAll(/\[\s*(['"`])([^'"`\n]{1,60})\1\s*,\s*(['"`])(\/[^'"`\s]*)\3\s*\]/g)) links.push({ label: match[2], path: norm(match[4]), file: file.path });

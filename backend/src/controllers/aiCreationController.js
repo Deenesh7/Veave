@@ -1978,7 +1978,7 @@ exports.getCloneProgress = async (req, res, next) => {
     const { projectId } = req.params;
     if (!mongoose.isValidObjectId(projectId)) return res.status(400).json({ success: false, error: 'Invalid project id.' });
     await projectAccess.requireProjectAccess(projectId, req.user, 'viewer');
-    const project = await Project.findById(projectId).select('provenance.type provenance.sourceUrl provenance.routes.path provenance.coverage.crawlReport.unexplored').lean();
+    const project = await Project.findById(projectId).select('provenance.type provenance.origin provenance.sourceUrl provenance.aliases provenance.routes.path provenance.coverage.crawlReport.unexplored').lean();
     if (!project) return res.status(404).json({ success: false, error: 'Project not found.' });
     res.set('Cache-Control', 'no-store');
     return res.status(200).json({ success: true, progress: require('../services/clone/sourceRefreshService').cloneProgress(project) });

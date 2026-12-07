@@ -17,7 +17,7 @@ function pickNavigationFile(files, renderedPaths) {
   const norm = (value) => String(value || '/').split(/[?#]/)[0].replace(/\/+$/, '').toLowerCase() || '/';
   const wanted = new Set(renderedPaths.map(norm));
   return files
-    .filter((file) => file.encoding !== 'base64' && !file.blob && typeof file.content === 'string' && NAV_COMPONENT.test(file.path) && !/\/pages\//.test(file.path) && /export\s+default/.test(file.content))
+    .filter((file) => file.encoding !== 'base64' && typeof file.content === 'string' && file.content.length > 0 && NAV_COMPONENT.test(file.path) && !/\/pages\//.test(file.path) && /export\s+default/.test(file.content))
     .map((file) => ({ file, score: [...file.content.matchAll(/['"`](\/[^'"`\s]*)['"`]/g)].filter((match) => wanted.has(norm(match[1]))).length }))
     .sort((x, y) => y.score - x.score)[0]?.file || null;
 }
