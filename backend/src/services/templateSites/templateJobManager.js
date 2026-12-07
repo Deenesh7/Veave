@@ -297,6 +297,7 @@ class TemplateJobManager {
     }
     const photos = await require('./templateUploadService').resolveAttachments(site, attachments);
     await this.assertCanUseAI(userId, site.projectId, { pages: 1 });
+    if (!fanOutOf) await this.assertCanRunAlongside(userId);
     // A page and a whole-website run must never write at the same time.
     if (await TemplateGenerationJob.exists({ siteId: site._id, type: 'site-customize', status: { $in: ACTIVE } })) throw new ConflictError('The whole website is being generated. Wait for it to finish or cancel it first.');
     // The state the job starts from is saved first (nothing new is made when it already is a saved version).
@@ -345,6 +346,7 @@ class TemplateJobManager {
     const pages = await TemplatePage.find({ siteId: site._id }).sort({ order: 1 });
     if (!pages.length) throw new ValidationError('This website has no pages to generate.');
     await this.assertCanUseAI(userId, site.projectId, { pages: pages.length });
+    await this.assertCanRunAlongside(userId);
     // Photos added while creating the site must really belong to it (the same check the page instructions use).
     const sitePhotos = (await require('./templateUploadService').resolveAttachments(site, photos)).map((photo) => ({ path: photo.path, placement: photo.placement, note: photo.note }));
     if (text !== site.brief) await TemplateSite.updateOne({ _id: site._id }, { $set: { brief: text } });
@@ -383,6 +385,13 @@ class TemplateJobManager {
     const { site, page } = await siteService.getPage(user, siteId, pageId);
     const instruction = pagePrompt(site, page);
     return this.startRegenerate({ user, siteId, pageId, instruction, attachments: await this.pageAttachmentInputs(site, page), idempotencyKey, rewrite: true });
+  }
+
+  /** The template workspace is its own pipeline: free accounts run one job at a time, paid accounts never run it beside a template started from the picker. */
+  async assertCanRunAlongside(userId) {
+    if (this.deps.skipCreditCheck) return;
+    const jobConcurrency = require('../billing/jobConcurrency');
+    await jobConcurrency.assertCanStart(userId, jobConcurrency.LANES.TEMPLATE, { workspace: true });
   }
 
   async assertCanUseAI(userId, projectId = null, { pages = 0 } = {}) {

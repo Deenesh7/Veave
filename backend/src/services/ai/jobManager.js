@@ -711,6 +711,10 @@ class JobManager {
       finalConvId = `conv_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
     }
 
+    // One pipeline per kind of work: a free account runs one job at a time; a paid account never runs a template beside a template, or a clone beside a website.
+    const jobConcurrency = require('../billing/jobConcurrency');
+    await jobConcurrency.assertCanStart(userId, jobConcurrency.laneOfGeneration({ payload }));
+
     let job;
     try {
       job = await GenerationJob.create({
@@ -3623,7 +3627,7 @@ class JobManager {
     return this.settleLostPlan(job);
   }
 
-  async getActiveJob(userId, clientJobId) {
+  async getActiveJob(userId, clientJobId, lane = 'website') {
     if (clientJobId) {
       const job = await GenerationJob.findOne({ jobId: clientJobId });
       if (job) return this.settleLostPlan(job);
@@ -3632,7 +3636,9 @@ class JobManager {
     if (userId) {
       const activeJob = await GenerationJob.findOne({
         userId,
-        status: { $in: ['queued', 'processing', 'committing'] }
+        status: { $in: ['queued', 'processing', 'committing'] },
+        // A template job has its own pipeline: it is never reported as the website being created (and the other way round).
+        'payload.templateId': lane === 'template' ? { $nin: [null, ''] } : { $in: [null, ''] }
       }).sort({ createdAt: -1 });
       if (activeJob) return activeJob;
     }

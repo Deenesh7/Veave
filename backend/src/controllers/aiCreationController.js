@@ -1828,7 +1828,9 @@ exports.startJob = async (req, res, next) => {
       status: job.status,
       progress: job.progress,
       step: job.step,
-      stepName: job.stepName
+      stepName: job.stepName,
+      createdAt: job.createdAt,
+      estimate: require('../services/ai/jobEstimate').forGenerationJob(job)
     });
   } catch (err) {
     next(err);
@@ -1878,6 +1880,7 @@ exports.getJobStatus = async (req, res, next) => {
         approval: job.approval,
         completedAt: job.completedAt,
         createdAt: job.createdAt,
+        estimate: require('../services/ai/jobEstimate').forGenerationJob(job),
         updatedAt: job.updatedAt
       }
     });
@@ -1895,7 +1898,7 @@ exports.getActiveJob = async (req, res, next) => {
     const userId = req.user ? req.user.id : null;
     const clientJobId = req.query.jobId || null;
     if (clientJobId) await assertJobAccess(clientJobId, req.user, 'viewer');
-    const job = await jobManager.getActiveJob(userId, clientJobId);
+    const job = await jobManager.getActiveJob(userId, clientJobId, req.query.lane === 'template' ? 'template' : 'website');
 
     return res.status(200).json({
       success: true,
@@ -1927,6 +1930,7 @@ exports.getActiveJob = async (req, res, next) => {
         approval: job.approval,
         completedAt: job.completedAt,
         createdAt: job.createdAt,
+        estimate: require('../services/ai/jobEstimate').forGenerationJob(job),
         updatedAt: job.updatedAt
       } : null
     });

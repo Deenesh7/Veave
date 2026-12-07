@@ -32,11 +32,12 @@ function slidesOf(parent) {
   });
 }
 
-// Only slides that are stacked one below the other are changed: a row of slides is a carousel track that already works as laid out.
+// Slides that are stacked one below the other, or lie on top of each other (the source's script showed one and hid the rest), are changed.
+// A row of slides is a carousel track that already works as laid out.
 function stacked(slides) {
   const a = slides[0].getBoundingClientRect();
   const b = slides[1].getBoundingClientRect();
-  return b.top >= a.bottom - 4 && Math.abs(b.left - a.left) < Math.max(40, a.width * 0.2);
+  return Math.abs(b.left - a.left) < Math.max(40, a.width * 0.2) && (b.top >= a.bottom - 4 || Math.abs(b.top - a.top) < Math.max(12, a.height * 0.1));
 }
 
 function setup(parent, slides) {
@@ -78,6 +79,14 @@ function setup(parent, slides) {
     el.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); show(index + delta); });
     return el;
   };
+  // The source's script sized the thumbnail strip (a row of small pictures); without it the thumbnails are full-size pictures one below the other.
+  if (thumbs.length) {
+    const strip = thumbs[0].el.parentElement && thumbs.every((thumb) => thumb.el.parentElement === thumbs[0].el.parentElement) ? thumbs[0].el.parentElement : null;
+    // Inline !important beats any rule of the source site's stylesheet, whatever its specificity.
+    const force = (el, rules) => { for (const [name, value] of Object.entries(rules)) el.style.setProperty(name, value, 'important'); };
+    if (strip) { strip.classList.add('veave-thumb-strip'); force(strip, { display: 'flex', 'flex-wrap': 'nowrap', gap: '8px', 'overflow-x': 'auto', position: 'relative', left: 'auto', width: 'auto', height: 'auto', 'margin-top': '8px' }); }
+    for (const thumb of thumbs) { thumb.el.classList.add('veave-thumb'); force(thumb.el, { height: '64px', width: 'auto', 'max-width': 'none', flex: 'none', position: 'static', 'object-fit': 'cover' }); }
+  }
   parent.appendChild(button('Previous slide', -1, 'prev'));
   parent.appendChild(button('Next slide', 1, 'next'));
   thumbs.forEach((thumb) => { thumb.el.style.cursor = 'pointer'; thumb.el.addEventListener('click', (event) => { event.preventDefault(); show(thumb.index); }); });
@@ -154,6 +163,8 @@ const CSS = `${CSS_START} (recomputed by the clone engine; do not edit) */
 .veave-slide-btn:hover { background: rgba(0,0,0,.7); }
 .veave-slide-btn-prev { left: 12px; }
 .veave-slide-btn-next { right: 12px; }
+.veave-thumb-strip { display: flex !important; flex-wrap: nowrap !important; gap: 8px; overflow-x: auto; position: relative !important; left: auto !important; width: auto !important; height: auto !important; margin-top: 8px; }
+.veave-thumb { height: 64px !important; width: auto !important; max-width: none !important; flex: none; object-fit: cover; opacity: .7; position: static !important; }
 .veave-thumb-active { outline: 2px solid currentColor; outline-offset: -2px; opacity: 1 !important; }
 ${CSS_END}`;
 
