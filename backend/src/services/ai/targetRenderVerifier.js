@@ -222,7 +222,7 @@ function seedPreviewRoute(html, routePath = '/') {
   const route = String(routePath || '/').startsWith('/') ? String(routePath || '/') : '/';
   return html.replace("var virtualPath = '/';", `var virtualPath = ${JSON.stringify(route.split(/[?#]/)[0] || '/')};`);
 }
-async function verifyPreviewRuntime(files, { signal, routePath = '/', expectedHeading = '', minimumTextLength = 0, expectedColors = [] } = {}) {
+async function verifyPreviewRuntimeOnce(files, { signal, routePath = '/', expectedHeading = '', minimumTextLength = 0, expectedColors = [] } = {}) {
   signal?.throwIfAborted();
   const monitor = `<script>
     window.__veaveRuntimeEvents = [];
@@ -435,6 +435,23 @@ const BLANK_SPACE_MONITOR = `<script>window.__veaveRuntimeEvents=[];window.addEv
  * and returns whatever `inspect` (a function run inside the page) measures. Binary project files are served to the page
  * from memory, so images have their real size and layout matches. Used for fidelity audits against a real website.
  */
+const BROWSER_GONE = /target page, context or browser has been closed|browser has been closed|target closed|browser.*(?:crashed|disconnected)|page crashed/i;
+
+/** The preview check, run again once on a fresh browser when the shared one was closed or crashed under it (that is the browser, not the site). */
+async function verifyPreviewRuntime(files, options = {}) {
+  let result = await verifyPreviewRuntimeOnce(files, options);
+  for (let attempt = 0; attempt < 2 && result?.blocked && BROWSER_GONE.test(String(result.diagnostics?.[0]?.message || '')); attempt += 1) {
+    options.signal?.throwIfAborted?.();
+    const stale = sharedBrowser;
+    sharedBrowser = null;
+    sharedBrowserOpening = null;
+    if (stale) stale.close().catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    result = await verifyPreviewRuntimeOnce(files, options);
+  }
+  return result;
+}
+
 async function inspectRenderedPreview(files, { signal, routePath = '/', inspect, argument = null, viewport = { width: 1440, height: 900 }, timeoutMs = 90000, onPage = null } = {}) {
   signal?.throwIfAborted();
   const textFiles = files.filter((file) => file && file.encoding !== 'base64');
