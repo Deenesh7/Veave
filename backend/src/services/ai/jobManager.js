@@ -541,6 +541,22 @@ class JobManager {
     }
   }
 
+  /** Compares the clone's rendered menu with the real website's and repairs the differences (see clone/navigationRepair). */
+  async repairCloneNavigation({ project, files, signal, ask }) {
+    const navigationAudit = require('../clone/navigationAudit');
+    const navigationRepair = require('../clone/navigationRepair');
+    const { validatePublicUrl } = require('../clone/websiteCaptureService');
+    const menu = await navigationAudit.fetchRealMenu({ sourceUrl: project.provenance.sourceUrl, validateUrl: validatePublicUrl, signal });
+    if (!menu.entries.length) return { files, changed: false, note: null };
+    const app = String(files.find((file) => file.path === 'src/App.jsx')?.content || '');
+    const projectPaths = [...new Set([...(project.provenance.routes || []).map((route) => route.path), ...[...app.matchAll(/<Route\s+path=["']([^"'*:]+)["']/g)].map((match) => match[1])])].filter(Boolean);
+    const audit = async (list) => {
+      const links = await inspectRenderedPreview(list, { signal, routePath: '/', inspect: navigationAudit.inspectNavLinks });
+      return navigationAudit.auditNavigation({ real: menu.entries, files: list, projectPaths, resolve: menu.resolve, rendered: links });
+    };
+    return navigationRepair.repairNavigation({ files, real: menu.entries, audit, ask, signal });
+  }
+
   async recoverInterruptedJobs() {
     // A commit that was interrupted may have saved the revision already, so it is never re-run (that could save and
     // bill twice). It is closed as failed; the credit claim on the job tells whether billing already happened.
@@ -1736,11 +1752,31 @@ class JobManager {
             deps: { captureWebsite, hasRouteDefinition, pageExistsInFiles, fillMissingFromRealPage, recloneRoute, localizeInternalRouteLinks, sumUsageRecords, logger,
               recordAliases: (aliases) => Project.updateOne({ _id: project._id }, { $addToSet: { 'provenance.aliases': { $each: aliases } } }) }
           });
-          const working = recrawled.working;
+          let working = recrawled.working;
           tokenUsage = recrawled.usage;
           job = await GenerationJob.findOne({ jobId });
           if (!job || job.status === 'cancelled') return;
           recrawlResult = recrawled.recrawlResult;
+          // The menu of the clone must reach every page the real menu reaches, with the same targets.
+          try {
+            await reportSourceStep('Comparing the menu with the real website...');
+            const navigation = await this.repairCloneNavigation({
+              project, files: working, signal: validationController.signal,
+              ask: async (messages) => {
+                const completion = await openrouterService.generateCompletion(messages, { model, temperature: 0, max_tokens: 12000, reasoning: { effort: 'low', exclude: true }, response_format: false });
+                tokenUsage = sumUsageRecords(tokenUsage, addBilledUsage(null, completion, messages, model));
+                return completion;
+              }
+            });
+            recrawlResult.navigation = { note: navigation.note, changed: navigation.changed, before: navigation.before && { missing: navigation.before.missing, wrong: navigation.before.wrong }, after: navigation.after && { missing: navigation.after.missing, wrong: navigation.after.wrong } };
+            if (navigation.changed) working = navigation.files;
+          } catch (navigationError) {
+            if (validationController.signal.aborted || /^Cancelled$/.test(navigationError?.message)) throw navigationError;
+            logger.warn(`Job ${jobId} menu check skipped: ${String(navigationError?.message || navigationError).slice(0, 200)}`);
+          }
+          if (recrawlResult.noNewPages && !recrawlResult.navigation?.changed) {
+            throw new Error(`${recrawlResult.message} ${recrawlResult.navigation?.note || 'The menu already matches the real website.'} The project was not changed.`);
+          }
           job.analysis = { ...(job.analysis || {}), recrawl: { created: recrawlResult.created, failures: recrawlResult.failures, remaining: recrawlResult.remaining, unreachable: recrawlResult.unreachable } };
           await job.save();
           updatedFiles = working;

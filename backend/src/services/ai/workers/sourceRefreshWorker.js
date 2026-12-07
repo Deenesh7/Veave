@@ -85,7 +85,12 @@ async function recrawlMissingPages({ jobId, project, files, model, signal, onSte
     if (aliases.length && typeof deps.recordAliases === 'function') {
       try { await deps.recordAliases(aliases); } catch (error) { logger.warn(`Job ${jobId} could not record the duplicate addresses: ${String(error?.message || error).slice(0, 160)}`); }
     }
-    throw new Error(`There is nothing new to add: ${aliases.length ? `${aliases.length} remaining address(es) (${aliases.slice(0, 6).join(', ')}) open` : 'the remaining addresses open'} pages the project already has, so ${aliases.length ? 'they are no longer counted as missing' : 'nothing was added'}. The project was not changed.`);
+    const message = `There is nothing new to add: ${aliases.length ? `${aliases.length} remaining address(es) (${aliases.slice(0, 6).join(', ')}) open` : 'the remaining addresses open'} pages the project already has, so ${aliases.length ? 'they are no longer counted as missing' : 'nothing was added'}.`;
+    // The caller still checks the menu against the real one; it stops with this message when that finds nothing to repair either.
+    return {
+      working: files, usage,
+      recrawlResult: { routes: project.provenance?.routes || [], siteMap: project.provenance?.siteMap || found.capture?.siteMap, created: [], failures: [], remaining: [], unreachable: found.failed.slice(0, 20), totalCaptured: found.totalCaptured, noNewPages: true, message }
+    };
   }
   if (!batch.length) {
     const failedNote = found.failed.length ? ` ${found.failed.length} page(s) could not be opened (${found.failed.slice(0, 5).map((item) => item.path).join(', ')}).` : '';
