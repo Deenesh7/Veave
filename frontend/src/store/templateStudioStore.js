@@ -177,7 +177,7 @@ export const useTemplateStudioStore = create((set, get) => ({
       await templateSiteService.setTextLink(activeSiteId, activePageId, { text: now.saved, part: now.part || '', url, ...(now.source ? { source: now.source } : {}) });
       set((state) => ({ previewKey: state.previewKey + 1, selectedText: null }));
       get().loadRevisions(activePageId);
-      get().flash('success', url ? 'The link was added.' : 'The link was removed.');
+      get().flash('success', url ? `Link added: “${String(now.part || now.saved).slice(0, 40)}” now goes to ${url}. Switch off “Editing text” and click it to try it.` : 'The link was removed.');
       return true;
     } catch (error) {
       get().flash('error', serverReason(error, 'The link could not be saved.'));

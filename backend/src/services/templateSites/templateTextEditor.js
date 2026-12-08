@@ -145,23 +145,80 @@ async function editText({ user, siteId, pageId, oldText, newText, source = null 
   return { changed: true, path: change.extra.path };
 }
 
-/** The one place in the source where this text is written (the clicked one when it appears several times). */
+/**
+ * The children of the JSX element that starts on the given line (what the owner clicked), as { index, length } in the file.
+ * Used when the clicked text is not written in the JSX (it is a value such as {site.name}), so the element's content is linked instead.
+ */
+function elementChildren(content, line) {
+  const lines = content.split('\n');
+  if (line < 1 || line > lines.length) return null;
+  let from = lines.slice(0, line - 1).join('\n').length + (line > 1 ? 1 : 0);
+  const tagAt = /<([A-Za-z][\w.]*)/g;
+  tagAt.lastIndex = from;
+  const tag = tagAt.exec(content);
+  if (!tag || tag.index > from + lines[line - 1].length + 200) return null;
+  let i = tag.index + tag[0].length;
+  let depth = 0;
+  let quote = '';
+  for (; i < content.length; i += 1) {
+    const ch = content[i];
+    if (quote) { if (ch === quote) quote = ''; continue; }
+    if (ch === '"' || ch === "'" || ch === '`') { if (depth > 0 || true) quote = ch; continue; }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') depth -= 1;
+    else if (ch === '>' && depth === 0) break;
+  }
+  if (i >= content.length || content[i - 1] === '/') return null;
+  const start = i + 1;
+  const name = tag[1].replace(/\./g, '\\.');
+  const re = new RegExp(`<(/?)${name}(?=[\\s>/])`, 'g');
+  re.lastIndex = start;
+  let level = 1;
+  let m;
+  while ((m = re.exec(content))) {
+    if (m[1]) level -= 1;
+    else if (!/\/>$/.test(content.slice(m.index, content.indexOf('>', m.index) + 1))) level += 1;
+    if (level === 0) {
+      const inner = content.slice(start, m.index);
+      if (!inner.trim() || /^\s*<a[\s>]/.test(inner)) return null;
+      const lead = inner.length - inner.trimStart().length;
+      const end = content.indexOf('>', m.index) + 1;
+      return { index: start + lead, length: inner.trim().length, outer: { index: tag.index, length: end - tag.index } };
+    }
+  }
+  return null;
+}
+
+/** The place in the source that holds this text and can carry a link: the clicked one when it appears several times. */
 function locate(files, page, text, source = null) {
   const byPath = new Map(files.map((file) => [file.path, file]));
   const pageFiles = pageDistinctness.reachableFiles(page.componentPath, byPath, 3).filter((path) => SOURCE.test(path));
   const siteFiles = files.filter((file) => SOURCE.test(file.path) && /^src\//.test(file.path) && file.encoding !== 'base64').map((file) => file.path);
+  // Only files that can have given the clicked element its text: its own file, what it imports, and where it was used with its props.
+  const allowed = source?.file ? new Set([
+    ...pageDistinctness.reachableFiles(source.file, byPath, 3),
+    ...(source.trail || []).flatMap((item) => [item.file, item.usageFile]).filter(Boolean)
+  ]) : null;
   for (const group of [pageFiles, siteFiles]) {
     const hits = [];
     for (const path of new Set(group)) {
       const file = byPath.get(path);
       if (!file || typeof file.content !== 'string') continue;
+      if (allowed && !allowed.has(path)) continue;
       for (const at of occurrences(file.content, text)) hits.push({ path, at });
     }
     if (!hits.length) continue;
     const chosen = hits.length > 1 ? clickedHit(hits, byPath, source) : hits[0];
-    if (!chosen) throw new ConflictError(`This exact text appears ${hits.length} times on the site, so the link could go on the wrong one. Tick its section and ask the AI to add the link instead.`);
+    if (!chosen) {
+      // Several places with the same text: prefer the ones written in JSX over strings in data files.
+      throw new ConflictError(`This exact text appears ${hits.length} times on the site, so the link could go on the wrong one. Tick its section and ask the AI to add the link instead.`);
+    }
     return { ...chosen, file: byPath.get(chosen.path) };
   }
+  // Not written in the page's JSX at all (a value such as {site.name}): the clicked element itself carries the link.
+  const own = source?.file ? byPath.get(source.file) : null;
+  const children = own && typeof own.content === 'string' ? elementChildren(own.content, source.line) : null;
+  if (children) return { path: own.path, at: children, file: own, element: true };
   throw new ValidationError('This text comes from the site\'s content, so a link can\'t be added by hand here. Ask the AI to add it instead.');
 }
 
@@ -183,8 +240,23 @@ function applyLink(files, page, text, part, url, source = null) {
   const hit = locate(files, page, text, source);
   const { content } = hit.file;
   const { at } = hit;
+  if (hit.element) return applyLinkAt(files, hit.path, content, at, part, text, url);
   const quoted = ['\'', '"', '`'].includes(content[at.index - 1]) && content[at.index - 1] === content[at.index + at.length];
-  if (quoted) throw new ValidationError('This text comes from the site\'s content, so a link can\'t be added by hand here. Ask the AI to add it instead.');
+  if (quoted) {
+    // The text is a string in a data file or a prop: link the clicked element's content instead.
+    const own = source?.file ? byPathOf(files, source.file) : null;
+    const children = own ? elementChildren(own.content, source.line) : null;
+    if (!children) throw new ValidationError('This text comes from the site\'s content, so a link can\'t be added by hand here. Ask the AI to add it instead.');
+    return applyLinkAt(files, own.path, own.content, children, part, text, url);
+  }
+  return applyLinkAt(files, hit.path, content, at, part, text, url);
+}
+
+const byPathOf = (files, path) => files.find((file) => file.path === path && typeof file.content === 'string');
+
+function applyLinkAt(files, filePath, content, at, part, text, url) {
+  // A clicked element that is the only thing inside a link (the logo's name inside its home link): that link is the one to change.
+  if (at.outer && /<(a|Link|NavLink)(\s[^<>]*)?>\s*$/.test(content.slice(0, at.outer.index)) && /^\s*<\/(a|Link|NavLink)\s*>/.test(content.slice(at.outer.index + at.outer.length))) at = at.outer;
   const before = content.slice(0, at.index);
   const after = content.slice(at.index + at.length);
   const whole = !part || part === text;
@@ -196,11 +268,18 @@ function applyLink(files, page, text, part, url, source = null) {
     if (!url) {
       next = `${content.slice(0, open.index)}${content.slice(at.index, at.index + at.length)}${content.slice(at.index + at.length + close[0].length)}`;
     } else {
+      const external = /^(?:https?:)?\/\//i.test(url);
       const attrs = open[2] || '';
-      const existing = /\b(href|to)=("[^"]*"|'[^']*'|\{[^}]*\})/.exec(attrs);
-      const attr = open[1] === 'a' ? 'href' : 'to';
-      const newAttrs = existing ? attrs.replace(existing[0], `${existing[1]}="${url}"`) : `${attrs} ${attr}="${url}"`;
-      next = `${content.slice(0, open.index)}<${open[1]}${newAttrs}>${content.slice(open.index + open[0].length)}`;
+      if (open[1] === 'a' || external) {
+        // A plain anchor (also used instead of a router Link for outside addresses, which the router cannot open).
+        let nextAttrs = attrs.replace(/\s(?:to|href)=(?:"[^"]*"|'[^']*'|\{[^}]*\})/, '').replace(/\s(?:target|rel)=(?:"[^"]*"|'[^']*'|\{[^}]*\})/g, '');
+        nextAttrs = ` href="${url}"${external ? ' target="_blank" rel="noopener noreferrer"' : ''}${nextAttrs}`;
+        next = `${content.slice(0, open.index)}<a${nextAttrs}>${content.slice(open.index + open[0].length, at.index + at.length)}${after.slice(0, close[0].length).replace(/<\/\w+/, '</a')}${content.slice(at.index + at.length + close[0].length)}`;
+      } else {
+        const existing = /\b(?:href|to)=("[^"]*"|'[^']*'|\{[^}]*\})/.exec(attrs);
+        const newAttrs = existing ? attrs.replace(existing[0], existing[0].split('=')[0] + `="${url}"`) : `${attrs} to="${url}"`;
+        next = `${content.slice(0, open.index)}<${open[1]}${newAttrs}>${content.slice(open.index + open[0].length)}`;
+      }
     }
   } else {
     if (!url) throw new ValidationError('This text has no link to remove.');
@@ -212,9 +291,10 @@ function applyLink(files, page, text, part, url, source = null) {
       start = at.index + found[0].index;
       length = found[0].length;
     }
-    next = `${content.slice(0, start)}<a href="${url}" className="underline underline-offset-2">${content.slice(start, start + length)}</a>${content.slice(start + length)}`;
+    const target = /^(?:https?:)?\/\//i.test(url) ? ' target="_blank" rel="noopener noreferrer"' : '';
+    next = `${content.slice(0, start)}<a href="${url}"${target} className="underline underline-offset-2">${content.slice(start, start + length)}</a>${content.slice(start + length)}`;
   }
-  return { files: files.map((item) => (item.path === hit.path ? { ...item, content: next } : item)), path: hit.path };
+  return { files: files.map((item) => (item.path === filePath ? { ...item, content: next } : item)), path: filePath };
 }
 
 async function setLink({ user, siteId, pageId, text, part, url, source = null }) {

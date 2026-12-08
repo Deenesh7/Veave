@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ImagePlus, Sparkles, X, ChevronsLeft, ChevronsRight, ChevronLeft, ChevronRight, Pencil, Check, RotateCcw, LayoutList, ArrowRight, Type, Loader2, Trash2, Plus, FileText, Presentation, Image as ImageLucide, Globe, ScanLine } from 'lucide-react';
+import { ImagePlus, Sparkles, X, ChevronsLeft, ChevronsRight, ChevronLeft, ChevronRight, Pencil, Check, RotateCcw, LayoutList, ArrowRight, Type, Loader2, Trash2, Eye, EyeOff, Plus, FileText, Presentation, Image as ImageLucide, Globe, ScanLine } from 'lucide-react';
 import { useTemplateStudioStore, MEDIA_TYPES, DOCUMENT_TYPES, SCAN_TYPES, CONTENT_MIN, CONTENT_MAX, readUi, writeUi } from '../../store/templateStudioStore';
 import { FAILURE_TITLES } from '../../store/generationJobStore';
 import JobTimeEstimate from '../../components/dashboard/JobTimeEstimate';
@@ -126,6 +126,12 @@ export default function ContentEditorPanel({ className = '' }) {
   };
 
   const [removing, setRemoving] = useState(null); // the section waiting for the owner's OK
+  // Sections hidden from the preview with the eye button (a view-only switch; the page itself is not changed).
+  const [hiddenIds, setHiddenIds] = useState([]);
+  const resetKey = useTemplateStudioStore((state) => state.previewKey);
+  useEffect(() => { setHiddenIds([]); }, [activePageId, resetKey]);
+  const sectionAction = (type, sec, extra = {}) => window.dispatchEvent(new CustomEvent('studio-section-action', { detail: { type, domId: sec.domId || '', name: sec.name || '', ...extra } }));
+  const toggleHidden = (sec) => { const hide = !hiddenIds.includes(sec.id); setHiddenIds((list) => (hide ? [...list, sec.id] : list.filter((id) => id !== sec.id))); sectionAction('studio-section-hide', sec, { hidden: hide }); };
   const deleteSection = (section) => { if (!running && activePageId) setRemoving(section); };
   const confirmRemove = async () => {
     const section = removing;
@@ -170,6 +176,15 @@ export default function ContentEditorPanel({ className = '' }) {
   const [linkBusy, setLinkBusy] = useState(false);
   useEffect(() => { setLinkUrl(selectedText?.href || ''); }, [selectedText?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const applyLink = async (url) => { setLinkBusy(true); try { await saveTextLink(url); } finally { setLinkBusy(false); } };
+  // The texts of the section (or header, menu, footer) whose pen was clicked in the preview, listed under the editor so each can be picked and edited.
+  const [barTexts, setBarTexts] = useState(null);
+  const previewKey = useTemplateStudioStore((state) => state.previewKey);
+  useEffect(() => {
+    const onTexts = (event) => { setBarTexts(event.detail || null); requestAnimationFrame(() => document.getElementById('bar-texts')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })); };
+    window.addEventListener('studio-edit-texts', onTexts);
+    return () => window.removeEventListener('studio-edit-texts', onTexts);
+  }, []);
+  useEffect(() => { setBarTexts(null); }, [previewKey, activePageId]);
   const closeSelectedText = () => { if (selectedText) { saveSelectedText(); window.dispatchEvent(new CustomEvent('studio-text-clear')); setSelectedText(null); } };
   const TAG_LABEL = { h1: 'Heading', h2: 'Heading', h3: 'Heading', h4: 'Heading', h5: 'Heading', h6: 'Heading', p: 'Paragraph', a: 'Link', button: 'Button', li: 'List item', label: 'Label', blockquote: 'Quote', figcaption: 'Caption' };
 
@@ -325,9 +340,10 @@ export default function ContentEditorPanel({ className = '' }) {
                     Link {selectedText.part ? <span className="rounded bg-[#E8F0E8] px-1.5 py-0.5 text-[#3F5E41]">only “{selectedText.part.length > 30 ? `${selectedText.part.slice(0, 30)}…` : selectedText.part}”</span> : <span>(whole text; highlight words in the preview to link only those)</span>}
                   </label>
                   <div className="flex gap-1.5">
-                    <input id="text-link-url" type="text" value={linkUrl} disabled={running || linkBusy} onChange={(event) => setLinkUrl(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && linkUrl.trim()) { event.preventDefault(); applyLink(linkUrl); } }} placeholder="https://… or /about or #contact" className={`${inputClass} min-w-0 flex-1 px-2.5 py-1.5 text-xs`} />
+                    <input id="text-link-url" type="text" value={linkUrl} disabled={running || linkBusy} onChange={(event) => setLinkUrl(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && linkUrl.trim()) { event.preventDefault(); applyLink(linkUrl); } }} onPaste={(event) => { const pasted = (event.clipboardData?.getData('text') || '').trim(); if (/^(https?:\/\/|www\.)\S+$/i.test(pasted)) { event.preventDefault(); setLinkUrl(pasted); applyLink(pasted); } }} placeholder="Paste a link here (https://…)" className={`${inputClass} min-w-0 flex-1 px-2.5 py-1.5 text-xs`} />
                     <button type="button" disabled={running || linkBusy || !linkUrl.trim()} onClick={() => applyLink(linkUrl)} className="shrink-0 rounded-md bg-[#5E7B5F] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-[#4F6A50] disabled:opacity-50">{linkBusy ? 'Saving…' : 'Apply'}</button>
                   </div>
+                  {selectedText.href ? <p role="status" className="mb-1.5 rounded-md border border-[#B8CBB9] bg-[#E8F0E8] px-2.5 py-1.5 text-[11px] text-[#33503A]">{selectedText.part ? 'This text is already linked to a page. Select all of it to change the link.' : <>Already linked to a page: <code className="break-all font-medium">{selectedText.href}</code>. Change the address below and press Apply to point it somewhere else.</>}</p> : null}
                   {selectedText.href && !selectedText.part ? <button type="button" disabled={running || linkBusy} onClick={() => applyLink('')} className="mt-1.5 text-[11px] font-medium text-[#A4493A] underline underline-offset-2 disabled:opacity-50">Remove link</button> : null}
                 </div>
               </div>
@@ -335,6 +351,27 @@ export default function ContentEditorPanel({ className = '' }) {
               <p className={`rounded-md border border-dashed ${line} p-3 text-center text-xs ${muted}`}>Click any text in the preview to edit it here.</p>
             )}
           </section>
+
+          {barTexts ? (
+            <section id="bar-texts" aria-label={`Texts of ${barTexts.name}`} className={`border-b ${line} px-5 py-4`}>
+              <div className="mb-2 flex items-baseline justify-between">
+                <SectionTitle hint={`${barTexts.items.length} ${barTexts.items.length === 1 ? 'text' : 'texts'}`}><Pencil className="mr-1 inline h-3 w-3 align-[-2px]" />{barTexts.name}</SectionTitle>
+                <button type="button" onClick={() => setBarTexts(null)} aria-label="Close this list" className="rounded p-0.5 hover:bg-[#EFEBE1]"><X className="h-3 w-3" /></button>
+              </div>
+              <p className={`mb-2 text-[11px] ${muted}`}>Pick a text to change it or give it a hyperlink (the box above).</p>
+              <ul className="max-h-80 space-y-1 overflow-y-auto pr-1">
+                {barTexts.items.map((item) => (
+                  <li key={item.id}>
+                    <button type="button" disabled={running} onClick={() => window.dispatchEvent(new CustomEvent('studio-pick-text', { detail: { id: item.id } }))} className={`flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left text-xs transition disabled:opacity-50 ${selectedText?.id === item.id ? 'border-[#5E7B5F] bg-[#F1F6F1]' : `${line} bg-white hover:border-[#5E7B5F]/60`}`}>
+                      <Pencil className="h-3 w-3 shrink-0 text-[#5E7B5F]" />
+                      <span className="min-w-0 flex-1"><span className="block truncate">{selectedText?.id === item.id ? selectedText.text : item.text}</span>{item.href ? <span className={`block truncate text-[10px] ${muted}`}>→ {item.href}</span> : null}</span>
+                      {item.hidden ? <span className={`shrink-0 text-[10px] ${muted}`}>In menu</span> : null}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
 
           {/* B. Page sections – prominent list of all detected sections */}
           <section aria-label="Page sections" className="px-5 py-5">
@@ -377,6 +414,11 @@ export default function ContentEditorPanel({ className = '' }) {
                           </span>
                           <span className={`truncate font-medium ${ink}`}>{sec.name}</span>
                         </label>
+                        <div className="relative flex shrink-0 items-center">
+                          <button type="button" onClick={() => toggleHidden(sec)} title={hiddenIds.includes(sec.id) ? 'Show this section in the preview' : 'Hide this section in the preview'} aria-label={`${hiddenIds.includes(sec.id) ? 'Show' : 'Hide'} section ${idx + 1}: ${sec.name}`} aria-pressed={hiddenIds.includes(sec.id)} className="rounded p-1 text-[#8A8374] hover:bg-[#EFEBE1] hover:text-[#2B2823]">
+                            {hiddenIds.includes(sec.id) ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          </button>
+                        </div>
                         {sec.kind === 'section' || sec.kind === 'component' ? (
                           <button type="button" disabled={running || Boolean(busy[`section:${sec.id}`])} onClick={() => deleteSection(sec)} title={`Remove section ${idx + 1} (${sec.name}) from the page`} aria-label={`Delete section ${idx + 1}: ${sec.name}`} className="relative mr-1.5 shrink-0 rounded p-1 text-[#8A8374] hover:bg-[#F6E6E2] hover:text-[#A4493A] disabled:opacity-50">
                             {busy[`section:${sec.id}`] || loading ? <Loader2 className="h-3.5 w-3.5 animate-spin text-[#3F5E41]" /> : <Trash2 className="h-3.5 w-3.5" />}

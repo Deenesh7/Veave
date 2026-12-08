@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { UploadCloud, Check, ImageOff, Film, Link2, Youtube, X, Sparkles, ArrowUp } from 'lucide-react';
+import { UploadCloud, Check, ImageOff, Film, Link2, Youtube, X, Sparkles, ArrowUp, Trash2 } from 'lucide-react';
 import { useTemplateStudioStore, MEDIA_TYPES } from '../../store/templateStudioStore';
 import { templateSiteService, apiMessage } from '../../services/templateSiteService';
 import { Modal, ConfirmModal, PrimaryButton, GhostButton, Spinner, Skeleton, ink, muted, line } from './ui';
@@ -22,7 +22,7 @@ function Thumb({ siteId, image }) {
 }
 
 /** Opened by the image button in the preview: pick a picture from the library or upload one (it is stored in the site's storage), then use it. */
-export default function ImageChangeModal({ target, onClose, mode = 'swap', onPick = null, onVideo = null, onDone = null, zClass = 'z-50' }) {
+export default function ImageChangeModal({ target, onClose, mode = 'swap', onPick = null, onVideo = null, onDone = null, zClass = 'z-50', container = null, onRemove = null }) {
   const background = mode === 'background';
   // A video cannot replace a picture, but when the section of the picture is known it can play behind that section.
   const videoOk = background || Boolean(target.section) || Boolean(onVideo);
@@ -197,12 +197,13 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
   );
 
   return (
-    <Modal open onClose={busy ? () => {} : onClose} title={background ? 'Set the background of this section' : 'Change this image'} wide zClass={zClass}>
+    <Modal open onClose={busy ? () => {} : onClose} title={background ? 'Set the background of this section' : 'Change this image'} wide zClass={zClass} container={container}>
       <div className={`grid gap-4 ${background ? '' : 'sm:grid-cols-[230px_1fr]'}`}>
         {background ? null : <div>
           <p className={`mb-1 text-[11px] font-medium uppercase tracking-wide ${muted}`}>Now</p>
           <div className={`relative flex aspect-square items-center justify-center overflow-hidden rounded-md border ${line} bg-[#EFEBE1]`}>
             {target.src ? <img src={target.src} alt={target.alt || 'Current picture'} className={`h-full w-full object-cover transition duration-500 ${generating ? 'scale-110 blur-md' : ''}`} /> : <ImageOff className={`h-6 w-6 ${muted}`} />}
+            {onRemove && target.src && !generating ? <button type="button" onClick={onRemove} disabled={busy} title="Delete this picture" aria-label="Delete the current picture" className="absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded-lg border border-white/80 bg-[#A4493A]/95 text-white shadow transition hover:bg-[#8F3E31] disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" /></button> : null}
             {generating ? <span className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-white/30 text-[#3F5E41]" role="status"><Spinner className="h-6 w-6" /><span className="text-xs font-medium">Making your picture…</span></span> : null}
           </div>
           {target.width ? <p className={`mt-1 text-[11px] ${muted}`}>Shown at {target.width} × {target.height}px</p> : null}

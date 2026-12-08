@@ -61,9 +61,9 @@ export function penScript() {
   btn.id = 'studio-pen';
   btn.type = 'button';
   btn.setAttribute('aria-label', 'Edit this section');
-  btn.title = 'Click: work in this section (the rest of the page is locked). Double-click: open the section editor';
-  btn.style.cssText = 'position:fixed;z-index:2147483000;display:none;width:36px;height:36px;border-radius:999px;border:2px solid #fff;background:#5E7B5F;color:#fff;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.35);align-items:center;justify-content:center;padding:0;margin:0';
-  btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+  btn.title = 'Click: edit the texts of this section right here. Double-click: open the AI section editor';
+  btn.style.cssText = 'position:fixed;z-index:2147483000;display:none;width:28px;height:28px;border-radius:8px;border:1px solid rgba(255,255,255,.85);background:rgba(94,123,95,.92);color:#fff;cursor:pointer;box-shadow:0 1px 6px rgba(0,0,0,.25);opacity:.9;align-items:center;justify-content:center;padding:0;margin:0';
+  btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
   document.body.appendChild(btn);
   var cur = null;
   var enabled = true;
@@ -95,8 +95,8 @@ export function penScript() {
     var visibleTop = Math.max(r.top, topInset());
     if (r.bottom - visibleTop < 48 || r.top > window.innerHeight - 48) { btn.style.display = 'none'; return; }
     btn.style.display = 'flex';
-    btn.style.top = visibleTop + 10 + 'px';
-    btn.style.left = Math.max(Math.min(r.right, window.innerWidth) - 48, 8) + 'px';
+    btn.style.top = visibleTop + 8 + 'px';
+    btn.style.left = Math.max(Math.min(r.right, document.documentElement.clientWidth) - 28 - 8, 4) + 'px';
   }
   // The pointer often crosses the navigation bar (or a gap) on its way to the button: leaving the section only hides the button after a
   // short pause, and not at all while the pointer is on the button.
@@ -118,7 +118,7 @@ export function penScript() {
     if (lifted.getAttribute('data-studio-lift-pos')) { lifted.style.position = ''; lifted.style.zIndex = ''; lifted.removeAttribute('data-studio-lift-pos'); }
     lifted = null;
     window.dispatchEvent(new CustomEvent('studio-unlift'));
-    btn.style.background = '#5E7B5F';
+    btn.style.background = 'rgba(94,123,95,.92)';
     btn.setAttribute('aria-pressed', 'false');
   }
   function lift(section) {
@@ -135,6 +135,9 @@ export function penScript() {
     section.setAttribute('data-studio-lifted', '');
     try { section.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (err) { /* ignore */ }
     window.dispatchEvent(new CustomEvent('studio-lift', { detail: { section: section } }));
+    // The studio's left column highlights this same section in its list.
+    var h = section.querySelector('h1,h2,h3,h4');
+    window.parent.postMessage({ type: 'studio-nav-section', domId: section.id || '', name: norm(section.getAttribute('aria-label') || (h && h.textContent) || section.id).slice(0, 120) }, '*');
     btn.style.background = '#2B2823';
     btn.setAttribute('aria-pressed', 'true');
   }
@@ -143,11 +146,32 @@ export function penScript() {
     if (!lifted || e.target === btn || btn.contains(e.target)) return;
     if (!lifted.contains(e.target)) unlift();
   }, true);
+  var pointer = null;
+  var overChrome = false;
+  var scrollTimer = null;
+  // Scrolling moves the section under a resting pointer: the pen follows it.
+  window.addEventListener('scroll', function () {
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(function () {
+      if (lifted || overChrome || !enabled || !pointer) return;
+      var stack = document.elementsFromPoint(pointer.x, pointer.y);
+      for (var i = 0; i < stack.length; i += 1) {
+        if (stack[i] === btn) continue;
+        var found = sectionOf(stack[i]);
+        if (found) { cur = found; break; }
+      }
+      place();
+    }, 60);
+  }, true);
   document.addEventListener('mouseover', function (e) {
     if (e.target === btn || btn.contains(e.target)) { clearTimeout(leaveTimer); return; }
     if (lifted) { clearTimeout(leaveTimer); if (cur !== lifted) { cur = lifted; place(); } return; }
-    var next = sectionOf(e.target);
     clearTimeout(leaveTimer);
+    pointer = { x: e.clientX, y: e.clientY };
+    // Over the site's own header, menu or footer the bar's pen is shown instead: one pen at a time.
+    overChrome = !!(e.target.closest && e.target.closest('header,nav,footer,[role="banner"],[role="contentinfo"],[role="navigation"]')) && !sectionOf(e.target);
+    if (overChrome) { cur = null; place(); return; }
+    var next = sectionOf(e.target);
     if (next) { if (next !== cur) { cur = next; place(); } return; }
     leaveTimer = setTimeout(function () { cur = null; place(); }, 700);
   }, true);
@@ -184,8 +208,8 @@ export function penScript() {
       html: clone.outerHTML, head: head, htmlClass: document.documentElement.className, bodyClass: document.body.className, source: source
     }, '*');
   }
-  // A single click lifts the section (or puts it back); a double click opens the section editor. The single click waits a moment so
-  // that the first click of a double click does not lift the section and the second one put it back.
+  // A single click lifts the section and makes its texts editable right in the preview (or puts it back); a double click opens the AI
+  // section editor. The single click waits a moment so that the first click of a double click does not lift and the second put it back.
   var clickTimer = null;
   btn.addEventListener('click', function (e) {
     e.preventDefault();
@@ -200,7 +224,6 @@ export function penScript() {
   btn.addEventListener('dblclick', function (e) {
     e.preventDefault();
     e.stopPropagation();
-    clearTimeout(clickTimer);
     unlift();
     openEditor();
   });

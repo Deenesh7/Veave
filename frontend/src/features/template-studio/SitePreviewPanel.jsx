@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import SectionEditModal from './SectionEditModal';
 import { penScript, blocksScript } from './sectionEditScripts';
 import { API_URL } from '../../config';
-import { Monitor, Tablet, Smartphone, RefreshCw, Maximize2, Minimize2, History, RotateCcw, X, Palette, Type } from 'lucide-react';
+import { Monitor, Tablet, Smartphone, RefreshCw, Maximize2, Minimize2, History, RotateCcw, X, Palette } from 'lucide-react';
 import { useTemplateStudioStore, readUi, writeUi } from '../../store/templateStudioStore';
 import { templateSiteService, apiMessage } from '../../services/templateSiteService';
 import { ASSET_BASE_PLACEHOLDER } from '../../services/previewService';
@@ -35,9 +35,10 @@ export default function SitePreviewPanel({ className = '' }) {
   const iframeRef = useRef(null);
   const [full, setFull] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
-  const [textMode, setTextModeState] = useState(() => readUi().textMode !== false);
+  const [textMode, setTextModeState] = useState(true);
   const setTextMode = (next) => setTextModeState((value) => { const resolved = typeof next === 'function' ? next(value) : next; writeUi({ textMode: resolved }); return resolved; }); // click text in the page to edit it in the Content column (off: links work as in the real site)
-  const textModeRef = useRef(readUi().textMode !== false);
+  const textModeRef = useRef(true);
+  const [previewBox, setPreviewBox] = useState(null); // the preview area: the change-picture window opens inside it
   const [imageEdit, setImageEdit] = useState(null); // the picture opened with its image button: { src, alt, width, height }
   const [imageRemove, setImageRemove] = useState(null); // the picture whose delete button was pressed: { src, alt }
   const [removeBusy, setRemoveBusy] = useState(false);
@@ -63,6 +64,11 @@ export default function SitePreviewPanel({ className = '' }) {
     return () => window.removeEventListener('studio-get-section', onGet);
   }, []);
   useEffect(() => {
+    const onAct = (event) => { try { iframeRef.current?.contentWindow?.postMessage({ type: event.detail?.type, ...event.detail }, '*'); } catch { /* the frame may be reloading */ } };
+    window.addEventListener('studio-section-action', onAct);
+    return () => window.removeEventListener('studio-section-action', onAct);
+  }, []);
+  useEffect(() => {
     const onFocus = (event) => { focusRef.current = event.detail?.sections || []; sendFocus(); };
     window.addEventListener('studio-focus-sections', onFocus);
     return () => window.removeEventListener('studio-focus-sections', onFocus);
@@ -81,6 +87,15 @@ export default function SitePreviewPanel({ className = '' }) {
     window.addEventListener('studio-text-clear', onClear);
     return () => { window.removeEventListener('studio-text-set', onSet); window.removeEventListener('studio-text-clear', onClear); };
   }, []);
+  // The Content column lists every text of the page (header, menu, footer too); picking one selects it in the page for editing.
+  useEffect(() => {
+    const post = (message) => { try { iframeRef.current?.contentWindow?.postMessage(message, '*'); } catch { /* the frame may be reloading */ } };
+    const onList = () => post({ type: 'studio-list-texts' });
+    const onPick = (event) => { setTextMode(true); setTimeout(() => post({ type: 'studio-pick-text', id: event.detail?.id }), 60); };
+    window.addEventListener('studio-request-texts', onList);
+    window.addEventListener('studio-pick-text', onPick);
+    return () => { window.removeEventListener('studio-request-texts', onList); window.removeEventListener('studio-pick-text', onPick); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // While the theme panel is open, the app sidebar and the Pages / Content columns fold away so the preview gets the room; they come back as they were.
   useEffect(() => {
     if (!themeOpen) return undefined;
@@ -202,7 +217,9 @@ export default function SitePreviewPanel({ className = '' }) {
         const items = (Array.isArray(event.data.items) ? event.data.items : []).filter((item) => /^[A-Za-z0-9_-]{11}$/.test(String(item?.id))).map((item) => ({ id: String(item.id), x: Number(item.x) || 0, y: Number(item.y) || 0, w: Math.max(0, Number(item.w) || 0), h: Math.max(0, Number(item.h) || 0) }));
         setYtLayers({ items, bg: String(event.data.bg || '#fff').slice(0, 60) });
       }
-      if (event.data?.type === 'preview-rendered') { showRoute(routeRef.current); sendTextMode(); }
+      if (event.data?.type === 'preview-rendered') { showRoute(routeRef.current); sendTextMode(); setTimeout(() => window.dispatchEvent(new CustomEvent('studio-request-texts')), 400); }
+      if (event.data?.type === 'studio-edit-texts') window.dispatchEvent(new CustomEvent('studio-edit-texts', { detail: { name: String(event.data.name || 'This section'), items: (Array.isArray(event.data.items) ? event.data.items : []).slice(0, 120) } }));
+      if (event.data?.type === 'studio-text-list') window.dispatchEvent(new CustomEvent('studio-text-list', { detail: { items: Array.isArray(event.data.items) ? event.data.items : [] } }));
       if (event.data?.type === 'studio-scroll') {
         scrollRef.current = Number(event.data.y) || 0;
         const siteKey = useTemplateStudioStore.getState().activeSiteId;
@@ -299,7 +316,6 @@ export default function SitePreviewPanel({ className = '' }) {
               ))}
             </div>
             <span className="mx-1 h-4 w-px bg-[#D8D2C3]" aria-hidden="true" />
-            <IconButton label={textMode ? 'Editing text: click any text in the page (click to turn off and browse links)' : 'Click to edit text in the page'} onClick={() => setTextMode((value) => !value)} disabled={Boolean(revisionPreview)} className={textMode ? 'inline-flex items-center gap-1 bg-white px-2 text-[#5E7B5F] shadow-sm' : 'inline-flex items-center gap-1 px-2'}><Type className="h-4 w-4" /><span className="hidden text-xs font-medium xl:inline">{textMode ? 'Editing text' : 'Edit text'}</span></IconButton>
             <IconButton label="Change theme" onClick={() => (themeOpen ? closeTheme(false) : setThemeOpen(true))} disabled={Boolean(revisionPreview)} className={themeOpen ? 'bg-white shadow-sm' : ''}><Palette className="h-4 w-4" /></IconButton>
             <IconButton label="Refresh preview" onClick={() => setManualKey((value) => value + 1)} disabled={Boolean(old)}><RefreshCw className={`h-4 w-4 ${state.status === 'loading' ? 'animate-spin' : ''}`} /></IconButton>
             <IconButton label={full ? 'Exit full screen (Esc)' : 'Full screen'} onClick={() => setFull((value) => !value)}>{full ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}</IconButton>
@@ -317,7 +333,7 @@ export default function SitePreviewPanel({ className = '' }) {
           </span>
         </div>
       ) : null}
-      <div className="relative min-h-0 flex-1 overflow-hidden p-0" style={{ paddingRight: themeOpen ? 340 : 0 }}>
+      <div ref={setPreviewBox} className="relative min-h-0 flex-1 overflow-hidden p-0" style={{ paddingRight: themeOpen ? 340 : 0 }}>
         {!site ? <EmptyState title="No website to show">Create a site from a template and it appears here as a real, working website.</EmptyState> : null}
         {loading ? (
           <div className="mx-auto flex h-full flex-col gap-3 bg-white p-4 transition-[width] duration-200" style={{ width, maxWidth: '100%' }} aria-busy="true" aria-label="Building the preview">
@@ -341,7 +357,7 @@ export default function SitePreviewPanel({ className = '' }) {
             <iframe
               key={frameKey} ref={iframeRef} title={`${site.name} website preview`} srcDoc={html}
               allow="autoplay; encrypted-media" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
-              onLoad={() => { settleRef.current = Date.now() + 2500; frameRouteRef.current = null; showRoute(routeRef.current); sendTextMode(); setTimeout(sendFocus, 400); setTimeout(() => { try { iframeRef.current?.contentWindow?.postMessage({ type: 'studio-busy-sections', sections: busyRef.current }, '*'); } catch { /* the frame may be reloading */ } }, 450); try { const savedY = scrollRef.current || Number(readUi().scroll?.[`${useTemplateStudioStore.getState().activeSiteId}:${routeRef.current}`]) || 0; if (savedY > 0) iframeRef.current?.contentWindow?.postMessage({ type: 'studio-restore-scroll', y: savedY }, '*'); } catch { /* the frame may be reloading */ } useTemplateStudioStore.getState().setSelectedText(null); if (cssRef.current) pushCss(cssRef.current); }} className={`relative z-[1] h-full w-full border-0 bg-transparent transition-[filter,opacity] duration-300 ${blurPage ? 'pointer-events-none select-none opacity-60 blur-[6px]' : ''}`}
+              onLoad={() => { [300, 1200, 3000].forEach((ms) => setTimeout(() => window.dispatchEvent(new CustomEvent('studio-request-texts')), ms)); settleRef.current = Date.now() + 2500; frameRouteRef.current = null; showRoute(routeRef.current); sendTextMode(); setTimeout(sendFocus, 400); setTimeout(() => { try { iframeRef.current?.contentWindow?.postMessage({ type: 'studio-busy-sections', sections: busyRef.current }, '*'); } catch { /* the frame may be reloading */ } }, 450); try { const savedY = scrollRef.current || Number(readUi().scroll?.[`${useTemplateStudioStore.getState().activeSiteId}:${routeRef.current}`]) || 0; if (savedY > 0) iframeRef.current?.contentWindow?.postMessage({ type: 'studio-restore-scroll', y: savedY }, '*'); } catch { /* the frame may be reloading */ } useTemplateStudioStore.getState().setSelectedText(null); if (cssRef.current) pushCss(cssRef.current); }} className={`relative z-[1] h-full w-full border-0 bg-transparent transition-[filter,opacity] duration-300 ${blurPage ? 'pointer-events-none select-none opacity-60 blur-[6px]' : ''}`}
             />
           </div>
         ) : null}
@@ -357,7 +373,7 @@ export default function SitePreviewPanel({ className = '' }) {
           </div>
         ) : null}
       </div>
-      {imageEdit ? <ImageChangeModal key={`${imageEdit.src}|${imageEdit.alt}|${imageEdit.section?.name || ''}`} target={imageEdit} onClose={() => setImageEdit(null)} /> : null}
+      {imageEdit ? <ImageChangeModal key={`${imageEdit.src}|${imageEdit.alt}|${imageEdit.section?.name || ''}`} target={imageEdit} container={previewBox} onRemove={() => { setImageRemove({ src: imageEdit.src, alt: imageEdit.alt }); setImageEdit(null); }} onClose={() => setImageEdit(null)} /> : null}
       <ConfirmModal open={Boolean(imageRemove)} danger busy={removeBusy} title="Delete this image?" confirmLabel="Delete"
         message="The image is removed from this page's code and deleted from your library. No AI is used. You can undo it from the page history."
         onClose={() => { if (!removeBusy) setImageRemove(null); }}
