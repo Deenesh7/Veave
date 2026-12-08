@@ -164,14 +164,39 @@ function narrow(hits, byPath, source) {
   return list;
 }
 
+const humanize = (word) => String(word || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim().replace(/^./, (c) => c.toUpperCase());
+
+/** Where a place is, in words an owner understands (no code): what kind of text it is, where it lives, and the words around it. */
+function describePlace(content, at, path) {
+  const base = path.split('/').pop().replace(/\.\w+$/, '');
+  const where = base === 'site' ? 'Site settings' : /\/data\//.test(path) ? `${humanize(base)} data` : /\/components\//.test(path) ? `${humanize(base)} (shared on every page)` : `${humanize(base)} page`;
+  let start = at.index;
+  let end = at.index + at.length;
+  let kind = 'Text';
+  const quote = content[start - 1];
+  if (['\'', '"', '`'].includes(quote) && content[end] === quote) {
+    const before = content.slice(Math.max(0, start - 60), start - 1);
+    const key = /([A-Za-z_$][\w$]*)\s*[:=]\s*$/.exec(before);
+    if (key) kind = humanize(key[1]);
+  } else {
+    let from = start;
+    while (from > 0 && !'\n<>{}\'"`'.includes(content[from - 1])) from -= 1;
+    let to = end;
+    while (to < content.length && !'\n<>{}\'"`'.includes(content[to])) to += 1;
+    start = from; end = to;
+    const tag = /<([A-Za-z][\w]*)[^<>]*>\s*$/.exec(content.slice(Math.max(0, at.index - 200), at.index));
+    if (tag) kind = /^h[1-6]$/i.test(tag[1]) ? 'Heading' : /^p$/i.test(tag[1]) ? 'Paragraph' : /^(a|Link|NavLink|button)$/i.test(tag[1]) ? 'Link or button' : 'Text';
+  }
+  const full = content.slice(start, end).replace(/\s+/g, ' ').trim();
+  return { label: `${kind} · ${where}`, preview: full.length > 110 ? `${full.slice(0, 110)}…` : full };
+}
+
 /** The same text in several places: the places are sent back so the owner can say which one is meant. */
 function ambiguity(hits, byPath, message) {
   const candidates = hits.slice(0, 8).map((hit) => {
     const content = byPath.get(hit.path).content;
     const line = content.slice(0, hit.at.index).split('\n').length;
-    const lines = content.split('\n');
-    const snippet = lines.slice(Math.max(0, line - 2), line + 1).map((item) => item.trim()).filter(Boolean).join(' ').slice(0, 160);
-    return { file: hit.path, line, snippet };
+    return { file: hit.path, line, ...describePlace(content, hit.at, hit.path) };
   });
   return new ConflictError(message, 'AMBIGUOUS_TEXT', { candidates });
 }
@@ -192,7 +217,7 @@ function applyEdit(files, page, oldText, newText, source = null) {
     if (!hits.length) continue;
     const found = hits.length > 1 ? narrow(hits, byPath, source) : hits;
     const chosen = found.length > 1 ? clickedHit(found, byPath, source) : found[0];
-    if (!chosen) throw ambiguity(found, byPath, `This exact text appears ${found.length} times on the site. Choose which one to change.`);
+    if (!chosen) throw ambiguity(found, byPath, `These words are used in ${found.length} places. Which one do you want to change?`);
     const { path, at } = chosen;
     const file = byPath.get(path);
     const range = newText ? { index: at.index, length: at.length, text: renderFor(file.content, at, newText) } : removalRange(file.content, at);
@@ -293,7 +318,7 @@ function locate(files, page, text, source = null) {
     const chosen = found.length > 1 ? clickedHit(found, byPath, source) : found[0];
     if (!chosen) {
       // Several places with the same text: prefer the ones written in JSX over strings in data files.
-      throw ambiguity(found, byPath, `This exact text appears ${found.length} times on the site. Choose which one gets the link.`);
+      throw ambiguity(found, byPath, `These words are used in ${found.length} places. Which one should get the link?`);
     }
     return { ...chosen, file: byPath.get(chosen.path) };
   }

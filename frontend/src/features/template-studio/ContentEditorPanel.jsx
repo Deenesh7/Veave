@@ -342,8 +342,8 @@ export default function ContentEditorPanel({ className = '' }) {
                       {selectedText.candidates.items.map((place, index) => (
                         <li key={`${place.file}:${place.line}`}>
                           <button type="button" disabled={running} onClick={() => chooseTextPlace(place)} className="w-full rounded-md border border-[#E2DCCF] bg-white px-2 py-1.5 text-left transition hover:border-[#5E7B5F]/60 disabled:opacity-50">
-                            <span className="block font-medium text-[#2B2823]">Place {index + 1} · {place.file.split('/').pop()}</span>
-                            <span className="block truncate text-[10px]">{place.snippet}</span>
+                            <span className="block font-medium text-[#2B2823]">{place.label || `Place ${index + 1}`}</span>
+                            {place.preview ? <span className="block text-[11px] leading-snug">“{place.preview}”</span> : null}
                           </button>
                         </li>
                       ))}
