@@ -35,9 +35,9 @@ export default function SitePreviewPanel({ className = '' }) {
   const iframeRef = useRef(null);
   const [full, setFull] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
-  const [textMode, setTextModeState] = useState(() => readUi().textMode === true);
+  const [textMode, setTextModeState] = useState(() => readUi().textMode !== false);
   const setTextMode = (next) => setTextModeState((value) => { const resolved = typeof next === 'function' ? next(value) : next; writeUi({ textMode: resolved }); return resolved; }); // click text in the page to edit it in the Content column (off: links work as in the real site)
-  const textModeRef = useRef(readUi().textMode === true);
+  const textModeRef = useRef(readUi().textMode !== false);
   const [imageEdit, setImageEdit] = useState(null); // the picture opened with its image button: { src, alt, width, height }
   const [imageRemove, setImageRemove] = useState(null); // the picture whose delete button was pressed: { src, alt }
   const [removeBusy, setRemoveBusy] = useState(false);
@@ -299,7 +299,7 @@ export default function SitePreviewPanel({ className = '' }) {
               ))}
             </div>
             <span className="mx-1 h-4 w-px bg-[#D8D2C3]" aria-hidden="true" />
-            <IconButton label={textMode ? 'Editing text: click any text in the page (click to turn off and browse links)' : 'Click to edit text in the page'} onClick={() => setTextMode((value) => !value)} disabled={Boolean(revisionPreview)} className={textMode ? 'bg-white text-[#5E7B5F] shadow-sm' : ''}><Type className="h-4 w-4" /></IconButton>
+            <IconButton label={textMode ? 'Editing text: click any text in the page (click to turn off and browse links)' : 'Click to edit text in the page'} onClick={() => setTextMode((value) => !value)} disabled={Boolean(revisionPreview)} className={textMode ? 'inline-flex items-center gap-1 bg-white px-2 text-[#5E7B5F] shadow-sm' : 'inline-flex items-center gap-1 px-2'}><Type className="h-4 w-4" /><span className="hidden text-xs font-medium xl:inline">{textMode ? 'Editing text' : 'Edit text'}</span></IconButton>
             <IconButton label="Change theme" onClick={() => (themeOpen ? closeTheme(false) : setThemeOpen(true))} disabled={Boolean(revisionPreview)} className={themeOpen ? 'bg-white shadow-sm' : ''}><Palette className="h-4 w-4" /></IconButton>
             <IconButton label="Refresh preview" onClick={() => setManualKey((value) => value + 1)} disabled={Boolean(old)}><RefreshCw className={`h-4 w-4 ${state.status === 'loading' ? 'animate-spin' : ''}`} /></IconButton>
             <IconButton label={full ? 'Exit full screen (Esc)' : 'Full screen'} onClick={() => setFull((value) => !value)}>{full ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}</IconButton>
