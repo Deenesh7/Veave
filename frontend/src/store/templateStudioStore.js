@@ -1,6 +1,7 @@
 import { useJobNoticeStore, JOB_LABELS } from './jobNoticeStore';
 import { collaborationService } from '../services/collaborationService';
 import { create } from 'zustand';
+import { API_URL } from '../config';
 import { templateSiteService, apiMessage, calmMessage, serverReason } from '../services/templateSiteService';
 import { validatePhotoFile, isVideoFile, isNetworkFailure, normalizeSections } from '../features/template-studio/panelLogic';
 import { EMPTY_REGISTRY, indexRegistry } from '../features/visual-editor/componentRegistry';
@@ -92,6 +93,25 @@ const initialCollapsed = () => {
 };
 
 let textSaveTimer = null;
+// Refreshing or closing the tab while a typed text is still waiting to be saved: it is sent on its way out, so it is not lost.
+if (typeof window !== 'undefined') {
+  const flushText = () => {
+    try {
+      const { selectedText: current, activeSiteId, activePageId } = useTemplateStudioStore.getState();
+      if (!current || !activeSiteId || !activePageId || current.status === 'saving') return;
+      const next = String(current.text || '').replace(/\s+/g, ' ').trim();
+      if (!next || next === current.saved) return;
+      const token = localStorage.getItem('veave_token');
+      fetch(`${API_URL}/template-sites/${activeSiteId}/pages/${activePageId}/text`, {
+        method: 'POST', keepalive: true,
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ oldText: current.saved, newText: next, ...(current.source ? { source: current.source } : {}) })
+      });
+    } catch { /* leaving the page: nothing more can be done */ }
+  };
+  window.addEventListener('pagehide', flushText);
+  window.addEventListener('beforeunload', flushText);
+}
 let textSaving = null;
 let textSaveAgain = false;
 
