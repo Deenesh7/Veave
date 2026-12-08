@@ -128,14 +128,14 @@ function insideList(content, index, key) {
   return false;
 }
 
-/** The list the clicked element is drawn from (site.nav.map(...) just above its line): the last name before .map. */
-function listKeyAt(content, line) {
+/** The lists the clicked element is drawn from (site.nav.map(...), then an outer links.map(...) above it): their names, innermost first. */
+function listKeysAt(content, line) {
   const lines = content.split('\n');
-  for (let i = Math.min(line - 1, lines.length - 1); i >= Math.max(0, line - 14); i -= 1) {
-    const m = /([A-Za-z_$][\w$]*)\s*\.map\s*\(/.exec(lines[i]);
-    if (m) return m[1];
+  const keys = [];
+  for (let i = Math.min(line - 1, lines.length - 1); i >= Math.max(0, line - 40); i -= 1) {
+    for (const m of [...lines[i].matchAll(/([A-Za-z_$][\w$]*)\s*\.map\s*\(/g)].reverse()) if (!keys.includes(m[1])) keys.push(m[1]);
   }
-  return null;
+  return keys;
 }
 
 /**
@@ -155,10 +155,11 @@ function narrow(hits, byPath, source) {
     if (near.length) list = near;
   }
   if (list.length > 1 && source?.file && byPath.get(source.file) && typeof byPath.get(source.file).content === 'string') {
-    const key = listKeyAt(byPath.get(source.file).content, source.line);
-    if (key) {
+    // Each list the element is drawn from narrows the places further (a menu's own list, not the footer's).
+    for (const key of listKeysAt(byPath.get(source.file).content, source.line)) {
       const inList = list.filter((hit) => insideList(byPath.get(hit.path).content, hit.at.index, key));
       if (inList.length) list = inList;
+      if (list.length === 1) break;
     }
   }
   return list;
