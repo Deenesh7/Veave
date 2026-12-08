@@ -1,4 +1,5 @@
 import React from 'react';
+import { userPrompt } from './panelLogic';
 import { Plus, Minus, Pencil, ArrowRight, AlertTriangle } from 'lucide-react';
 import { useTemplateStudioStore } from '../../store/templateStudioStore';
 import { Modal, Skeleton, ink, muted, line } from './ui';
@@ -43,7 +44,7 @@ export default function VersionCompare() {
 
       {state.status === 'ready' && state.mode === 'page' ? (
         <div className="space-y-3">
-          <p className={`text-sm ${ink}`}><span className="font-medium">{c.page.name}</span> now, compared with revision {c.revision.number}{c.revision.instruction ? ` ("${c.revision.instruction.slice(0, 80)}")` : ''}.</p>
+          <p className={`text-sm ${ink}`}><span className="font-medium">{c.page.name}</span> now, compared with revision {c.revision.number}{c.revision.instruction ? ` ("${userPrompt(c.revision.instruction).slice(0, 80)}")` : ''}.</p>
           {c.identical ? <p className={`rounded-md border ${line} bg-[#E8F0E8] p-3 text-sm text-[#33503A]`}>The page is exactly as it was in that revision.</p> : (
             <>
               <p className={`text-xs ${muted}`}>Lines changed since that revision: <Delta added={c.linesAdded} removed={c.linesRemoved} /></p>

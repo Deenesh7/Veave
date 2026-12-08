@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { userPrompt } from './panelLogic';
 import { History, Lock, Unlock, Eye, RotateCcw, GitBranch, GitCompare, Trash2, ShieldCheck, Save, ArrowUpRight, Check, FileText, Sparkles, ArrowLeft } from 'lucide-react';
 import { useTemplateStudioStore } from '../../store/templateStudioStore';
 import { templateSiteService, apiMessage } from '../../services/templateSiteService';
@@ -67,7 +68,7 @@ function WebsiteDetail({ summary, onClose }) {
         <div className="flex flex-wrap items-center gap-2"><Badge kind={summary.kind} />{summary.isCurrent ? <span className="rounded bg-[#5E7B5F] px-1.5 py-0.5 text-[10px] font-medium text-white">Current version</span> : null}{summary.protected ? <span className="inline-flex items-center gap-1 text-[11px] text-[#7A5A1E]"><Lock className="h-3 w-3" />Protected</span> : null}</div>
         <input value={name} onChange={(event) => setName(event.target.value)} onBlur={saveName} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} maxLength={120} aria-label="Version name" className={`mt-2 w-full border-0 border-b border-transparent bg-transparent px-0 font-serif text-xl ${ink} hover:border-[#D8D2C3] focus:border-[#5E7B5F] focus:outline-none focus:ring-0`} />
         <p className={`mt-1 text-xs ${muted}`}>Version {summary.number} · {when(summary.createdAt)} · {summary.createdBy || 'Veave'}</p>
-        {summary.description ? <p className={`mt-2 text-sm leading-relaxed ${ink}`}>{summary.description}</p> : null}
+        {summary.description ? <p className={`mt-2 text-sm leading-relaxed ${ink}`}>{userPrompt(summary.description)}</p> : null}
       </div>
       {error ? <p role="alert" className="text-xs text-[#5C564B]">{error}</p> : null}
       {!detail && !error ? <Skeleton className="h-24" /> : null}
@@ -137,7 +138,7 @@ function PageDetail({ entry, onClose }) {
       <div><div className="flex items-center gap-2"><Badge kind={entry.kind} />{entry.current ? <span className="rounded bg-[#5E7B5F] px-1.5 py-0.5 text-[10px] font-medium text-white">Current revision</span> : null}</div>
         <h3 className={`mt-2 font-serif text-xl ${ink}`}>{entry.pageName} · revision {entry.number}</h3>
         <p className={`mt-1 text-xs ${muted}`}>{entry.route} · {when(entry.createdAt)}</p>
-        {entry.description ? <p className={`mt-2 text-sm leading-relaxed ${ink}`}>{entry.description}</p> : null}</div>
+        {entry.description ? <p className={`mt-2 text-sm leading-relaxed ${ink}`}>{userPrompt(entry.description)}</p> : null}</div>
       <p className={`text-xs leading-relaxed ${muted}`}>A page revision belongs to this page alone. Restoring it changes only this page; every other page, the menu and your pictures stay as they are.</p>
       <div className="flex flex-wrap gap-2">
         <GhostButton onClick={() => { selectPage(entry.pageId); onClose(); previewRevision(entry.number); }} disabled={entry.current}><Eye className="h-3.5 w-3.5" />View</GhostButton>
@@ -229,7 +230,7 @@ export default function VersionHistory() {
                         <span className="min-w-0 flex-1">
                           <span className="flex flex-wrap items-center gap-1.5"><span className={`truncate text-sm font-medium ${ink}`}>{entry.type === 'website' ? `v${entry.number} · ${entry.name}` : entry.name}</span>{entry.isCurrent || entry.current ? <span className="rounded bg-[#5E7B5F] px-1.5 py-0.5 text-[9px] font-medium text-white">Current</span> : null}{entry.protected ? <Lock className="h-3 w-3 text-[#7A5A1E]" aria-label="Protected" /> : null}</span>
                           <span className="mt-0.5 flex flex-wrap items-center gap-1.5"><Badge kind={entry.kind} />{entry.origin === 'ai' ? <Sparkles className="h-3 w-3 text-[#5E7B5F]" aria-label="AI generated" /> : null}<span className={`text-[11px] ${muted}`}>{when(entry.at)}</span></span>
-                          {entry.description ? <span className={`mt-0.5 line-clamp-2 block text-[11px] leading-snug ${muted}`}>{entry.description}</span> : null}
+                          {entry.description ? <span className={`mt-0.5 line-clamp-2 block text-[11px] leading-snug ${muted}`}>{userPrompt(entry.description)}</span> : null}
                           <span className={`mt-0.5 block text-[10px] ${muted}`}>{entry.type === 'website' ? `${entry.pageCount} pages${entry.affectedPages ? ` · ${entry.affectedPages} affected` : ''} · ${entry.createdBy || 'Veave'}` : `${entry.route}`}</span>
                         </span>
                       </button>

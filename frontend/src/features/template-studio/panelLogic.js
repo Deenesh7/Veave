@@ -271,3 +271,6 @@ export function expandSectionNumbers(text, sections) {
   const focus = numbers.map((n) => sections[n - 1].name).join(', ').slice(0, 118);
   return { instruction: `In ${lead}: ${rest}`, focus };
 }
+
+/** What the owner typed: the studio adds the page and section context after it before sending, and that part is not shown back. */
+export const userPrompt = (text) => String(text || '').split(/\s*(?:PAGE CONTEXT:|This applies to the text "|SECTION \d+ CONTENT \(|PAGE CONTENT \()/)[0].trim();
