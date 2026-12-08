@@ -163,6 +163,27 @@ export const useTemplateStudioStore = create((set, get) => ({
     })().finally(() => { textSaving = null; });
     return textSaving;
   },
+  // The words highlighted inside the selected text, so a link can go on just those.
+  setSelectedPart: (part) => { const current = get().selectedText; if (current && current.part !== part) set({ selectedText: { ...current, part } }); },
+  // Makes the selected text (or the highlighted part of it) a link; an empty url removes the link.
+  saveTextLink: async (url) => {
+    const { selectedText: current, activeSiteId, activePageId } = get();
+    if (!current || !activeSiteId || !activePageId) return false;
+    // A pending text change is saved first so the server finds the text it expects.
+    await get().saveSelectedText();
+    const now = get().selectedText;
+    if (!now || now.status === 'error') return false;
+    try {
+      await templateSiteService.setTextLink(activeSiteId, activePageId, { text: now.saved, part: now.part || '', url, ...(now.source ? { source: now.source } : {}) });
+      set((state) => ({ previewKey: state.previewKey + 1, selectedText: null }));
+      get().loadRevisions(activePageId);
+      get().flash('success', url ? 'The link was added.' : 'The link was removed.');
+      return true;
+    } catch (error) {
+      get().flash('error', apiMessage(error, 'The link could not be saved.'));
+      return false;
+    }
+  },
   appSidebarHidden: readUi().appSidebarHidden === true, // remembered across a refresh
   setAppSidebarHidden: (value) => { writeUi({ appSidebarHidden: Boolean(value) }); set({ appSidebarHidden: value }); },
   sites: [],

@@ -94,6 +94,7 @@ export const templateSiteService = {
   previewRevision: (siteId, pageId, number) => api.get(`/template-sites/${siteId}/pages/${pageId}/revisions/${number}/preview`, { timeout: 120000 }),
   generateSite: (siteId, data) => api.post(`/template-sites/${siteId}/generate`, data),
   editText: (siteId, pageId, data) => api.post(`/template-sites/${siteId}/pages/${pageId}/text`, data),
+  setTextLink: (siteId, pageId, data) => api.post(`/template-sites/${siteId}/pages/${pageId}/text-link`, data),
   removeSection: (siteId, pageId, sectionId) => api.delete(`/template-sites/${siteId}/pages/${pageId}/sections/${encodeURIComponent(sectionId)}`),
   locateSection: (siteId, pageId, texts) => api.post(`/template-sites/${siteId}/pages/${pageId}/sections/locate`, { texts }),
   getSectionBackground: (siteId, pageId, sectionId) => api.get(`/template-sites/${siteId}/pages/${pageId}/sections/${encodeURIComponent(sectionId)}/background`),

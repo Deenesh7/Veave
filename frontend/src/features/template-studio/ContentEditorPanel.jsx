@@ -165,6 +165,11 @@ export default function ContentEditorPanel({ className = '' }) {
   const editSelectedText = useTemplateStudioStore((state) => state.editSelectedText);
   const saveSelectedText = useTemplateStudioStore((state) => state.saveSelectedText);
   const setSelectedText = useTemplateStudioStore((state) => state.setSelectedText);
+  const saveTextLink = useTemplateStudioStore((state) => state.saveTextLink);
+  const [linkUrl, setLinkUrl] = useState('');
+  const [linkBusy, setLinkBusy] = useState(false);
+  useEffect(() => { setLinkUrl(selectedText?.href || ''); }, [selectedText?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const applyLink = async (url) => { setLinkBusy(true); try { await saveTextLink(url); } finally { setLinkBusy(false); } };
   const closeSelectedText = () => { if (selectedText) { saveSelectedText(); window.dispatchEvent(new CustomEvent('studio-text-clear')); setSelectedText(null); } };
   const TAG_LABEL = { h1: 'Heading', h2: 'Heading', h3: 'Heading', h4: 'Heading', h5: 'Heading', h6: 'Heading', p: 'Paragraph', a: 'Link', button: 'Button', li: 'List item', label: 'Label', blockquote: 'Quote', figcaption: 'Caption' };
 
@@ -315,6 +320,16 @@ export default function ContentEditorPanel({ className = '' }) {
                   className={`${inputClass} resize-y px-3 py-2 text-sm leading-relaxed`}
                 />
                 {selectedText.status === 'error' && selectedText.error ? <p role="alert" className="mt-1.5 rounded-md border border-[#E2DCCF] bg-[#FBF9F4] p-2 text-[11px] text-[#5C564B]">{selectedText.error}</p> : <p className={`mt-1.5 text-[11px] ${muted}`}>The page changes as you type and the change is saved to the site.</p>}
+                <div className="mt-3">
+                  <label htmlFor="text-link-url" className={`mb-1 block text-[11px] font-medium ${muted}`}>
+                    Link {selectedText.part ? <span className="rounded bg-[#E8F0E8] px-1.5 py-0.5 text-[#3F5E41]">only “{selectedText.part.length > 30 ? `${selectedText.part.slice(0, 30)}…` : selectedText.part}”</span> : <span>(whole text; highlight words in the preview to link only those)</span>}
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input id="text-link-url" type="text" value={linkUrl} disabled={running || linkBusy} onChange={(event) => setLinkUrl(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && linkUrl.trim()) { event.preventDefault(); applyLink(linkUrl); } }} placeholder="https://… or /about or #contact" className={`${inputClass} min-w-0 flex-1 px-2.5 py-1.5 text-xs`} />
+                    <button type="button" disabled={running || linkBusy || !linkUrl.trim()} onClick={() => applyLink(linkUrl)} className="shrink-0 rounded-md bg-[#5E7B5F] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-[#4F6A50] disabled:opacity-50">{linkBusy ? 'Saving…' : 'Apply'}</button>
+                  </div>
+                  {selectedText.href && !selectedText.part ? <button type="button" disabled={running || linkBusy} onClick={() => applyLink('')} className="mt-1.5 text-[11px] font-medium text-[#A4493A] underline underline-offset-2 disabled:opacity-50">Remove link</button> : null}
+                </div>
               </div>
             ) : (
               <p className={`rounded-md border border-dashed ${line} p-3 text-center text-xs ${muted}`}>Click any text in the preview to edit it here.</p>

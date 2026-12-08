@@ -120,6 +120,11 @@ exports.editText = wrap(async (req, res) => {
   send(res, result);
 });
 
+exports.setTextLink = wrap(async (req, res) => {
+  const result = await require('../services/templateSites/templateTextEditor').setLink({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, text: req.body?.text, part: req.body?.part, url: req.body?.url, source: req.body?.source || null });
+  send(res, result);
+});
+
 exports.removeSection = wrap(async (req, res) => {
   const result = await require('../services/templateSites/templateSectionRemover').removeSection({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, sectionId: req.params.sectionId });
   send(res, result);

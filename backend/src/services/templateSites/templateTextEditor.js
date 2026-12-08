@@ -145,4 +145,101 @@ async function editText({ user, siteId, pageId, oldText, newText, source = null 
   return { changed: true, path: change.extra.path };
 }
 
-module.exports = { editText, applyEdit, occurrences, patternFor };
+/** The one place in the source where this text is written (the clicked one when it appears several times). */
+function locate(files, page, text, source = null) {
+  const byPath = new Map(files.map((file) => [file.path, file]));
+  const pageFiles = pageDistinctness.reachableFiles(page.componentPath, byPath, 3).filter((path) => SOURCE.test(path));
+  const siteFiles = files.filter((file) => SOURCE.test(file.path) && /^src\//.test(file.path) && file.encoding !== 'base64').map((file) => file.path);
+  for (const group of [pageFiles, siteFiles]) {
+    const hits = [];
+    for (const path of new Set(group)) {
+      const file = byPath.get(path);
+      if (!file || typeof file.content !== 'string') continue;
+      for (const at of occurrences(file.content, text)) hits.push({ path, at });
+    }
+    if (!hits.length) continue;
+    const chosen = hits.length > 1 ? clickedHit(hits, byPath, source) : hits[0];
+    if (!chosen) throw new ConflictError(`This exact text appears ${hits.length} times on the site, so the link could go on the wrong one. Tick its section and ask the AI to add the link instead.`);
+    return { ...chosen, file: byPath.get(chosen.path) };
+  }
+  throw new ValidationError('This text comes from the site\'s content, so a link can\'t be added by hand here. Ask the AI to add it instead.');
+}
+
+/** A safe address: web, mail, phone, a page of the site or a place on the page. Anything else is refused. */
+function cleanUrl(raw) {
+  const url = String(raw ?? '').trim();
+  if (!url) return '';
+  if (url.length > 2000 || /[\s"'`{}<>\\]/.test(url)) throw new ValidationError('That address has characters that can\'t be used in a link.');
+  if (/^(?:https?:\/\/|mailto:|tel:|\/|#)/i.test(url)) return url;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(url)) throw new ValidationError('Links can start with https://, mailto:, tel:, / or #.');
+  return `https://${url}`;
+}
+
+/**
+ * Makes a text (or a part of it) a link, changes where an existing link goes, or removes the link (empty url).
+ * Only text written in the page's JSX can hold a link; a text from a data file cannot.
+ */
+function applyLink(files, page, text, part, url, source = null) {
+  const hit = locate(files, page, text, source);
+  const { content } = hit.file;
+  const { at } = hit;
+  const quoted = ['\'', '"', '`'].includes(content[at.index - 1]) && content[at.index - 1] === content[at.index + at.length];
+  if (quoted) throw new ValidationError('This text comes from the site\'s content, so a link can\'t be added by hand here. Ask the AI to add it instead.');
+  const before = content.slice(0, at.index);
+  const after = content.slice(at.index + at.length);
+  const whole = !part || part === text;
+  const open = /<(a|Link|NavLink)(\s[^<>]*)?>\s*$/.exec(before);
+  const close = open ? new RegExp(`^\\s*</${open[1]}\\s*>`).exec(after) : null;
+  let next;
+  if (open && close) {
+    if (!whole) throw new ValidationError('This text is already a link. Select all of it to change or remove the link.');
+    if (!url) {
+      next = `${content.slice(0, open.index)}${content.slice(at.index, at.index + at.length)}${content.slice(at.index + at.length + close[0].length)}`;
+    } else {
+      const attrs = open[2] || '';
+      const existing = /\b(href|to)=("[^"]*"|'[^']*'|\{[^}]*\})/.exec(attrs);
+      const attr = open[1] === 'a' ? 'href' : 'to';
+      const newAttrs = existing ? attrs.replace(existing[0], `${existing[1]}="${url}"`) : `${attrs} ${attr}="${url}"`;
+      next = `${content.slice(0, open.index)}<${open[1]}${newAttrs}>${content.slice(open.index + open[0].length)}`;
+    }
+  } else {
+    if (!url) throw new ValidationError('This text has no link to remove.');
+    let start = at.index;
+    let length = at.length;
+    if (!whole) {
+      const found = occurrences(content.slice(at.index, at.index + at.length), part);
+      if (found.length !== 1) throw new ValidationError('Select a part of the text that appears only once in it.');
+      start = at.index + found[0].index;
+      length = found[0].length;
+    }
+    next = `${content.slice(0, start)}<a href="${url}" className="underline underline-offset-2">${content.slice(start, start + length)}</a>${content.slice(start + length)}`;
+  }
+  return { files: files.map((item) => (item.path === hit.path ? { ...item, content: next } : item)), path: hit.path };
+}
+
+async function setLink({ user, siteId, pageId, text, part, url, source = null }) {
+  const from = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const piece = String(part ?? '').replace(/\s+/g, ' ').trim();
+  if (!from) throw new ValidationError('Click a text in the preview first.');
+  if (from.length > MAX_TEXT || piece.length > MAX_TEXT) throw new ValidationError(`Text is limited to ${MAX_TEXT} characters.`);
+  if (piece && !from.includes(piece)) throw new ValidationError('The selected words are not part of this text.');
+  const address = cleanUrl(url);
+  const { site, page } = await getPage(user, siteId, pageId);
+  await assertNoRunningJob(site._id, page._id);
+  const clicked = cleanSource(source);
+  const change = await changeFiles(site, (files) => applyLink(files, page, from, piece, address, clicked));
+  if (!change.changed.length) return { changed: false, path: null };
+  try {
+    const updated = await bumpSite(site._id);
+    await TemplateRevision.create({
+      siteId: site._id, pageId: null, userId: idOf(user), number: updated.revision, kind: 'text-edit',
+      instruction: address ? `Linked "${(piece || from).slice(0, 60)}" to ${address.slice(0, 120)} on ${page.name}` : `Removed the link from "${from.slice(0, 60)}" on ${page.name}`, files: change.changed, before: change.previous, siteRevision: updated.revision
+    });
+  } catch (error) {
+    await undoFiles(site, change);
+    throw error;
+  }
+  return { changed: true, path: change.extra.path };
+}
+
+module.exports = { editText, setLink, applyEdit, applyLink, occurrences, patternFor };

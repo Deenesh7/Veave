@@ -216,9 +216,13 @@ export default function SitePreviewPanel({ className = '' }) {
         const picked = useTemplateStudioStore.getState().selectedText;
         if (picked && picked.id === event.data.id) useTemplateStudioStore.getState().editSelectedText(String(event.data.text || ''), { echo: false });
       }
+      if (event.data?.type === 'studio-text-part') {
+        const picked = useTemplateStudioStore.getState().selectedText;
+        if (picked && picked.id === event.data.id) useTemplateStudioStore.getState().setSelectedPart(String(event.data.part || ''));
+      }
       if (event.data?.type === 'studio-text-deselected') useTemplateStudioStore.getState().setSelectedText(null);
       if (event.data?.type === 'studio-section-edit' && revisionPreview?.status !== 'ready') setSectionEdit({ name: String(event.data.name || ''), domId: String(event.data.domId || ''), index: event.data.index, total: Number(event.data.total) || 0, html: String(event.data.html || ''), head: String(event.data.head || ''), htmlClass: String(event.data.htmlClass || ''), bodyClass: String(event.data.bodyClass || ''), source: cleanSource(event.data.source) });
-      if (event.data?.type === 'studio-text-selected' && revisionPreview?.status !== 'ready') useTemplateStudioStore.getState().setSelectedText({ id: event.data.id, text: String(event.data.text || ''), tag: String(event.data.tag || ''), source: cleanSource(event.data.source) });
+      if (event.data?.type === 'studio-text-selected' && revisionPreview?.status !== 'ready') useTemplateStudioStore.getState().setSelectedText({ id: event.data.id, text: String(event.data.text || ''), tag: String(event.data.tag || ''), href: String(event.data.href || ''), source: cleanSource(event.data.source) });
       if (event.data?.type === 'veave-component-registry' && !revisionPreview) useTemplateStudioStore.getState().setComponentRegistry(event.data.registry);
       if (event.data?.type === 'preview-route-changed') {
         const route = String(event.data.route || '/').split(/[?#]/)[0].replace(/\/+$/, '') || '/';
