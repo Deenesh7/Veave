@@ -60,8 +60,8 @@ export function penScript() {
   var btn = document.createElement('button');
   btn.id = 'studio-pen';
   btn.type = 'button';
-  btn.setAttribute('aria-label', 'Edit this section');
-  btn.title = 'Click: edit the texts of this section right here. Double-click: open the AI section editor';
+  btn.setAttribute('aria-label', 'Edit this section with AI');
+  btn.title = 'Open the AI section editor';
   btn.style.cssText = 'position:fixed;z-index:2147483000;display:none;width:28px;height:28px;border-radius:8px;border:1px solid rgba(255,255,255,.85);background:rgba(94,123,95,.92);color:#fff;cursor:pointer;box-shadow:0 1px 6px rgba(0,0,0,.25);opacity:.9;align-items:center;justify-content:center;padding:0;margin:0';
   btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
   document.body.appendChild(btn);
@@ -118,6 +118,7 @@ export function penScript() {
     if (lifted.getAttribute('data-studio-lift-pos')) { lifted.style.position = ''; lifted.style.zIndex = ''; lifted.removeAttribute('data-studio-lift-pos'); }
     lifted = null;
     window.dispatchEvent(new CustomEvent('studio-unlift'));
+    window.parent.postMessage({ type: 'studio-lift-state', lifted: false }, '*');
     btn.style.background = 'rgba(94,123,95,.92)';
     btn.setAttribute('aria-pressed', 'false');
   }
@@ -138,6 +139,7 @@ export function penScript() {
     // The studio's left column highlights this same section in its list.
     var h = section.querySelector('h1,h2,h3,h4');
     window.parent.postMessage({ type: 'studio-nav-section', domId: section.id || '', name: norm(section.getAttribute('aria-label') || (h && h.textContent) || section.id).slice(0, 120) }, '*');
+    window.parent.postMessage({ type: 'studio-lift-state', lifted: true, domId: section.id || '', name: norm(section.getAttribute('aria-label') || (h && h.textContent) || section.id).slice(0, 120) }, '*');
     btn.style.background = '#2B2823';
     btn.setAttribute('aria-pressed', 'true');
   }
@@ -208,20 +210,9 @@ export function penScript() {
       html: clone.outerHTML, head: head, htmlClass: document.documentElement.className, bodyClass: document.body.className, source: source
     }, '*');
   }
-  // A single click lifts the section and makes its texts editable right in the preview (or puts it back); a double click opens the AI
-  // section editor. The single click waits a moment so that the first click of a double click does not lift and the second put it back.
-  var clickTimer = null;
+  // Clicking the pen in the preview opens the AI section editor straight away. Making the section's texts editable right in the page
+  // is done with the pen in the studio's Sections list (studio-section-lift).
   btn.addEventListener('click', function (e) {
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.detail > 1) return;
-    clearTimeout(clickTimer);
-    clickTimer = setTimeout(function () {
-      if (!cur) return;
-      if (lifted === cur) unlift(); else lift(cur);
-    }, 250);
-  });
-  btn.addEventListener('dblclick', function (e) {
     e.preventDefault();
     e.stopPropagation();
     unlift();
@@ -230,6 +221,19 @@ export function penScript() {
   window.addEventListener('message', function (e) {
     var d = e.data;
     if (d && d.type === 'studio-section-pen') { enabled = !!d.enabled; place(); }
+    if (d && d.type === 'studio-section-lift') {
+      var target = d.domId ? document.getElementById(d.domId) : null;
+      target = target ? blocks().of(target) : null;
+      if (!target) {
+        var wanted = norm(d.name).toLowerCase();
+        Array.prototype.forEach.call(blocks().all(), function (sec) {
+          var h = sec.querySelector('h1,h2,h3,h4');
+          if (!target && wanted && ((h && norm(h.textContent).toLowerCase() === wanted) || norm(sec.getAttribute('aria-label')).toLowerCase() === wanted)) target = sec;
+        });
+      }
+      if (!target) return;
+      if (lifted === target) unlift(); else lift(target);
+    }
     if (d && d.type === 'studio-section-get') {
       // The studio's page prompt asks for what one section shows right now, so the AI gets the same context as the section pop-up.
       var list = Array.prototype.slice.call(blocks().all()).concat(Array.prototype.slice.call(document.querySelectorAll('section')));

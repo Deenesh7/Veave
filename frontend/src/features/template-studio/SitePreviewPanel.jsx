@@ -226,6 +226,7 @@ export default function SitePreviewPanel({ className = '' }) {
         if (siteKey) writeUi({ scroll: { ...(readUi().scroll || {}), [`${siteKey}:${routeRef.current}`]: scrollRef.current } });
       }
       if (event.data?.type === 'studio-section-html') window.dispatchEvent(new CustomEvent('studio-section-html', { detail: { key: event.data.key, html: String(event.data.html || ''), head: String(event.data.head || ''), htmlClass: String(event.data.htmlClass || ''), bodyClass: String(event.data.bodyClass || '') } }));
+      if (event.data?.type === 'studio-lift-state') window.dispatchEvent(new CustomEvent('studio-lift-state', { detail: { lifted: Boolean(event.data.lifted), domId: String(event.data.domId || ''), name: String(event.data.name || '') } }));
       if (event.data?.type === 'studio-nav-section') window.dispatchEvent(new CustomEvent('studio-nav-section', { detail: { domId: String(event.data.domId || ''), name: String(event.data.name || '') } }));
       if (event.data?.type === 'studio-image-edit' && revisionPreview?.status !== 'ready') setImageEdit({ placeholder: Boolean(event.data.placeholder), src: String(event.data.src || ''), alt: String(event.data.alt || ''), width: Number(event.data.width) || 0, height: Number(event.data.height) || 0, section: event.data.section && event.data.section.name ? event.data.section : null });
       if (event.data?.type === 'studio-image-remove' && revisionPreview?.status !== 'ready') setImageRemove({ src: String(event.data.src || ''), alt: String(event.data.alt || '') });

@@ -132,6 +132,19 @@ export default function ContentEditorPanel({ className = '' }) {
   useEffect(() => { setHiddenIds([]); }, [activePageId, resetKey]);
   const sectionAction = (type, sec, extra = {}) => window.dispatchEvent(new CustomEvent('studio-section-action', { detail: { type, domId: sec.domId || '', name: sec.name || '', ...extra } }));
   const toggleHidden = (sec) => { const hide = !hiddenIds.includes(sec.id); setHiddenIds((list) => (hide ? [...list, sec.id] : list.filter((id) => id !== sec.id))); sectionAction('studio-section-hide', sec, { hidden: hide }); };
+  // The pen of a row makes that section's texts editable in the preview (the section is lifted); pressed again, it puts the page back.
+  const [liftedSec, setLiftedSec] = useState(null);
+  useEffect(() => {
+    const onLift = (event) => setLiftedSec(event.detail?.lifted ? { domId: event.detail.domId, name: event.detail.name } : null);
+    window.addEventListener('studio-lift-state', onLift);
+    return () => window.removeEventListener('studio-lift-state', onLift);
+  }, []);
+  useEffect(() => { setLiftedSec(null); }, [activePageId, resetKey]);
+  const isLifted = (sec) => Boolean(liftedSec && ((liftedSec.domId && sec.domId === liftedSec.domId) || (liftedSec.name && String(sec.name || '').replace(/\s+/g, ' ').trim().toLowerCase() === liftedSec.name.toLowerCase())));
+  const editSectionTexts = (sec, idx) => {
+    sectionAction('studio-section-lift', sec);
+    if (!isLifted(sec)) window.dispatchEvent(new CustomEvent('studio-scroll-section', { detail: { id: sec.id, name: sec.name, domId: sec.domId || null, order: sec.order, index: idx, total: sections.length } }));
+  };
   const deleteSection = (section) => { if (!running && activePageId) setRemoving(section); };
   const confirmRemove = async () => {
     const section = removing;
@@ -430,6 +443,9 @@ export default function ContentEditorPanel({ className = '' }) {
                           <span className={`truncate font-medium ${ink}`}>{sec.name}</span>
                         </label>
                         <div className="relative flex shrink-0 items-center">
+                          <button type="button" disabled={running} onClick={() => editSectionTexts(sec, idx)} title={isLifted(sec) ? 'Stop editing the texts of this section' : 'Make every text of this section editable in the preview'} aria-label={`Edit texts of section ${idx + 1}: ${sec.name}`} aria-pressed={isLifted(sec)} className={`rounded p-1 hover:bg-[#EFEBE1] disabled:opacity-50 ${isLifted(sec) ? 'bg-[#E8F0E8] text-[#3F5E41]' : 'text-[#8A8374] hover:text-[#2B2823]'}`}>
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
                           <button type="button" onClick={() => toggleHidden(sec)} title={hiddenIds.includes(sec.id) ? 'Show this section in the preview' : 'Hide this section in the preview'} aria-label={`${hiddenIds.includes(sec.id) ? 'Show' : 'Hide'} section ${idx + 1}: ${sec.name}`} aria-pressed={hiddenIds.includes(sec.id)} className="rounded p-1 text-[#8A8374] hover:bg-[#EFEBE1] hover:text-[#2B2823]">
                             {hiddenIds.includes(sec.id) ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                           </button>

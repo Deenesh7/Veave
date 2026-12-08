@@ -208,6 +208,9 @@ const SPLIT = /\s*(?:[;,]|\band then\b|\bthen\b|\band\b|\balso\b|\bplus\b)\s+(?=
 // "replace the existing website content with ...", "turn the current site into ...", "convert the template to ...".
 const REPLACES_EXISTING = /\b(?:replace|swap|convert|transform|turn|change|update)\b[\s\S]{0,50}\b(?:existing|current|old|template|whole|entire|all)\b[\s\S]{0,40}\b(?:content|website|web site|site|text|information|info|copy)\b/;
 
+const NAMED_ELEMENT = /\b(?:about(?: us)?|heading|headline|title|subtitle|tagline|slogan|paragraph|label|caption|button|link|hero|text of|wording of)\b/;
+const WHOLE_CONTENT = /\b(?:web)?sites?\b|\b(?:whole|entire|full)\s+(?:page|content)\b|\b(?:this|the|my|our) page\b|\bpage content\b|\ball (?:the )?(?:pages|content)\b/;
+
 /** Reads ONE clause of an instruction. */
 function readClause(text, ctx) {
   const r = readWords(text);
@@ -231,7 +234,9 @@ function readClause(text, ctx) {
   if (has('undo')) return set('targeted_edit', 'revert_previous', 0.9, { scope: 'entire_page', target: [], preserveContent: true, preserveLayout: true });
   if (negatedLayout) return set('content_replacement', 'replace_content', 0.88, { content_change: true, preserveLayout: true, preserveContent: false });
   // "replace the existing website content with the real information of X": the existing content is swapped, not added to.
-  if (REPLACES_EXISTING.test(lower)) {
+  // "update the existing text in the about section" / "change the old heading text for admissions" edits the words of a named part: it never replaces the page or the website.
+  const editsNamedPart = (selected || named.length > 0 || has('section') || NAMED_ELEMENT.test(lower)) && !WHOLE_CONTENT.test(lower);
+  if (REPLACES_EXISTING.test(lower) && !editsNamedPart) {
     const website = siteWord || /\b(?:web)?sites?\b/.test(lower);
     return set(website ? 'website_wide_change' : 'full_rewrite', 'replace_content', 0.8, { scope: website ? 'entire_website' : 'entire_page', design_change: false, content_change: true, preserveContent: false, preserveLayout: true, replaces: true, replaceScope: website ? 'website' : 'page' });
   }
@@ -253,6 +258,8 @@ function readClause(text, ctx) {
   if (has('behaviour') && !has('layout')) return set('functionality_change', 'change_functionality', 0.7, { preserveContent: true });
   if (has('change') && wholeWord && !keepRest) {
     if (siteWord) return set('website_wide_change', 'apply_site_wide', 0.8, { design_change: true, content_change: true, preserveContent: false, preserveLayout: false });
+    // "change all the text of the courses section": the words of that part change, the page around it does not.
+    if (editsNamedPart && has('text') && !has('layout') && !has('redesign') && !pageWord) return set('content_replacement', 'replace_content', 0.8, { scope: scope === 'entire_page' ? 'section' : scope, content_change: true, preserveContent: false, preserveLayout: true });
     return set('full_rewrite', 'replace_content', r.typos ? 0.72 : 0.84, { scope: 'entire_page', design_change: true, content_change: true, preserveContent: false, preserveLayout: false });
   }
   if (has('redesign') || has('layout')) {
@@ -301,7 +308,7 @@ const SECTION_LEAD = /^In (?:the section "[^"]*"|(?:(?:and |, )?section \d+ \("[
 function heuristicIntent(instruction, ctx = {}) {
   const text = ownerPart(instruction).replace(SECTION_LEAD, '');
   // "Do not change the layout, just update the text" is ONE instruction: a negation is not split from what follows it.
-  const clauses = /\b(?:do not|don't|dont|without)\b[\s\S]{0,25}\b(?:change|touch|alter|modify)\b/i.test(text) ? [text] : text.split(SPLIT).map((part) => part.trim()).filter((part) => part.split(/\s+/).length >= 1 && part.length > 1);
+  const clauses = /\b(?:do not|don't|dont|without)\b[\s\S]{0,25}\b(?:change|touch|alter|modify)\b|\b(?:keep|preserve|retain)\b[\s\S]{0,25}\b(?:layout|design|style|look|theme)\b/i.test(text) ? [text] : text.split(SPLIT).map((part) => part.trim()).filter((part) => part.split(/\s+/).length >= 1 && part.length > 1);
   const read = (clauses.length ? clauses : [text]).map((part) => readClause(part, ctx));
   const main = read.slice().sort((a, b) => (REACH[b.intent] || 0) - (REACH[a.intent] || 0))[0];
   const contentChange = read.some((c) => c.content_change);
@@ -313,7 +320,7 @@ function heuristicIntent(instruction, ctx = {}) {
     design_change: read.some((c) => c.design_change), content_change: contentChange,
     preserve_existing_content: keepsContent, preserve_existing_layout: read.every((c) => c.preserveLayout !== false) && !read.some((c) => c.design_change),
     preserve_functionality: true, rewrite_required: read.some((c) => c.intent === 'full_rewrite'), confidence,
-    subject: SUBJECT_INTENTS.has(main.intent) || read.some((c) => c.replaces) ? namedSubject(text) : null,
+    subject: !['element', 'section', 'multiple_sections'].includes(main.scope) && (SUBJECT_INTENTS.has(main.intent) || read.some((c) => c.replaces)) ? namedSubject(text) : null,
     replaces_existing_content: read.some((c) => c.replaces),
     replace_scope: read.find((c) => c.replaces)?.replaceScope || undefined,
     web_research: asksForWebResearch(text),
