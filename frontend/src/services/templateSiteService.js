@@ -128,6 +128,16 @@ export function calmMessage(text, fallback = 'That did not go through this time.
   return value;
 }
 
+/** The server's own reason for a failed save, unfiltered (apiMessage hides anything that looks technical), so the owner can see why. */
+export function serverReason(error, fallback) {
+  const data = error?.response?.data?.error;
+  const raw = String((typeof data === 'string' ? data : data?.message) || '').trim();
+  const status = error?.response?.status;
+  if (raw) return raw.slice(0, 400);
+  if (status) return `${fallback} (the server answered ${status})`;
+  return `${fallback} (${error?.message || 'no answer from the server'})`;
+}
+
 export function apiMessage(error, fallback = 'That did not go through this time. Please try again in a moment.') {
   const data = error?.response?.data?.error;
   const raw = typeof data === 'string' ? data : (data?.message || error?.message || '');

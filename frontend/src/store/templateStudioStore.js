@@ -1,7 +1,7 @@
 import { useJobNoticeStore, JOB_LABELS } from './jobNoticeStore';
 import { collaborationService } from '../services/collaborationService';
 import { create } from 'zustand';
-import { templateSiteService, apiMessage, calmMessage } from '../services/templateSiteService';
+import { templateSiteService, apiMessage, calmMessage, serverReason } from '../services/templateSiteService';
 import { validatePhotoFile, isVideoFile, isNetworkFailure, normalizeSections } from '../features/template-studio/panelLogic';
 import { EMPTY_REGISTRY, indexRegistry } from '../features/visual-editor/componentRegistry';
 import { useBillingStore } from './billingStore';
@@ -156,7 +156,7 @@ export const useTemplateStudioStore = create((set, get) => ({
           if (now && now.id === current.id) set({ selectedText: { ...now, saved: next, status: now.text.replace(/\s+/g, ' ').trim() === next ? 'saved' : 'idle' } });
         } catch (error) {
           const now = get().selectedText;
-          if (now && now.id === current.id) set({ selectedText: { ...now, status: 'error', error: apiMessage(error, 'The text could not be saved.') } });
+          if (now && now.id === current.id) set({ selectedText: { ...now, status: 'error', error: serverReason(error, 'The text could not be saved.') } });
           break;
         }
       } while (textSaveAgain);
@@ -180,7 +180,7 @@ export const useTemplateStudioStore = create((set, get) => ({
       get().flash('success', url ? 'The link was added.' : 'The link was removed.');
       return true;
     } catch (error) {
-      get().flash('error', apiMessage(error, 'The link could not be saved.'));
+      get().flash('error', serverReason(error, 'The link could not be saved.'));
       return false;
     }
   },
