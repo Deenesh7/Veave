@@ -156,12 +156,21 @@ export const useTemplateStudioStore = create((set, get) => ({
           if (now && now.id === current.id) set({ selectedText: { ...now, saved: next, status: now.text.replace(/\s+/g, ' ').trim() === next ? 'saved' : 'idle' } });
         } catch (error) {
           const now = get().selectedText;
-          if (now && now.id === current.id) set({ selectedText: { ...now, status: 'error', error: serverReason(error, 'The text could not be saved.') } });
+          const places = error?.response?.data?.error?.details?.candidates;
+          if (now && now.id === current.id) set({ selectedText: { ...now, status: 'error', error: serverReason(error, 'The text could not be saved.'), candidates: Array.isArray(places) && places.length ? { items: places, kind: 'edit' } : null } });
           break;
         }
       } while (textSaveAgain);
     })().finally(() => { textSaving = null; });
     return textSaving;
+  },
+  // The same text is written in several places: the owner picked the one meant, so the change (or link) is tried again for exactly that place.
+  chooseTextPlace: async (place) => {
+    const current = get().selectedText;
+    if (!current?.candidates) return;
+    const { kind, url } = current.candidates;
+    set({ selectedText: { ...current, source: { file: place.file, line: place.line }, candidates: null, status: 'idle', error: null } });
+    if (kind === 'link') await get().saveTextLink(url); else await get().saveSelectedText();
   },
   // The words highlighted inside the selected text, so a link can go on just those.
   setSelectedPart: (part) => { const current = get().selectedText; if (current && current.part !== part) set({ selectedText: { ...current, part } }); },
@@ -172,7 +181,9 @@ export const useTemplateStudioStore = create((set, get) => ({
     // A pending text change is saved first so the server finds the text it expects.
     await get().saveSelectedText();
     const now = get().selectedText;
-    if (!now || now.status === 'error') return false;
+    if (!now) return false;
+    // A failed text change stays marked as an error; only a text that still differs from the saved one stops the link.
+    if (now.status === 'error' && now.text.replace(/\s+/g, ' ').trim() !== now.saved) { get().flash('error', 'The change to the text could not be saved, so the link was not added. Put the text back as it was, or fix the problem shown above, and press Apply again.'); return false; }
     try {
       await templateSiteService.setTextLink(activeSiteId, activePageId, { text: now.saved, part: now.part || '', url, ...(now.source ? { source: now.source } : {}) });
       set((state) => ({ previewKey: state.previewKey + 1, selectedText: null }));
@@ -180,7 +191,9 @@ export const useTemplateStudioStore = create((set, get) => ({
       get().flash('success', url ? `Link added: “${String(now.part || now.saved).slice(0, 40)}” now goes to ${url}. Switch off “Editing text” and click it to try it.` : 'The link was removed.');
       return true;
     } catch (error) {
-      get().flash('error', serverReason(error, 'The link could not be saved.'));
+      const places = error?.response?.data?.error?.details?.candidates;
+      if (Array.isArray(places) && places.length) set({ selectedText: { ...now, status: 'error', error: serverReason(error, 'The link could not be saved.'), candidates: { items: places, kind: 'link', url } } });
+      else get().flash('error', serverReason(error, 'The link could not be saved.'));
       return false;
     }
   },

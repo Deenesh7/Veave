@@ -98,11 +98,91 @@ function clickedHit(hits, byPath, source) {
   return below.length ? below[0].hit : null;
 }
 
+
+const QUOTES = ['\'', '"', '`'];
+
+/** Written as a text the visitor can see: a quoted string, or text between JSX tags. Not a name, a call or a comment. */
+function isVisibleText(content, at) {
+  const before = content[at.index - 1];
+  const after = content[at.index + at.length];
+  const lineStart = content.lastIndexOf('\n', at.index - 1) + 1;
+  const lineText = content.slice(lineStart, content.indexOf('\n', at.index) === -1 ? undefined : content.indexOf('\n', at.index)).trim();
+  if (/^(?:\/\/|\/\*|\*)/.test(lineText)) return false;
+  if (QUOTES.includes(before) && before === after) return true;
+  const left = /(\S)\s*$/.exec(content.slice(Math.max(0, at.index - 40), at.index));
+  const right = /^\s*(\S)/.exec(content.slice(at.index + at.length, at.index + at.length + 40));
+  return Boolean(left && right && left[1] === '>' && (right[1] === '<' || right[1] === '{'));
+}
+
+/** Is the position inside the [ ... ] list that belongs to the property `key` (for example nav: [ ... ])? */
+function insideList(content, index, key) {
+  const re = new RegExp(`\\b${key}\\s*:\\s*\\[`, 'g');
+  let match;
+  while ((match = re.exec(content)) && match.index < index) {
+    let depth = 0;
+    for (let i = match.index + match[0].length - 1; i < content.length; i += 1) {
+      if (content[i] === '[') depth += 1;
+      else if (content[i] === ']') { depth -= 1; if (depth === 0) { if (index < i) return true; break; } }
+    }
+  }
+  return false;
+}
+
+/** The list the clicked element is drawn from (site.nav.map(...) just above its line): the last name before .map. */
+function listKeyAt(content, line) {
+  const lines = content.split('\n');
+  for (let i = Math.min(line - 1, lines.length - 1); i >= Math.max(0, line - 14); i -= 1) {
+    const m = /([A-Za-z_$][\w$]*)\s*\.map\s*\(/.exec(lines[i]);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+/**
+ * Of several places with the same words, the ones the clicked element can really show: written as visible text (not a function
+ * name or a comment), in a file the clicked element's component reads from, and in the list it is drawn from.
+ */
+function narrow(hits, byPath, source) {
+  let list = hits;
+  const visible = list.filter((hit) => isVisibleText(byPath.get(hit.path).content, hit.at));
+  if (visible.length) list = visible;
+  if (list.length > 1 && source?.file && byPath.get(source.file)) {
+    const allowed = new Set([
+      ...pageDistinctness.reachableFiles(source.file, byPath, 3),
+      ...(source.trail || []).flatMap((item) => [item.file, item.usageFile]).filter(Boolean)
+    ]);
+    const near = list.filter((hit) => allowed.has(hit.path));
+    if (near.length) list = near;
+  }
+  if (list.length > 1 && source?.file && byPath.get(source.file) && typeof byPath.get(source.file).content === 'string') {
+    const key = listKeyAt(byPath.get(source.file).content, source.line);
+    if (key) {
+      const inList = list.filter((hit) => insideList(byPath.get(hit.path).content, hit.at.index, key));
+      if (inList.length) list = inList;
+    }
+  }
+  return list;
+}
+
+/** The same text in several places: the places are sent back so the owner can say which one is meant. */
+function ambiguity(hits, byPath, message) {
+  const candidates = hits.slice(0, 8).map((hit) => {
+    const content = byPath.get(hit.path).content;
+    const line = content.slice(0, hit.at.index).split('\n').length;
+    const lines = content.split('\n');
+    const snippet = lines.slice(Math.max(0, line - 2), line + 1).map((item) => item.trim()).filter(Boolean).join(' ').slice(0, 160);
+    return { file: hit.path, line, snippet };
+  });
+  return new ConflictError(message, 'AMBIGUOUS_TEXT', { candidates });
+}
+
 function applyEdit(files, page, oldText, newText, source = null) {
   const byPath = new Map(files.map((file) => [file.path, file]));
   const pageFiles = pageDistinctness.reachableFiles(page.componentPath, byPath, 3).filter((path) => SOURCE.test(path));
-  const siteFiles = files.filter((file) => SOURCE.test(file.path) && /^src\//.test(file.path) && file.encoding !== 'base64').map((file) => file.path);
-  for (const group of [pageFiles, siteFiles]) {
+  const siteFiles = files.filter((file) => /\.(?:jsx?|tsx?|json)$/i.test(file.path) && /^src\//.test(file.path) && file.encoding !== 'base64').map((file) => file.path);
+  // What the clicked element's own component reads from comes first: the words it shows are written there.
+  const ownFiles = source?.file && byPath.get(source.file) ? [...pageDistinctness.reachableFiles(source.file, byPath, 3), ...(source.trail || []).flatMap((item) => [item.file, item.usageFile]).filter(Boolean)].filter((path) => /\.(?:jsx?|tsx?|json)$/i.test(path)) : [];
+  for (const group of [ownFiles, pageFiles, siteFiles]) {
     const hits = [];
     for (const path of new Set(group)) {
       const file = byPath.get(path);
@@ -110,8 +190,9 @@ function applyEdit(files, page, oldText, newText, source = null) {
       for (const at of occurrences(file.content, oldText)) hits.push({ path, at });
     }
     if (!hits.length) continue;
-    const chosen = hits.length > 1 ? clickedHit(hits, byPath, source) : hits[0];
-    if (!chosen) throw new ConflictError(`This exact text appears ${hits.length} times on the site, so changing it here could change the wrong one. Tick its section and ask the AI to change it instead.`);
+    const found = hits.length > 1 ? narrow(hits, byPath, source) : hits;
+    const chosen = found.length > 1 ? clickedHit(found, byPath, source) : found[0];
+    if (!chosen) throw ambiguity(found, byPath, `This exact text appears ${found.length} times on the site. Choose which one to change.`);
     const { path, at } = chosen;
     const file = byPath.get(path);
     const range = newText ? { index: at.index, length: at.length, text: renderFor(file.content, at, newText) } : removalRange(file.content, at);
@@ -193,7 +274,7 @@ function elementChildren(content, line) {
 function locate(files, page, text, source = null) {
   const byPath = new Map(files.map((file) => [file.path, file]));
   const pageFiles = pageDistinctness.reachableFiles(page.componentPath, byPath, 3).filter((path) => SOURCE.test(path));
-  const siteFiles = files.filter((file) => SOURCE.test(file.path) && /^src\//.test(file.path) && file.encoding !== 'base64').map((file) => file.path);
+  const siteFiles = files.filter((file) => /\.(?:jsx?|tsx?|json)$/i.test(file.path) && /^src\//.test(file.path) && file.encoding !== 'base64').map((file) => file.path);
   // Only files that can have given the clicked element its text: its own file, what it imports, and where it was used with its props.
   const allowed = source?.file ? new Set([
     ...pageDistinctness.reachableFiles(source.file, byPath, 3),
@@ -208,10 +289,11 @@ function locate(files, page, text, source = null) {
       for (const at of occurrences(file.content, text)) hits.push({ path, at });
     }
     if (!hits.length) continue;
-    const chosen = hits.length > 1 ? clickedHit(hits, byPath, source) : hits[0];
+    const found = hits.length > 1 ? narrow(hits, byPath, source) : hits;
+    const chosen = found.length > 1 ? clickedHit(found, byPath, source) : found[0];
     if (!chosen) {
       // Several places with the same text: prefer the ones written in JSX over strings in data files.
-      throw new ConflictError(`This exact text appears ${hits.length} times on the site, so the link could go on the wrong one. Tick its section and ask the AI to add the link instead.`);
+      throw ambiguity(found, byPath, `This exact text appears ${found.length} times on the site. Choose which one gets the link.`);
     }
     return { ...chosen, file: byPath.get(chosen.path) };
   }

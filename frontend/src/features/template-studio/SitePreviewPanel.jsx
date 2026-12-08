@@ -35,9 +35,9 @@ export default function SitePreviewPanel({ className = '' }) {
   const iframeRef = useRef(null);
   const [full, setFull] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
-  const [textMode, setTextModeState] = useState(true);
+  const [textMode, setTextModeState] = useState(false); // starts in preview mode: the pen of a section (one click) switches editing on
   const setTextMode = (next) => setTextModeState((value) => { const resolved = typeof next === 'function' ? next(value) : next; writeUi({ textMode: resolved }); return resolved; }); // click text in the page to edit it in the Content column (off: links work as in the real site)
-  const textModeRef = useRef(true);
+  const textModeRef = useRef(false);
   const [previewBox, setPreviewBox] = useState(null); // the preview area: the change-picture window opens inside it
   const [imageEdit, setImageEdit] = useState(null); // the picture opened with its image button: { src, alt, width, height }
   const [imageRemove, setImageRemove] = useState(null); // the picture whose delete button was pressed: { src, alt }

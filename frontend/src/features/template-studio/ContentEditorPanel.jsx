@@ -171,6 +171,7 @@ export default function ContentEditorPanel({ className = '' }) {
   const editSelectedText = useTemplateStudioStore((state) => state.editSelectedText);
   const saveSelectedText = useTemplateStudioStore((state) => state.saveSelectedText);
   const setSelectedText = useTemplateStudioStore((state) => state.setSelectedText);
+  const chooseTextPlace = useTemplateStudioStore((state) => state.chooseTextPlace);
   const saveTextLink = useTemplateStudioStore((state) => state.saveTextLink);
   const [linkUrl, setLinkUrl] = useState('');
   const [linkBusy, setLinkBusy] = useState(false);
@@ -334,7 +335,21 @@ export default function ContentEditorPanel({ className = '' }) {
                   onChange={(event) => editSelectedText(event.target.value)} onBlur={saveSelectedText} maxLength={2000}
                   className={`${inputClass} resize-y px-3 py-2 text-sm leading-relaxed`}
                 />
-                {selectedText.status === 'error' && selectedText.error ? <p role="alert" className="mt-1.5 rounded-md border border-[#E2DCCF] bg-[#FBF9F4] p-2 text-[11px] text-[#5C564B]">{selectedText.error}</p> : <p className={`mt-1.5 text-[11px] ${muted}`}>The page changes as you type and the change is saved to the site.</p>}
+                {selectedText.status === 'error' && selectedText.candidates ? (
+                  <div role="alert" className="mt-1.5 rounded-md border border-[#E2DCCF] bg-[#FBF9F4] p-2 text-[11px] text-[#5C564B]">
+                    <p className="mb-1.5 font-medium">{selectedText.error}</p>
+                    <ul className="space-y-1">
+                      {selectedText.candidates.items.map((place, index) => (
+                        <li key={`${place.file}:${place.line}`}>
+                          <button type="button" disabled={running} onClick={() => chooseTextPlace(place)} className="w-full rounded-md border border-[#E2DCCF] bg-white px-2 py-1.5 text-left transition hover:border-[#5E7B5F]/60 disabled:opacity-50">
+                            <span className="block font-medium text-[#2B2823]">Place {index + 1} · {place.file.split('/').pop()}</span>
+                            <span className="block truncate text-[10px]">{place.snippet}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : selectedText.status === 'error' && selectedText.error ? <p role="alert" className="mt-1.5 rounded-md border border-[#E2DCCF] bg-[#FBF9F4] p-2 text-[11px] text-[#5C564B]">{selectedText.error}</p> : <p className={`mt-1.5 text-[11px] ${muted}`}>The page changes as you type and the change is saved to the site.</p>}
                 <div className="mt-3">
                   <label htmlFor="text-link-url" className={`mb-1 block text-[11px] font-medium ${muted}`}>
                     Link {selectedText.part ? <span className="rounded bg-[#E8F0E8] px-1.5 py-0.5 text-[#3F5E41]">only “{selectedText.part.length > 30 ? `${selectedText.part.slice(0, 30)}…` : selectedText.part}”</span> : <span>(whole text; highlight words in the preview to link only those)</span>}
