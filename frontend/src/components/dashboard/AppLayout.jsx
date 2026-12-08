@@ -14,7 +14,7 @@ export default function AppLayout() {
   // The Template Studio fills the whole workspace card edge to edge.
   const fullBleed = useLocation().pathname.startsWith('/template-studio');
   const sidebarHidden = useTemplateStudioStore((s) => s.appSidebarHidden);
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const { user, isAuthenticated, fetchProfile } = useAuthStore();
   const [profileTried, setProfileTried] = useState(false);
 
@@ -37,7 +37,9 @@ export default function AppLayout() {
   const adminMode = useAdminView((s) => s.mode);
   // The admin portal is for the root administrator only. An administrator can switch to the normal user view with the toggle in the sidebar.
   const isAdmin = isAdminAccount(user) && adminMode === 'admin';
-  if (isAdmin && !pathname.startsWith('/admin')) return <Navigate to="/admin" replace />;
+  // The one exception is the admin opening a user's template site (/template-studio?site=<id>) from the Users page.
+  const openingUserSite = pathname.startsWith('/template-studio') && new URLSearchParams(search).has('site');
+  if (isAdmin && !pathname.startsWith('/admin') && !openingUserSite) return <Navigate to="/admin" replace />;
   // An administrator who lost the role while signed in goes back to the normal app.
   if (user && !isAdmin && pathname.startsWith('/admin')) return <Navigate to="/dashboard" replace />;
 
