@@ -932,7 +932,7 @@ function shownChars(run) {
 }
 
 /** Words distinct enough to be looked up across the site. */
-const searchable = (text) => String(text).length >= 6 && /\p{L}{3}/u.test(text);
+const searchable = (text) => String(text).length >= 8 || /\p{L}{3}/u.test(text);
 
 const computedValue = (text) => new ValidationError(
   `“${text.slice(0, 60)}” is worked out by the site's code (a count or a formatted value), so there is no written text to change. Ask the AI to change how it is shown.`
@@ -952,6 +952,8 @@ function withComputed(run, shownText) {
 function valuesFor(run, oldText, newText, repeated) {
   const changes = new Map();
   if (!newText) {
+    // Clearing only the written words would leave the calculated part on screen and report success.
+    if (run.some((piece) => piece.computed)) throw computedValue(oldText);
     // Text written in the element of a repeated card is shared by every card, so clearing one card leaves it.
     const data = run.map((piece, i) => i).filter((i) => run[i].file && !(repeated && run.length > 1 && (run[i].kind === 'jsx' || run[i].kind === 'template')));
     for (const i of data) changes.set(i, '');
@@ -1027,6 +1029,16 @@ function writePiece(content, piece, value) {
   return whole(value.replace(/\\/g, '\\\\').split(quote).join(`\\${quote}`));
 }
 
+/** `{ id: 'Learn' }` shown as a tab's label and also compared by the code: rewriting it would break what refers to it. */
+function assertNotIdentifier(content, piece) {
+  const quote = content[piece.start - 1];
+  if (piece.kind !== 'string' || !/\b(?:id|key|slug)\s*:\s*['"`]$/.test(content.slice(Math.max(0, piece.start - 20), piece.start))) return;
+  const written = `${quote}${content.slice(piece.start, piece.end)}${quote}`;
+  if (content.split(written).length > 2) {
+    throw new ValidationError(`“${String(piece.value).slice(0, 60)}” is also the name the site's code uses for this item, so changing it here would break it. Ask the AI to rename it.`);
+  }
+}
+
 /**
  * Edits by following the clicked element to the values it shows (see templateTextTrace). Null when the element cannot be followed,
  * so the caller searches for the words instead.
@@ -1043,7 +1055,7 @@ function traceEdit(files, page, byPath, oldText, newText, source) {
   let calculated = 0; // copies of the element that show nothing but calculated values
   for (const element of elements) {
     if (source.tag && /^[a-z]/.test(element.tag || '') && element.tag !== source.tag.toLowerCase()) continue;
-    const copies = element.copies.filter((runs) => runs.length);
+    const { copies } = element;
     copies.forEach((runs, copy) => {
       if (runs.some((run) => run.every((piece) => piece.computed))) calculated = Math.max(calculated, copies.length);
       for (const run of runs.length > 1 ? [...runs, runs.flat()] : runs) {
@@ -1089,6 +1101,7 @@ function traceEdit(files, page, byPath, oldText, newText, source) {
   if (!changes.size || (changes.size > 1 && chosen.copies === 1 && chosen.run.some((piece) => !piece.file))) return null;
   const edits = [...changes].map(([i, value]) => {
     const piece = chosen.run[i];
+    assertNotIdentifier(byPath.get(piece.file).content, piece);
     return { path: piece.file, ...writePiece(byPath.get(piece.file).content, piece, value) };
   }).sort((a, b) => b.index - a.index);
   const contents = new Map();

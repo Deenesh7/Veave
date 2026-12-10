@@ -291,7 +291,8 @@ function createTracer(files, { excluded = new Set() } = {}) {
         if (!element) continue;
         if (element.type !== 'SpreadElement') { out.push({ ...value, node: element }); continue; }
         const spread = listOf(resolve({ ...value, node: element.argument }, depth + 1), depth + 1);
-        if (!spread) return null;
+        // `['All', ...new Set(…)]`: the written items are still followed when the rest cannot be.
+        if (!spread) { shuffled = true; continue; }
         shuffled = shuffled || Boolean(spread.unordered);
         out.push(...spread);
       }

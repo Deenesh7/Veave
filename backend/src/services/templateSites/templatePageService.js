@@ -402,7 +402,9 @@ function cleanSource(raw) {
   const out = { file: file(raw.file), line: line(raw.line) };
   if (!out.file || !out.line) return null;
   const trail = Array.isArray(raw.trail) ? raw.trail.slice(-16).map((item) => ({ name: String(item?.name || '').slice(0, 80), file: file(item?.file), usageFile: file(item?.usageFile), usageLine: line(item?.usageLine) })) : [];
-  return { ...out, component: String(raw.component || '').slice(0, 80) || null, trail };
+  // The element's position among all copies of it on the page, used to tell repeated cards and headings apart.
+  const position = Number.isInteger(raw.srcIndex) && raw.srcIndex >= 0 && Number.isInteger(raw.srcTotal) && raw.srcTotal > 0 ? { srcIndex: raw.srcIndex, srcTotal: raw.srcTotal } : {};
+  return { ...out, ...position, component: String(raw.component || '').slice(0, 80) || null, trail };
 }
 
 /** The line in the page's own component file where the clicked element is: its own line there, or where its component is used there. */
