@@ -961,7 +961,40 @@ export function veaveComponentRuntime() {
     var d = null;
     try { d = describe(el); } catch (e) { d = null; }
     if (!d || !d.sourceFile || !d.sourceLine) return null;
+    // What the element is and does, so the server can check the reported place against the current source and find the element again
+    // when lines have moved. Nothing here is trusted on its own.
+    var evidence = {};
+    try {
+      var cls = el.className && el.className.baseVal !== undefined ? el.className.baseVal : (el.className || '');
+      var attrs = {};
+      ['id', 'href', 'type', 'role', 'aria-label', 'name', 'placeholder', 'alt', 'src', 'data-veave-section'].forEach(function (key) { var v = el.getAttribute && el.getAttribute(key); if (v) attrs[key] = String(v).slice(0, 160); });
+      var handlers = [];
+      ['onclick', 'onsubmit', 'onchange', 'oninput'].forEach(function (key) { if (typeof el[key] === 'function') handlers.push('on' + key.slice(2).replace(/^./, function (c) { return c.toUpperCase(); })); });
+      var siblings = el.parentElement ? Array.prototype.filter.call(el.parentElement.children, function (node) { return node.tagName === el.tagName && String(node.className) === String(el.className); }) : [];
+      var repeatNodes = siblings;
+      if (repeatNodes.length <= 1 && el.getAttribute) {
+        var ownSrc = el.getAttribute('data-veave-src');
+        if (ownSrc) {
+          var scope = (el.closest && el.closest('[data-veave-section]')) || document;
+          var sameTagSrc = Array.prototype.filter.call(scope.querySelectorAll(el.tagName), function (node) { return node.getAttribute('data-veave-src') === ownSrc; });
+          if (sameTagSrc.length <= 1 && scope !== document) sameTagSrc = Array.prototype.filter.call(document.querySelectorAll(el.tagName), function (node) { return node.getAttribute('data-veave-src') === ownSrc; });
+          if (sameTagSrc.length > 1) repeatNodes = sameTagSrc;
+        }
+      }
+      evidence = {
+        tag: el.tagName ? el.tagName.toLowerCase() : null,
+        text: String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+        classes: String(cls).replace(/\s+/g, ' ').trim().slice(0, 240),
+        attrs: attrs, handlers: handlers,
+        repeatIndex: repeatNodes.length > 1 ? repeatNodes.indexOf(el) : null,
+        repeatTotal: repeatNodes.length > 1 ? repeatNodes.length : null
+      };
+    } catch (e) { evidence = {}; }
+    var written = el.getAttribute && el.getAttribute('data-veave-src');
+    var copies = written ? Array.prototype.filter.call(document.querySelectorAll(el.tagName), function (node) { return node.getAttribute('data-veave-src') === written; }) : [];
     return {
+      srcIndex: copies.indexOf(el), srcTotal: copies.length,
+      tag: evidence.tag, text: evidence.text, classes: evidence.classes, attrs: evidence.attrs, handlers: evidence.handlers, repeatIndex: evidence.repeatIndex, repeatTotal: evidence.repeatTotal,
       file: d.sourceFile, line: d.sourceLine, column: d.sourceColumn, component: d.ownerComponentName || d.componentName,
       componentId: d.componentId, elementId: d.elementId, sectionId: d.sectionId, pageId: d.pageId,
       trail: d.componentPath.map(function (part) { return { name: part.name, file: part.filePath, usageFile: part.usageFile, usageLine: part.usageLine }; })
@@ -2038,6 +2071,9 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
       // Return immediately with zero click interception.
       // Anchor links navigate (/about, #section, external), buttons trigger onClick, dropdowns toggle, forms submit.
       if (!inspectModeActive || document.body.dataset.veaveInspect === 'false') {
+        if (window.__veaveTextEditHandles && !e.ctrlKey && !e.metaKey && window.__veaveTextEditHandles(el)) {
+          return;
+        }
         var anchor = el.closest ? el.closest('a') : null;
         if (anchor) {
           handleLinkNavigation(anchor, e);

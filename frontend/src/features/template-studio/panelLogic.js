@@ -172,7 +172,15 @@ export function cleanSource(raw) {
   const line = (value) => (Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : null);
   if (!file(raw.file) || !line(raw.line)) return null;
   const trail = Array.isArray(raw.trail) ? raw.trail.slice(-16).map((item) => ({ name: String(item?.name || '').slice(0, 80), file: file(item?.file), usageFile: file(item?.usageFile), usageLine: line(item?.usageLine) })) : [];
-  return { file: file(raw.file), line: line(raw.line), component: raw.component ? String(raw.component).slice(0, 80) : null, componentId: raw.componentId ? String(raw.componentId).slice(0, 80) : null, sectionId: raw.sectionId ? String(raw.sectionId).slice(0, 80) : null, trail };
+  const repeatIndex = Number.isInteger(Number(raw.repeatIndex)) && Number(raw.repeatIndex) >= 0 ? Number(raw.repeatIndex) : null;
+  const repeatTotal = Number.isInteger(Number(raw.repeatTotal)) && Number(raw.repeatTotal) > 0 ? Number(raw.repeatTotal) : null;
+  return {
+    file: file(raw.file), line: line(raw.line), component: raw.component ? String(raw.component).slice(0, 80) : null, componentId: raw.componentId ? String(raw.componentId).slice(0, 80) : null, sectionId: raw.sectionId ? String(raw.sectionId).slice(0, 80) : null,
+    ...(repeatIndex !== null ? { repeatIndex } : {}),
+    ...(repeatTotal !== null ? { repeatTotal } : {}),
+    ...(Number.isInteger(raw.srcIndex) && raw.srcIndex >= 0 && Number.isInteger(raw.srcTotal) && raw.srcTotal > 0 ? { srcIndex: raw.srcIndex, srcTotal: raw.srcTotal } : {}),
+    trail
+  };
 }
 
 /** The line in the page's own file that holds the element: its own line there, or the line where its component is used there. */
@@ -274,3 +282,56 @@ export function expandSectionNumbers(text, sections) {
 
 /** What the owner typed: the studio adds the page and section context after it before sending, and that part is not shown back. */
 export const userPrompt = (text) => String(text || '').split(/\s*(?:PAGE CONTEXT:|This applies to the text "|SECTION \d+ CONTENT \(|PAGE CONTENT \()/)[0].trim();
+
+/**
+ * Turns a single or multi-section focus summary ("Hero, Features") or leading instruction prefix
+ * ('In section 01 ("Hero") and section 02 ("Features"): ...') into individual preview section targets.
+ */
+export function resolveBusySections({ focusSection = '', focusSections = null, instruction = '', sections = [] } = {}) {
+  const list = Array.isArray(sections) ? sections : [];
+  const toTarget = (item, fallbackIndex = -1) => ({
+    id: item?.id || null,
+    name: String(item?.name || '').trim(),
+    domId: item?.domId || null,
+    index: Number.isInteger(item?.index) ? item.index : fallbackIndex,
+    total: Number.isInteger(item?.total) && item.total > 0 ? item.total : list.length
+  });
+
+  if (Array.isArray(focusSections) && focusSections.length > 0) {
+    return focusSections.filter((item) => item && (item.name || item.domId)).map((item) => {
+      const idx = list.findIndex((sec) => (item.id && sec.id === item.id) || sec.name === item.name);
+      return idx >= 0 ? toTarget({ ...list[idx], ...item, index: idx, total: list.length }, idx) : toTarget(item);
+    });
+  }
+
+  const lead = /^In ((?:section \d{2,3} \("[^"]*"\)(?:(?:, | and )section \d{2,3} \("[^"]*"\))*)): /i.exec(String(instruction || ''));
+  if (lead) {
+    const found = [];
+    for (const m of lead[1].matchAll(/section (\d{2,3}) \("([^"]*)"\)/gi)) {
+      const idx = Number(m[1]) - 1;
+      const matched = list[idx] || list.find((sec) => normName(sec.name) === normName(m[2]));
+      if (matched) {
+        const realIdx = list.indexOf(matched);
+        if (!found.some((item) => item.id && item.id === matched.id)) found.push(toTarget(matched, realIdx));
+      } else {
+        found.push({ id: null, name: m[2], domId: null, index: idx >= 0 ? idx : -1, total: list.length });
+      }
+    }
+    if (found.length) return found;
+  }
+
+  const raw = String(focusSection || '').trim();
+  if (!raw) return [];
+  const exact = list.find((sec) => sec.name === raw || normName(sec.name) === normName(raw));
+  if (exact) return [toTarget(exact, list.indexOf(exact))];
+
+  const parts = raw.split(/\s*,\s*/).filter(Boolean);
+  if (!parts.length) return [];
+  return parts.map((part) => {
+    const clean = part.replace(/…$/, '').trim();
+    const matched = list.find((sec) => sec.name === part)
+      || list.find((sec) => normName(sec.name) === normName(part))
+      || (clean.length >= 4 ? list.find((sec) => sec.name.startsWith(clean)) : null);
+    return matched ? toTarget(matched, list.indexOf(matched)) : { id: null, name: part, domId: null, index: -1, total: list.length };
+  });
+}

@@ -120,6 +120,16 @@ exports.editText = wrap(async (req, res) => {
   send(res, result);
 });
 
+exports.editElements = wrap(async (req, res) => {
+  const result = await require('../services/templateSites/templateElementEditor').editElements({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, ops: req.body?.ops, acceptShared: req.body?.acceptShared === true });
+  send(res, result);
+});
+
+exports.inspectElement = wrap(async (req, res) => {
+  const result = await require('../services/templateSites/templateElementEditor').inspect({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, ref: req.body?.ref });
+  send(res, result);
+});
+
 exports.setTextLink = wrap(async (req, res) => {
   const result = await require('../services/templateSites/templateTextEditor').setLink({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, text: req.body?.text, part: req.body?.part, url: req.body?.url, source: req.body?.source || null });
   send(res, result);
@@ -349,7 +359,9 @@ exports.cancelJob = wrap(async (req, res) => {
 /** The compiled website of the site (served to a sandboxed iframe by the frontend). The page version also says which route to show. */
 async function previewFor(req, res, pageId = null) {
   res.set('Cache-Control', 'no-store');
-  const owner = pageId ? (await siteService.getPage(req.user, req.params.siteId, pageId)).site : await siteService.getSite(req.user, req.params.siteId);
+  let owner = pageId ? (await siteService.getPage(req.user, req.params.siteId, pageId)).site : await siteService.getSite(req.user, req.params.siteId);
+  await require('../services/templateSites/templateTextEditor').waitForActiveEdits(owner.projectId);
+  owner = await siteService.getSite(req.user, req.params.siteId);
   const pages = await siteService.listPages(req.user, owner._id);
   const selected = pageId ? pages.find((item) => String(item._id) === String(pageId)) : null;
   const doc = await preview.ensurePrecompiled(owner.projectId);

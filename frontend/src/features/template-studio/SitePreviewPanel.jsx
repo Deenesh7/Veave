@@ -9,7 +9,7 @@ import { ASSET_BASE_PLACEHOLDER } from '../../services/previewService';
 import ThemePanel from './ThemePanel';
 import { THEME_LISTENER, TEXT_EDIT_SCRIPT, FOCUS_SCRIPT, IMAGE_BUTTONS_ALWAYS_SCRIPT, YOUTUBE_LIVE_SCRIPT } from './previewScripts';
 import ImageChangeModal, { pathInCode } from './ImageChangeModal';
-import { cleanSource } from './panelLogic';
+import { cleanSource, resolveBusySections } from './panelLogic';
 import { ConfirmModal, PanelHeader, EmptyState, ErrorNote, IconButton, Spinner, Skeleton, GhostButton, PrimaryButton, ink, muted, line } from './ui';
 
 
@@ -31,7 +31,7 @@ const DEVICES = [
  * same-origin access) and talks to it only through messages. Nothing here is a mock-up of the site.
  */
 export default function SitePreviewPanel({ className = '' }) {
-  const { site, pages, activePageId, previewKey, selectPage, job, lastRequest, revisionPreview, closeRevisionPreview, restoreRevision, previewRevision, busy } = useTemplateStudioStore();
+  const { site, pages, activePageId, pageSections, previewKey, selectPage, job, lastRequest, revisionPreview, closeRevisionPreview, restoreRevision, previewRevision, busy } = useTemplateStudioStore();
   const iframeRef = useRef(null);
   const [full, setFull] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
@@ -169,6 +169,7 @@ export default function SitePreviewPanel({ className = '' }) {
         return;
       }
       if (preview.unchanged && !force) { setState((current) => ({ ...current, status: 'ready' })); return; }
+      useTemplateStudioStore.getState().clearSavedTextBaselines?.();
       const base = `${window.location.origin}/api/preview-assets/${preview.token}`;
       hashRef.current = preview.sourceHash;
       setState({ status: 'ready', html: preview.html.split(ASSET_BASE_PLACEHOLDER).join(base), hash: preview.sourceHash, error: null });
@@ -240,7 +241,7 @@ export default function SitePreviewPanel({ className = '' }) {
       }
       if (event.data?.type === 'studio-text-deselected') useTemplateStudioStore.getState().setSelectedText(null);
       if (event.data?.type === 'studio-section-edit' && revisionPreview?.status !== 'ready') setSectionEdit({ name: String(event.data.name || ''), domId: String(event.data.domId || ''), index: event.data.index, total: Number(event.data.total) || 0, html: String(event.data.html || ''), head: String(event.data.head || ''), htmlClass: String(event.data.htmlClass || ''), bodyClass: String(event.data.bodyClass || ''), source: cleanSource(event.data.source) });
-      if (event.data?.type === 'studio-text-selected' && revisionPreview?.status !== 'ready') useTemplateStudioStore.getState().setSelectedText({ id: event.data.id, text: String(event.data.text || ''), tag: String(event.data.tag || ''), href: String(event.data.href || ''), source: cleanSource(event.data.source) });
+      if (event.data?.type === 'studio-text-selected' && revisionPreview?.status !== 'ready') useTemplateStudioStore.getState().setSelectedText({ id: event.data.id, text: String(event.data.text || ''), tag: String(event.data.tag || ''), href: String(event.data.href || ''), isLink: Boolean(event.data.isLink), source: cleanSource(event.data.source) });
       if (event.data?.type === 'veave-component-registry' && !revisionPreview) useTemplateStudioStore.getState().setComponentRegistry(event.data.registry);
       if (event.data?.type === 'preview-route-changed') {
         const route = String(event.data.route || '/').split(/[?#]/)[0].replace(/\/+$/, '') || '/';
@@ -260,16 +261,27 @@ export default function SitePreviewPanel({ className = '' }) {
   const [ytLayers, setYtLayers] = useState({ items: [], bg: '#fff' });
   const width = DEVICES.find((item) => item.id === device)?.width || '100%';
   const regenerating = job && !['completed', 'failed', 'cancelled'].includes(job.status);
-  const sectionName = job && job.pageId && lastRequest && lastRequest.pageId === job.pageId ? String(lastRequest.focusSection || '').trim() : '';
-  // While the AI writes ONE section, only that section is blurred in the page; while it writes a whole page (or the website), the whole preview is.
-  const blurSection = Boolean(regenerating && sectionName && job?.pageId === activePageId);
+  const hasSamePageReq = Boolean(job && job.pageId && lastRequest && lastRequest.pageId === job.pageId);
+  const sectionName = String((hasSamePageReq ? lastRequest.focusSection : '') || job?.focusSection || '').trim();
+  const pageSecs = activePageId && Array.isArray(pageSections?.[activePageId]) ? pageSections[activePageId] : [];
+  const busySections = regenerating && job?.pageId === activePageId
+    ? resolveBusySections({
+        focusSection: sectionName,
+        focusSections: hasSamePageReq ? lastRequest.focusSections : null,
+        instruction: String((hasSamePageReq ? lastRequest.instruction : '') || job?.instruction || ''),
+        sections: pageSecs
+      })
+    : [];
+  // While the AI writes specific section(s), only those sections are blurred in the page; while it writes a whole page (or the website), the whole preview is.
+  const blurSection = busySections.length > 0;
   // While the AI writes, the page is blurred, for content added from a document too. A job that has not moved for a long time (its server
   // stopped) never keeps the page blurred: the blur follows a job that is really working.
   const fromDocument = Boolean(job?.sourceDocument);
   const stuck = Boolean(job?.updatedAt && Date.now() - new Date(job.updatedAt).getTime() > 10 * 60 * 1000);
   const preparing = Boolean(busy?.regenerate && !regenerating); // the pictures and text of a request are being made ready
-  const blurPage = Boolean(preparing || (regenerating && !stuck && !sectionName && (!job?.pageId || job.pageId === activePageId)));
-  busyRef.current = blurSection ? [{ name: sectionName }] : [];
+  const blurPage = Boolean(preparing || (regenerating && !stuck && !blurSection && (!job?.pageId || job.pageId === activePageId)));
+  busyRef.current = busySections;
+  const busyKey = JSON.stringify(busySections);
   // When the AI has finished, the whole website is shown clear again: no blurred or dimmed section is left behind.
   const wasRegenerating = useRef(false);
   useEffect(() => {
@@ -282,8 +294,8 @@ export default function SitePreviewPanel({ className = '' }) {
     wasRegenerating.current = Boolean(regenerating);
   }, [regenerating]);
   useEffect(() => {
-    try { iframeRef.current?.contentWindow?.postMessage({ type: 'studio-busy-sections', sections: blurSection ? [{ name: sectionName }] : [] }, '*'); } catch { /* the frame may be reloading */ }
-  }, [blurSection, sectionName]);
+    try { iframeRef.current?.contentWindow?.postMessage({ type: 'studio-busy-sections', sections: busySections }, '*'); } catch { /* the frame may be reloading */ }
+  }, [busyKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // An older revision, when one is being looked at, replaces the live site until it is closed.
   const old = revisionPreview?.status === 'ready' ? revisionPreview : null;
@@ -318,7 +330,7 @@ export default function SitePreviewPanel({ className = '' }) {
             </div>
             <span className="mx-1 h-4 w-px bg-[#D8D2C3]" aria-hidden="true" />
             <IconButton label="Change theme" onClick={() => (themeOpen ? closeTheme(false) : setThemeOpen(true))} disabled={Boolean(revisionPreview)} className={themeOpen ? 'bg-white shadow-sm' : ''}><Palette className="h-4 w-4" /></IconButton>
-            <IconButton label="Refresh preview" onClick={() => setManualKey((value) => value + 1)} disabled={Boolean(old)}><RefreshCw className={`h-4 w-4 ${state.status === 'loading' ? 'animate-spin' : ''}`} /></IconButton>
+            <IconButton label="Refresh preview" onClick={async () => { await useTemplateStudioStore.getState().flushPendingTextSaves?.(); setManualKey((value) => value + 1); }} disabled={Boolean(old)}><RefreshCw className={`h-4 w-4 ${state.status === 'loading' ? 'animate-spin' : ''}`} /></IconButton>
             <IconButton label={full ? 'Exit full screen (Esc)' : 'Full screen'} onClick={() => setFull((value) => !value)}>{full ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}</IconButton>
           </div>
         ) : null}
@@ -370,7 +382,7 @@ export default function SitePreviewPanel({ className = '' }) {
         ) : null}
         {regenerating ? (
           <div className="pointer-events-none absolute inset-x-0 top-0 flex justify-center p-3" role="status">
-            <span className={`flex items-center gap-2 rounded-full border ${line} bg-[#FBF9F4]/95 px-3 py-1.5 text-xs shadow ${ink}`}><Spinner className="h-3 w-3 text-[#5E7B5F]" />{fromDocument ? `Adding content from “${job.sourceDocument.name || 'the document'}”${job.queue && job.queue.total > 1 ? `, part ${job.queue.index + 1} of ${job.queue.total}` : ''}${job.stepName ? `: ${job.stepName}` : ''}. The website below is the saved version.` : job.pageId ? (sectionName ? `Updating the section “${sectionName}”. The rest of the page stays as it is.` : 'Regenerating a page. This is the current saved version.') : 'Writing the pages. This is the current saved version.'}</span>
+            <span className={`flex items-center gap-2 rounded-full border ${line} bg-[#FBF9F4]/95 px-3 py-1.5 text-xs shadow ${ink}`}><Spinner className="h-3 w-3 text-[#5E7B5F]" />{fromDocument ? `Adding content from “${job.sourceDocument.name || 'the document'}”${job.queue && job.queue.total > 1 ? `, part ${job.queue.index + 1} of ${job.queue.total}` : ''}${job.stepName ? `: ${job.stepName}` : ''}. The website below is the saved version.` : job.pageId ? (blurSection ? `Updating ${busySections.length > 1 ? `sections “${sectionName}”` : `the section “${sectionName}”`}. The rest of the page stays as it is.` : 'Regenerating a page. This is the current saved version.') : 'Writing the pages. This is the current saved version.'}</span>
           </div>
         ) : null}
       </div>

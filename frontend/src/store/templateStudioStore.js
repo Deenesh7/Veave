@@ -92,28 +92,69 @@ const initialCollapsed = () => {
   return typeof window !== 'undefined' && window.innerWidth < 1500;
 };
 
+const textKeyOf = (siteId, pageId, id) => `${siteId || ''}:${pageId || ''}:${id || ''}`;
+const isConflictError = (error) => (
+  error?.response?.status === 409 && error?.response?.data?.error?.code !== 'AMBIGUOUS_TEXT'
+);
+
 let textSaveTimer = null;
-// Refreshing or closing the tab while a typed text is still waiting to be saved: it is sent on its way out, so it is not lost.
+let textSaving = null;
+let textSaveAgain = false;
+const pendingTextSaves = new Map();
+const savedBaselineById = new Map();
+const flushedOnUnload = new Set();
+
+const findNextQueuedTextSave = (onlyKey = null) => {
+  for (const entry of pendingTextSaves.values()) {
+    if (onlyKey && entry.key !== onlyKey) continue;
+    if (entry.status === 'unsaved' && entry.newText !== undefined && entry.newText !== entry.oldText) return entry;
+  }
+  return null;
+};
+
+// Refreshing or closing the tab while a typed text is still waiting to be saved: it is sent on its way out once per edit, so nothing is lost and duplicate concurrent requests are avoided.
 if (typeof window !== 'undefined') {
   const flushText = () => {
     try {
+      if (typeof fetch !== 'function') return;
       const { selectedText: current, activeSiteId, activePageId } = useTemplateStudioStore.getState();
-      if (!current || !activeSiteId || !activePageId || current.status === 'saving') return;
-      const next = String(current.text || '').replace(/\s+/g, ' ').trim();
-      if (!next || next === current.saved) return;
+      const toFlush = [];
+      const seenKeys = new Set();
+      if (current && activeSiteId && activePageId) {
+        const next = norm(current.text);
+        const saved = norm(current.saved);
+        const key = textKeyOf(activeSiteId, activePageId, current.id);
+        if (next && next !== saved && current.status !== 'error' && current.status !== 'conflict') {
+          seenKeys.add(key);
+          toFlush.push({ key, siteId: activeSiteId, pageId: activePageId, oldText: saved, newText: next, source: current.source || null });
+        }
+      }
+      for (const entry of pendingTextSaves.values()) {
+        if (seenKeys.has(entry.key)) continue;
+        if ((entry.status === 'unsaved' || entry.status === 'saving') && entry.newText && entry.newText !== entry.oldText) {
+          toFlush.push(entry);
+        }
+      }
+      if (!toFlush.length) return;
       const token = localStorage.getItem('veave_token');
-      fetch(`${API_URL}/template-sites/${activeSiteId}/pages/${activePageId}/text`, {
-        method: 'POST', keepalive: true,
-        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-        body: JSON.stringify({ oldText: current.saved, newText: next, ...(current.source ? { source: current.source } : {}) })
-      });
+      for (const item of toFlush) {
+        const sig = `${item.key}|${item.oldText}|${item.newText}`;
+        if (flushedOnUnload.has(sig)) continue;
+        flushedOnUnload.add(sig);
+        fetch(`${API_URL}/template-sites/${item.siteId}/pages/${item.pageId}/text`, {
+          method: 'POST',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ oldText: item.oldText, newText: item.newText, ...(item.source ? { source: item.source } : {}) })
+        });
+      }
     } catch { /* leaving the page: nothing more can be done */ }
   };
+  const resetUnloadFlush = () => { flushedOnUnload.clear(); };
   window.addEventListener('pagehide', flushText);
   window.addEventListener('beforeunload', flushText);
+  window.addEventListener('pageshow', resetUnloadFlush);
 }
-let textSaving = null;
-let textSaveAgain = false;
 
 // What the owner typed, as opposed to what is sent: the studio adds "In section 02 ("Name"): " in front and the page / section context
 // behind the typed text. Both sides are reduced to the typed words (spacing ignored) before they are compared.
@@ -134,63 +175,412 @@ export const useTemplateStudioStore = create((set, get) => ({
   setPagesCollapsed: (value) => { writeUi({ pagesCollapsed: Boolean(value) }); set({ pagesCollapsed: value }); },
   contentCollapsed: readUi().contentCollapsed === true,
   setContentCollapsed: (value) => { writeUi({ contentCollapsed: Boolean(value) }); set({ contentCollapsed: value }); },
-  // A text clicked in the preview: { id, text (as shown now), saved (as last saved in the code), tag, status: 'idle' | 'saving' | 'saved' | 'error', error }.
+  // A text clicked in the preview: { id, text (as shown now), saved (as last confirmed saved on the server), tag, status: 'idle' | 'unsaved' | 'saving' | 'saved' | 'error' | 'conflict', error }.
   // Component identity of the live preview: its pages, sections and components with their source files (see componentRegistry.js).
   componentRegistry: EMPTY_REGISTRY,
   setComponentRegistry: (raw) => set({ componentRegistry: indexRegistry(raw) }),
   selectedText: null,
+  textSaveFailure: null,
   setSelectedText: (item) => {
-    // Picking another text (or none) never loses an edit that was not saved yet.
-    const pending = get().selectedText;
-    if (pending && pending.text.replace(/\s+/g, ' ').trim() !== pending.saved && (!item || item.id !== pending.id)) get().saveSelectedText();
+    const state = get();
+    const prev = state.selectedText;
+    const { activeSiteId, activePageId } = state;
+    // Snapshot any unsaved edit before switching or clearing so the save queue never loses or drops it on blur/close.
+    if (prev && (!item || item.id !== prev.id) && activeSiteId && activePageId) {
+      const prevNext = norm(prev.text);
+      const prevSaved = norm(prev.saved);
+      const prevKey = textKeyOf(activeSiteId, activePageId, prev.id);
+      if (prevNext !== prevSaved && prev.status !== 'error' && prev.status !== 'conflict' && prev.status !== 'saving') {
+        const snapshot = {
+          key: prevKey,
+          id: prev.id,
+          siteId: activeSiteId,
+          pageId: activePageId,
+          oldText: prevSaved,
+          newText: prevNext,
+          source: prev.source || null,
+          tag: prev.tag || '',
+          href: prev.href || '',
+          isLink: Boolean(prev.isLink || prev.tag === 'a' || prev.href),
+          status: 'unsaved',
+          error: null,
+          candidates: null
+        };
+        pendingTextSaves.set(prevKey, snapshot);
+        get().saveSelectedText();
+      } else if (prev.status === 'error' || prev.status === 'conflict') {
+        const failed = pendingTextSaves.get(prevKey) || {
+          key: prevKey,
+          id: prev.id,
+          siteId: activeSiteId,
+          pageId: activePageId,
+          oldText: prevSaved,
+          newText: prevNext,
+          source: prev.source || null,
+          tag: prev.tag || '',
+          href: prev.href || '',
+          isLink: Boolean(prev.isLink || prev.tag === 'a' || prev.href),
+          status: prev.status,
+          error: prev.error || 'The text could not be saved.',
+          candidates: prev.candidates || null
+        };
+        pendingTextSaves.set(prevKey, failed);
+        set({ textSaveFailure: failed });
+      }
+    }
     clearTimeout(textSaveTimer);
-    set({ selectedText: item ? { ...item, saved: item.text, status: 'idle', error: null } : null });
+    if (!item) {
+      set({ selectedText: null });
+      return;
+    }
+    if (prev && item.id === prev.id) {
+      set({
+        selectedText: {
+          ...prev,
+          tag: item.tag || prev.tag,
+          href: item.href !== undefined ? item.href : prev.href,
+          isLink: item.isLink !== undefined ? item.isLink : prev.isLink,
+          source: item.source || prev.source
+        }
+      });
+      return;
+    }
+    const nextKey = textKeyOf(activeSiteId, activePageId, item.id);
+    const pending = activeSiteId && activePageId ? pendingTextSaves.get(nextKey) : null;
+    if (pending) {
+      set({
+        selectedText: {
+          ...item,
+          text: item.text !== undefined ? item.text : pending.newText,
+          saved: pending.oldText,
+          status: pending.status,
+          error: pending.error || null,
+          candidates: pending.candidates || null
+        },
+        ...(state.textSaveFailure?.key === nextKey ? { textSaveFailure: null } : {})
+      });
+      return;
+    }
+    const baseline = activeSiteId && activePageId ? savedBaselineById.get(nextKey) : null;
+    if (baseline && baseline.previewKey === state.previewKey) {
+      const normalizedItem = norm(item.text);
+      const normalizedSaved = norm(baseline.saved);
+      set({
+        selectedText: {
+          ...item,
+          saved: normalizedSaved,
+          status: normalizedItem === normalizedSaved ? 'saved' : 'unsaved',
+          error: null,
+          candidates: null
+        }
+      });
+      return;
+    }
+    set({ selectedText: { ...item, saved: norm(item.text), status: 'idle', error: null, candidates: null } });
   },
   // Typing in the Content column: the preview changes at once, and the code is saved shortly after typing stops.
   // Typing straight in the preview (echo: false): the page already shows the text, so it is not sent back (that would move the caret).
   editSelectedText: (text, { echo = true } = {}) => {
-    const current = get().selectedText;
+    const { selectedText: current, activeSiteId, activePageId, textSaveFailure } = get();
     if (!current) return;
-    set({ selectedText: { ...current, text, status: 'idle', error: null } });
-    if (echo) window.dispatchEvent(new CustomEvent('studio-text-set', { detail: { id: current.id, text } }));
+    flushedOnUnload.clear();
+    const next = norm(text);
+    const saved = norm(current.saved);
+    const changed = next !== saved;
+    const status = changed ? 'unsaved' : 'idle';
+    const key = textKeyOf(activeSiteId, activePageId, current.id);
+    if (activeSiteId && activePageId) {
+      if (changed) {
+        pendingTextSaves.set(key, {
+          key,
+          id: current.id,
+          siteId: activeSiteId,
+          pageId: activePageId,
+          oldText: saved,
+          newText: next,
+          source: current.source || null,
+          tag: current.tag || '',
+          href: current.href || '',
+          isLink: Boolean(current.isLink || current.tag === 'a' || current.href),
+          status,
+          error: null,
+          candidates: null
+        });
+      } else {
+        pendingTextSaves.delete(key);
+      }
+    }
+    set({
+      selectedText: { ...current, text, status, error: null, candidates: null },
+      ...(textSaveFailure?.key === key ? { textSaveFailure: null } : {})
+    });
+    if (echo && typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('studio-text-set', { detail: { id: current.id, text } }));
+    }
     clearTimeout(textSaveTimer);
-    textSaveTimer = setTimeout(() => get().saveSelectedText(), 900);
+    if (changed && next) {
+      textSaveTimer = setTimeout(() => get().saveSelectedText(), 900);
+    }
   },
-  // Saves go one after another: a second save that starts while the first is still running would look for the old text in the code,
-  // which the first save has just replaced, and wrongly report "Not saved".
+  // Deletes the selected text or link element from the page without AI.
+  deleteSelectedText: async () => {
+    clearTimeout(textSaveTimer);
+    const { selectedText: current, activeSiteId, activePageId } = get();
+    if (!current || !activeSiteId || !activePageId) return false;
+    if (textSaving) await textSaving.catch(() => {});
+    const now = get().selectedText;
+    if (!now || now.id !== current.id) return false;
+    const saved = norm(now.saved);
+    if (!saved) return false;
+    const key = textKeyOf(activeSiteId, activePageId, now.id);
+    pendingTextSaves.set(key, {
+      key,
+      id: now.id,
+      siteId: activeSiteId,
+      pageId: activePageId,
+      oldText: saved,
+      newText: '',
+      source: now.source || null,
+      tag: now.tag || '',
+      href: now.href || '',
+      isLink: Boolean(now.isLink || now.tag === 'a' || now.href),
+      status: 'unsaved',
+      error: null,
+      candidates: null
+    });
+    set({ selectedText: { ...now, text: '', status: 'unsaved', error: null, candidates: null } });
+    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('studio-text-set', { detail: { id: now.id, text: '' } }));
+    }
+    await get().saveSelectedText();
+    return !get().selectedText;
+  },
+  // Saves go one after another using queued snapshots so edits during an in-flight request never disappear and failed saves never wedge subsequent edits.
   saveSelectedText: async () => {
     clearTimeout(textSaveTimer);
-    if (textSaving) { textSaveAgain = true; return textSaving; }
+    const { selectedText: current, activeSiteId, activePageId } = get();
+    if (current && activeSiteId && activePageId) {
+      const next = norm(current.text);
+      const saved = norm(current.saved);
+      const key = textKeyOf(activeSiteId, activePageId, current.id);
+      if (next !== saved && current.status !== 'error' && current.status !== 'conflict' && current.status !== 'saving') {
+        pendingTextSaves.set(key, {
+          key, id: current.id, siteId: activeSiteId, pageId: activePageId,
+          oldText: saved, newText: next, source: current.source || null,
+          tag: current.tag || '', href: current.href || '',
+          isLink: Boolean(current.isLink || current.tag === 'a' || current.href),
+          status: 'unsaved', error: null, candidates: null
+        });
+      }
+    }
+    if (textSaving) {
+      if (findNextQueuedTextSave()) textSaveAgain = true;
+      return textSaving;
+    }
+    if (!findNextQueuedTextSave()) return null;
     textSaving = (async () => {
-      do {
+      for (let pass = 0; pass < 50; pass += 1) {
         textSaveAgain = false;
-        const { selectedText: current, activeSiteId, activePageId } = get();
-        if (!current || !activeSiteId || !activePageId) break;
-        const next = current.text.replace(/\s+/g, ' ').trim();
-        if (!next || next === current.saved) { if (!next) set({ selectedText: { ...current, status: 'error', error: 'The text cannot be empty.' } }); break; }
-        set({ selectedText: { ...current, status: 'saving', error: null } });
+        const entry = findNextQueuedTextSave();
+        if (!entry) break;
+        const snapshot = {
+          key: entry.key,
+          id: entry.id,
+          siteId: entry.siteId,
+          pageId: entry.pageId,
+          oldText: entry.oldText,
+          newText: entry.newText,
+          isLink: Boolean(entry.isLink || entry.tag === 'a' || entry.href),
+          source: entry.source || null
+        };
+        pendingTextSaves.set(snapshot.key, { ...entry, status: 'saving', error: null, candidates: null });
+        const selBefore = get().selectedText;
+        if (selBefore && textKeyOf(snapshot.siteId, snapshot.pageId, selBefore.id) === snapshot.key) {
+          set({ selectedText: { ...selBefore, status: 'saving', error: null, candidates: null } });
+        }
         try {
           // The clicked element's place in the code tells the server which one it is when the same text appears more than once.
-          await templateSiteService.editText(activeSiteId, activePageId, { oldText: current.saved, newText: next, ...(current.source ? { source: current.source } : {}) });
-          const now = get().selectedText;
-          if (now && now.id === current.id) set({ selectedText: { ...now, saved: next, status: now.text.replace(/\s+/g, ' ').trim() === next ? 'saved' : 'idle' } });
+          const res = await templateSiteService.editText(snapshot.siteId, snapshot.pageId, {
+            oldText: snapshot.oldText,
+            newText: snapshot.newText,
+            ...(snapshot.source ? { source: snapshot.source } : {})
+          });
+          if (!res?.data?.success || res.data.changed === false) {
+            throw new Error('The server did not confirm that this text change was saved.');
+          }
+          flushedOnUnload.delete(`${snapshot.key}|${snapshot.oldText}|${snapshot.newText}`);
+          if (!snapshot.newText) {
+            savedBaselineById.delete(snapshot.key);
+            pendingTextSaves.delete(snapshot.key);
+            const nowSel = get().selectedText;
+            const matchesActive = Boolean(nowSel && textKeyOf(snapshot.siteId, snapshot.pageId, nowSel.id) === snapshot.key);
+            if (matchesActive && typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('studio-text-clear'));
+            }
+            set((state) => ({
+              previewKey: state.previewKey + 1,
+              ...(matchesActive ? { selectedText: null } : {}),
+              ...(state.textSaveFailure?.key === snapshot.key ? { textSaveFailure: null } : {})
+            }));
+            get().loadRevisions?.(snapshot.pageId);
+            get().flash?.('success', snapshot.isLink ? 'The link was deleted.' : 'The text was deleted.');
+          } else {
+            savedBaselineById.set(snapshot.key, { saved: snapshot.newText, previewKey: get().previewKey });
+            const latest = pendingTextSaves.get(snapshot.key);
+            if (latest && latest.newText === snapshot.newText && latest.oldText === snapshot.oldText) {
+              pendingTextSaves.delete(snapshot.key);
+            } else if (latest) {
+              const hasMore = latest.newText !== snapshot.newText;
+              pendingTextSaves.set(snapshot.key, {
+                ...latest,
+                oldText: snapshot.newText,
+                status: hasMore ? 'unsaved' : 'idle',
+                error: null
+              });
+            }
+            const nowSel = get().selectedText;
+            if (nowSel && textKeyOf(snapshot.siteId, snapshot.pageId, nowSel.id) === snapshot.key) {
+              const matchesSaved = norm(nowSel.text) === snapshot.newText;
+              set({
+                selectedText: {
+                  ...nowSel,
+                  saved: snapshot.newText,
+                  status: matchesSaved ? 'saved' : 'unsaved',
+                  error: null,
+                  candidates: null
+                },
+                ...(get().textSaveFailure?.key === snapshot.key ? { textSaveFailure: null } : {})
+              });
+            } else if (get().textSaveFailure?.key === snapshot.key) {
+              set({ textSaveFailure: null });
+            }
+          }
         } catch (error) {
-          const now = get().selectedText;
+          const conflict = isConflictError(error);
           const places = error?.response?.data?.error?.details?.candidates;
-          if (now && now.id === current.id) set({ selectedText: { ...now, status: 'error', error: serverReason(error, 'The text could not be saved.'), candidates: Array.isArray(places) && places.length ? { items: places, kind: 'edit' } : null } });
-          break;
+          const hasPlaces = Array.isArray(places) && places.length > 0;
+          const message = conflict
+            ? serverReason(error, 'This page was changed elsewhere. Reload the preview before saving again.')
+            : serverReason(error, 'The text could not be saved.');
+          const candidates = hasPlaces ? { items: places, kind: 'edit' } : null;
+          const failStatus = conflict ? 'conflict' : 'error';
+          const latest = pendingTextSaves.get(snapshot.key);
+          if (!latest || latest.newText === snapshot.newText) {
+            const failedEntry = {
+              ...(latest || entry),
+              status: failStatus,
+              error: message,
+              candidates
+            };
+            pendingTextSaves.set(snapshot.key, failedEntry);
+            const nowSel = get().selectedText;
+            if (nowSel && textKeyOf(snapshot.siteId, snapshot.pageId, nowSel.id) === snapshot.key) {
+              set({
+                selectedText: { ...nowSel, status: failStatus, error: message, candidates },
+                ...(get().textSaveFailure?.key === snapshot.key ? { textSaveFailure: null } : {})
+              });
+            } else {
+              set({ textSaveFailure: failedEntry });
+            }
+          }
         }
-      } while (textSaveAgain);
-    })().finally(() => { textSaving = null; });
+        if (!textSaveAgain && !findNextQueuedTextSave()) break;
+      }
+    })().finally(() => {
+      textSaving = null;
+      textSaveAgain = false;
+      if (findNextQueuedTextSave()) {
+        queueMicrotask(() => { get().saveSelectedText(); });
+      }
+    });
     return textSaving;
+  },
+  flushPendingTextSaves: async () => {
+    await get().saveSelectedText();
+  },
+  retryTextSave: async (targetKey = null) => {
+    const state = get();
+    const cur = state.selectedText;
+    const key = targetKey
+      || (cur && (cur.status === 'error' || cur.status === 'conflict') ? textKeyOf(state.activeSiteId, state.activePageId, cur.id) : null)
+      || state.textSaveFailure?.key;
+    if (!key) return;
+    const entry = pendingTextSaves.get(key) || (state.textSaveFailure?.key === key ? state.textSaveFailure : null);
+    if (entry && entry.newText !== undefined && entry.newText !== entry.oldText) {
+      pendingTextSaves.set(key, { ...entry, status: 'unsaved', error: null, candidates: null });
+    }
+    if (cur && textKeyOf(state.activeSiteId, state.activePageId, cur.id) === key) {
+      set({
+        selectedText: { ...cur, status: 'unsaved', error: null, candidates: null },
+        ...(state.textSaveFailure?.key === key ? { textSaveFailure: null } : {})
+      });
+    } else if (state.textSaveFailure?.key === key) {
+      set({ textSaveFailure: null });
+    }
+    await get().saveSelectedText();
+  },
+  revertSelectedText: (targetKey = null) => {
+    clearTimeout(textSaveTimer);
+    const state = get();
+    const cur = state.selectedText;
+    const activeKey = cur && state.activeSiteId && state.activePageId
+      ? textKeyOf(state.activeSiteId, state.activePageId, cur.id)
+      : null;
+    const key = targetKey || activeKey || state.textSaveFailure?.key;
+    if (!key) return;
+    const entry = pendingTextSaves.get(key) || (state.textSaveFailure?.key === key ? state.textSaveFailure : null);
+    const revertId = entry?.id || cur?.id;
+    const revertText = entry ? entry.oldText : norm(cur?.saved);
+    pendingTextSaves.delete(key);
+    if (entry?.siteId && entry?.pageId && revertId) {
+      savedBaselineById.set(key, { saved: revertText, previewKey: state.previewKey });
+    }
+    if (revertId && typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('studio-text-set', { detail: { id: revertId, text: revertText } }));
+    }
+    if (cur && activeKey === key) {
+      set({
+        selectedText: { ...cur, text: revertText, saved: revertText, status: 'idle', error: null, candidates: null },
+        ...(state.textSaveFailure?.key === key ? { textSaveFailure: null } : {})
+      });
+    } else if (state.textSaveFailure?.key === key) {
+      set({ textSaveFailure: null });
+    }
+  },
+  reloadAfterTextConflict: (targetKey = null) => {
+    clearTimeout(textSaveTimer);
+    const state = get();
+    const key = targetKey
+      || (state.selectedText && state.activeSiteId && state.activePageId ? textKeyOf(state.activeSiteId, state.activePageId, state.selectedText.id) : null)
+      || state.textSaveFailure?.key;
+    if (key) pendingTextSaves.delete(key);
+    for (const [k] of savedBaselineById.entries()) {
+      if (state.activeSiteId && state.activePageId && k.startsWith(`${state.activeSiteId}:${state.activePageId}:`)) {
+        savedBaselineById.delete(k);
+      }
+    }
+    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('studio-text-clear'));
+    }
+    set((prev) => ({ selectedText: null, textSaveFailure: null, previewKey: prev.previewKey + 1 }));
+  },
+  clearSavedTextBaselines: () => {
+    savedBaselineById.clear();
   },
   // The same text is written in several places: the owner picked the one meant, so the change (or link) is tried again for exactly that place.
   chooseTextPlace: async (place) => {
-    const current = get().selectedText;
+    const { selectedText: current, activeSiteId, activePageId } = get();
     if (!current?.candidates) return;
     const { kind, url } = current.candidates;
-    set({ selectedText: { ...current, source: { file: place.file, line: place.line }, candidates: null, status: 'idle', error: null } });
-    if (kind === 'link') await get().saveTextLink(url); else await get().saveSelectedText();
+    const source = { file: place.file, line: place.line };
+    const key = textKeyOf(activeSiteId, activePageId, current.id);
+    const existing = pendingTextSaves.get(key);
+    if (existing) {
+      pendingTextSaves.set(key, { ...existing, source, candidates: null, status: 'unsaved', error: null });
+    }
+    set({ selectedText: { ...current, source, candidates: null, status: kind === 'link' ? 'idle' : 'unsaved', error: null } });
+    if (kind === 'link') await get().saveTextLink(url);
+    else await get().saveSelectedText();
   },
   // The words highlighted inside the selected text, so a link can go on just those.
   setSelectedPart: (part) => { const current = get().selectedText; if (current && current.part !== part) set({ selectedText: { ...current, part } }); },
@@ -198,17 +588,21 @@ export const useTemplateStudioStore = create((set, get) => ({
   saveTextLink: async (url) => {
     const { selectedText: current, activeSiteId, activePageId } = get();
     if (!current || !activeSiteId || !activePageId) return false;
+    if (!norm(current.text)) {
+      get().flash('error', url ? 'Enter or restore the text before adding a link.' : 'Restore the text first to remove only the link, or click Delete to remove it from the page.');
+      return false;
+    }
     // A pending text change is saved first so the server finds the text it expects.
     await get().saveSelectedText();
     const now = get().selectedText;
     if (!now) return false;
-    // A failed text change stays marked as an error; only a text that still differs from the saved one stops the link.
-    if (now.status === 'error' && now.text.replace(/\s+/g, ' ').trim() !== now.saved) { get().flash('error', 'The change to the text could not be saved, so the link was not added. Put the text back as it was, or fix the problem shown above, and press Apply again.'); return false; }
+    // A failed or conflicted text change stays marked as an error; only a text that still differs from the saved one stops the link.
+    if ((now.status === 'error' || now.status === 'conflict') && norm(now.text) !== norm(now.saved)) { get().flash('error', 'The change to the text could not be saved, so the link was not added. Put the text back as it was, or fix the problem shown above, and press Apply again.'); return false; }
     try {
       await templateSiteService.setTextLink(activeSiteId, activePageId, { text: now.saved, part: now.part || '', url, ...(now.source ? { source: now.source } : {}) });
       set((state) => ({ previewKey: state.previewKey + 1, selectedText: null }));
       get().loadRevisions(activePageId);
-      get().flash('success', url ? `Link added: “${String(now.part || now.saved).slice(0, 40)}” now goes to ${url}. Switch off “Editing text” and click it to try it.` : 'The link was removed.');
+      get().flash('success', url ? `Link saved: “${String(now.part || now.saved).slice(0, 40)}” now goes to ${url}.` : 'The link was removed.');
       return true;
     } catch (error) {
       const places = error?.response?.data?.error?.details?.candidates;
@@ -286,7 +680,11 @@ export const useTemplateStudioStore = create((set, get) => ({
   selectSite: async (siteId, { restore = false } = {}) => {
     if (!siteId) return;
     get().stopPolling();
-    set({ documentReview: null, versionsOpen: false, compareState: null, branches: [], versionHistory: { entries: [], versions: [], dirty: false, loaded: false, loading: false, error: null, filter: 'all' }, activeSiteId: siteId, siteLoading: true, siteError: null, job: null, jobPageId: null, revisions: [], revisionPreview: null, images: [], imagesLoaded: false, imagesError: null, uploads: [], pageSections: {}, sectionsError: {}, sectionsLoading: false, editedPageIds: {}, componentRegistry: EMPTY_REGISTRY, ...loadWork(siteId) });
+    clearTimeout(textSaveTimer);
+    pendingTextSaves.clear();
+    savedBaselineById.clear();
+    flushedOnUnload.clear();
+    set({ selectedText: null, textSaveFailure: null, documentReview: null, versionsOpen: false, compareState: null, branches: [], versionHistory: { entries: [], versions: [], dirty: false, loaded: false, loading: false, error: null, filter: 'all' }, activeSiteId: siteId, siteLoading: true, siteError: null, job: null, jobPageId: null, revisions: [], revisionPreview: null, images: [], imagesLoaded: false, imagesError: null, uploads: [], pageSections: {}, sectionsError: {}, sectionsLoading: false, editedPageIds: {}, componentRegistry: EMPTY_REGISTRY, ...loadWork(siteId) });
     uploadAbort?.abort();
     uploadRun = null;
     try {
@@ -393,7 +791,10 @@ export const useTemplateStudioStore = create((set, get) => ({
       await templateSiteService.deleteSite(siteId);
       if (get().activeSiteId === siteId) {
         get().stopPolling();
-        set({ activeSiteId: null, site: null, pages: [], activePageId: null, job: null, revisions: [] });
+        clearTimeout(textSaveTimer);
+        pendingTextSaves.clear();
+        savedBaselineById.clear();
+        set({ activeSiteId: null, site: null, pages: [], activePageId: null, job: null, revisions: [], selectedText: null, textSaveFailure: null });
         try { localStorage.removeItem(STORAGE_KEY); } catch { /* ignore */ }
       }
       await get().loadSites();
@@ -418,7 +819,7 @@ export const useTemplateStudioStore = create((set, get) => ({
   selectPage: (pageId) => {
     if (get().activePageId === pageId) return;
     get().setSelectedText(null);
-    set({ activePageId: pageId, revisions: [], revisionPreview: null, selectedText: null });
+    set({ activePageId: pageId, revisions: [], revisionPreview: null, selectedText: null, textSaveFailure: null });
     remember(get());
     const siteId = get().activeSiteId;
     if (siteId) get().loadSections(pageId); // also lets the server remember the last page
@@ -481,7 +882,7 @@ export const useTemplateStudioStore = create((set, get) => ({
   // `typed` is what the owner wrote in the box. `instruction` is what is sent (the typed text plus the page and section context the studio
   // adds), so the two differ; the box is cleared by comparing with `typed`.
   // `focusSource`: where the section the owner opened is written (component identity), so the server places it by code, not by name.
-  regenerate: async (instruction, attachments = [], focusSection = '', typed = null, focusSource = null) => {
+  regenerate: async (instruction, attachments = [], focusSection = '', typed = null, focusSource = null, focusSections = null) => {
     const { activeSiteId: siteId, activePageId: pageId } = get();
     if (!siteId || !pageId) return false;
     // A second click while the first request is on its way would start a second job (each request has its own key).
@@ -489,7 +890,7 @@ export const useTemplateStudioStore = create((set, get) => ({
     get().setBusy('regenerate', true);
     try {
       const res = await templateSiteService.regeneratePage(siteId, pageId, { instruction, attachments, ...(focusSection ? { focusSection } : {}), ...(focusSource ? { focusSource } : {}), idempotencyKey: `regen-${pageId}-${Date.now()}` });
-      set((state) => ({ lastRequest: { pageId, instruction, attachments, focusSection, focusSource, typed: typed === null ? null : String(typed) }, job: res.data.job, jobPageId: pageId, pages: state.pages.map((page) => (page.id === pageId ? { ...page, status: 'generating', lastError: null } : page)) }));
+      set((state) => ({ lastRequest: { pageId, instruction, attachments, focusSection, focusSource, ...(Array.isArray(focusSections) && focusSections.length ? { focusSections } : {}), typed: typed === null ? null : String(typed) }, job: res.data.job, jobPageId: pageId, pages: state.pages.map((page) => (page.id === pageId ? { ...page, status: 'generating', lastError: null } : page)) }));
       get().followJob(res.data.job.id);
       useJobNoticeStore.getState().showStarted(JOB_LABELS['page-regenerate'], res.data.job.estimate);
       return true;

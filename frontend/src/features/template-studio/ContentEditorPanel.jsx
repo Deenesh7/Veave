@@ -11,7 +11,7 @@ import DocumentUpdateReview from './DocumentUpdateReview';
 import DocumentPanel from './DocumentPanel';
 import { sectionOutline } from './sectionOutline';
 import { calmMessage, templateSiteService } from '../../services/templateSiteService';
-import { parseYouTubeUrl, pagePhotos, numberPrefix, expandSectionNumbers, tickedNumbers, tickedIds, withContextWithin } from './panelLogic';
+import { parseYouTubeUrl, pagePhotos, numberPrefix, expandSectionNumbers, tickedNumbers, tickedIds, withContextWithin, resolveBusySections } from './panelLogic';
 
 const STEP = { queued: 'Waiting to start', processing: 'Writing the page', validating: 'Building the site and testing every page', repairing: 'Fixing a problem the checks found', committing: 'Saving the new version', completed: 'Saved', failed: 'Failed', cancelled: 'Cancelled' };
 const TERMINAL = ['completed', 'failed', 'cancelled'];
@@ -63,7 +63,8 @@ export default function ContentEditorPanel({ className = '' }) {
   if (job && barRef.current.id !== job.id) barRef.current = { id: job.id, value: 0 };
   const barValue = job ? (barRef.current.value = Math.max(barRef.current.value, Number(job.progress) || 0)) : 0;
   const mine = job && (job.pageId === activePageId || !job.pageId);
-  const focusName = job && job.pageId && lastRequest && lastRequest.pageId === job.pageId ? String(lastRequest.focusSection || '').trim() : '';
+  const hasSamePageReq = Boolean(job && job.pageId && lastRequest && lastRequest.pageId === job.pageId);
+  const focusName = String((hasSamePageReq ? lastRequest.focusSection : '') || job?.focusSection || '').trim();
   const chosen = (activePageId && selection[activePageId]) || {};
   const chosenImages = pagePhotos(chosen, images).ids;
   const uploading = uploads.some((item) => item.status === 'queued' || item.status === 'uploading');
@@ -142,7 +143,7 @@ export default function ContentEditorPanel({ className = '' }) {
   useEffect(() => { setLiftedSec(null); }, [activePageId, resetKey]);
   const isLifted = (sec) => Boolean(liftedSec && ((liftedSec.domId && sec.domId === liftedSec.domId) || (liftedSec.name && String(sec.name || '').replace(/\s+/g, ' ').trim().toLowerCase() === liftedSec.name.toLowerCase())));
   const editSectionTexts = (sec, idx) => {
-    sectionAction('studio-section-lift', sec);
+    sectionAction('studio-section-open', sec);
     if (!isLifted(sec)) window.dispatchEvent(new CustomEvent('studio-scroll-section', { detail: { id: sec.id, name: sec.name, domId: sec.domId || null, order: sec.order, index: idx, total: sections.length } }));
   };
   const deleteSection = (section) => { if (!running && activePageId) setRemoving(section); };
@@ -181,14 +182,19 @@ export default function ContentEditorPanel({ className = '' }) {
   const foldMenu = () => { const store = useTemplateStudioStore.getState(); if (!store.appSidebarHidden) store.setAppSidebarHidden(true); if (!store.pagesCollapsed) store.setPagesCollapsed(true); };
 
   const selectedText = useTemplateStudioStore((state) => state.selectedText);
+  const textSaveFailure = useTemplateStudioStore((state) => state.textSaveFailure);
   const editSelectedText = useTemplateStudioStore((state) => state.editSelectedText);
+  const deleteSelectedText = useTemplateStudioStore((state) => state.deleteSelectedText);
   const saveSelectedText = useTemplateStudioStore((state) => state.saveSelectedText);
   const setSelectedText = useTemplateStudioStore((state) => state.setSelectedText);
   const chooseTextPlace = useTemplateStudioStore((state) => state.chooseTextPlace);
   const saveTextLink = useTemplateStudioStore((state) => state.saveTextLink);
+  const retryTextSave = useTemplateStudioStore((state) => state.retryTextSave);
+  const revertSelectedText = useTemplateStudioStore((state) => state.revertSelectedText);
+  const reloadAfterTextConflict = useTemplateStudioStore((state) => state.reloadAfterTextConflict);
   const [linkUrl, setLinkUrl] = useState('');
   const [linkBusy, setLinkBusy] = useState(false);
-  useEffect(() => { setLinkUrl(selectedText?.href || ''); }, [selectedText?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setLinkUrl(selectedText?.href || ''); }, [selectedText?.id, selectedText?.href]);
   const applyLink = async (url) => { setLinkBusy(true); try { await saveTextLink(url); } finally { setLinkBusy(false); } };
   // The texts of the section (or header, menu, footer) whose pen was clicked in the preview, listed under the editor so each can be picked and edited.
   const [barTexts, setBarTexts] = useState(null);
@@ -199,7 +205,7 @@ export default function ContentEditorPanel({ className = '' }) {
     return () => window.removeEventListener('studio-edit-texts', onTexts);
   }, []);
   useEffect(() => { setBarTexts(null); }, [previewKey, activePageId]);
-  const closeSelectedText = () => { if (selectedText) { saveSelectedText(); window.dispatchEvent(new CustomEvent('studio-text-clear')); setSelectedText(null); } };
+  const closeSelectedText = () => { if (selectedText) { window.dispatchEvent(new CustomEvent('studio-text-clear')); setSelectedText(null); } };
   const TAG_LABEL = { h1: 'Heading', h2: 'Heading', h3: 'Heading', h4: 'Heading', h5: 'Heading', h6: 'Heading', p: 'Paragraph', a: 'Link', button: 'Button', li: 'List item', label: 'Label', blockquote: 'Quote', figcaption: 'Caption' };
 
   const attachmentsNow = () => chosenImages.map((id) => ({ path: images.find((image) => image.id === id).path, placement: chosen[id].placement, note: chosen[id].note }));
@@ -249,7 +255,8 @@ export default function ContentEditorPanel({ className = '' }) {
     const withContext = await addPageContext(instructionText);
     // The picked text's place in the code (file, line, component chain) goes with it, so "this", "that" and "the one above" are read
     // against exactly that element.
-    if (await regenerate(withContext, attachmentsNow(), sent.focus, text, picked?.source || null)) { clearSelection(); setChecked([]); }
+    const focusTargets = checkedNumbers.map((n) => sections[n - 1]).filter(Boolean).map((item) => ({ id: item.id, name: item.name, domId: item.domId || null, index: sections.indexOf(item), total: sections.length }));
+    if (await regenerate(withContext, attachmentsNow(), sent.focus, text, picked?.source || null, focusTargets)) { clearSelection(); setChecked([]); }
   };
 
   const readSectionHtml = (section, { whole = false } = {}) => new Promise((resolve) => {
@@ -335,17 +342,65 @@ export default function ContentEditorPanel({ className = '' }) {
               <SectionTitle><Type className="mr-1 inline h-3 w-3 align-[-2px]" />Text in the page</SectionTitle>
               {selectedText ? <button type="button" onClick={closeSelectedText} aria-label="Done editing this text" className="rounded p-0.5 hover:bg-[#EFEBE1]"><X className="h-3 w-3" /></button> : null}
             </div>
-            {selectedText ? (
+            {textSaveFailure && (!selectedText || textSaveFailure.id !== selectedText.id) ? (
+              <div role="alert" className="mb-2 rounded-md border border-[#E6B8AF] bg-[#FDF4F2] p-2.5 text-[11px] text-[#7D3529]">
+                <p className="font-semibold">{textSaveFailure.status === 'conflict' ? 'Conflict — reload required' : 'Save failed'}</p>
+                {textSaveFailure.newText ? <p className="mt-0.5 truncate text-[#5C564B]">“{textSaveFailure.newText}”</p> : <p className="mt-0.5 truncate text-[#5C564B]">Delete “{textSaveFailure.oldText}”</p>}
+                <p className="mt-0.5">{textSaveFailure.error}</p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {textSaveFailure.status === 'conflict' ? (
+                    <button type="button" onClick={() => reloadAfterTextConflict(textSaveFailure.key)} className="rounded border border-[#D49B90] bg-white px-2 py-0.5 font-medium text-[#7D3529] hover:bg-[#FAF0EE]">Reload preview</button>
+                  ) : null}
+                  {textSaveFailure.newText !== textSaveFailure.oldText ? (
+                    <button type="button" disabled={running} onClick={() => retryTextSave(textSaveFailure.key)} className="rounded border border-[#D49B90] bg-white px-2 py-0.5 font-medium text-[#7D3529] hover:bg-[#FAF0EE] disabled:opacity-50">Retry</button>
+                  ) : null}
+                  <button type="button" onClick={() => revertSelectedText(textSaveFailure.key)} className="rounded border border-[#E2DCCF] bg-white px-2 py-0.5 font-medium text-[#2B2823] hover:bg-[#EFEBE1]">Revert preview</button>
+                </div>
+              </div>
+            ) : null}
+            {selectedText ? (() => {
+              const isLink = Boolean(selectedText.href || selectedText.isLink || selectedText.tag === 'a');
+              const normalizedText = selectedText.text.replace(/\s+/g, ' ').trim();
+              const emptyEdit = !normalizedText;
+              const canRemoveLink = Boolean((selectedText.href || selectedText.isLink || selectedText.tag === 'a') && !selectedText.part);
+              const clearingExistingLink = Boolean(selectedText.href && !selectedText.part && !linkUrl.trim());
+              return (
               <div>
-                <div className={`mb-1.5 flex items-center justify-between text-[11px] ${muted}`}>
-                  <span className="rounded-full bg-[#E8F0E8] px-2 py-0.5 font-medium text-[#3F5E41]" title={selectedText.source ? `${selectedText.source.component ? `${selectedText.source.component} · ` : ''}${selectedText.source.file}:${selectedText.source.line}` : undefined}>{TAG_LABEL[selectedText.tag] || 'Text'}{selectedText.source?.component ? ` · ${selectedText.source.component}` : ''}</span>
-                  <span role="status" aria-live="polite" className="flex items-center gap-1">
-                    {selectedText.status === 'saving' ? <><Loader2 className="h-3 w-3 animate-spin" />Saving…</> : selectedText.status === 'saved' ? <><Check className="h-3 w-3 text-[#5E7B5F]" />Saved</> : selectedText.status === 'error' ? <span className="text-[#A4493A]">Couldn’t save this change</span> : selectedText.text.replace(/\s+/g, ' ').trim() !== selectedText.saved ? 'Editing…' : null}
-                  </span>
+                <div className={`mb-1.5 flex items-center justify-between gap-2 text-[11px] ${muted}`}>
+                  <span className="rounded-full bg-[#E8F0E8] px-2 py-0.5 font-medium text-[#3F5E41]" title={selectedText.source ? `${selectedText.source.component ? `${selectedText.source.component} · ` : ''}${selectedText.source.file}:${selectedText.source.line}` : undefined}>{isLink ? 'Link' : (TAG_LABEL[selectedText.tag] || 'Text')}{selectedText.source?.component ? ` · ${selectedText.source.component}` : ''}</span>
+                  <div className="flex items-center gap-2">
+                    <span role="status" aria-live="polite" className="flex items-center gap-1">
+                      {selectedText.status === 'saving' ? (
+                        <><Loader2 className="h-3 w-3 animate-spin" />Saving…</>
+                      ) : selectedText.status === 'saved' ? (
+                        <><Check className="h-3 w-3 text-[#5E7B5F]" />Saved</>
+                      ) : selectedText.status === 'conflict' ? (
+                        <span className="font-medium text-[#A4493A]">Conflict</span>
+                      ) : selectedText.status === 'error' ? (
+                        <span className="font-medium text-[#A4493A]">Save failed</span>
+                      ) : selectedText.status === 'unsaved' || normalizedText !== selectedText.saved ? (
+                        <span className="font-medium text-[#8C6A2E]">Unsaved</span>
+                      ) : null}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={running || linkBusy || selectedText.status === 'saving'}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => deleteSelectedText()}
+                      title={isLink ? 'Delete this link from the page' : 'Delete this text from the page'}
+                      aria-label={isLink ? 'Delete link from page' : 'Delete text from page'}
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[#A4493A] transition hover:bg-[#F6E6E2] disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>{isLink ? 'Delete link' : 'Delete'}</span>
+                    </button>
+                  </div>
                 </div>
                 <textarea
                   aria-label="Text of the selected element" value={selectedText.text} disabled={running} rows={Math.min(8, Math.max(2, Math.ceil(selectedText.text.length / 38)))}
-                  onChange={(event) => editSelectedText(event.target.value)} onBlur={saveSelectedText} maxLength={2000}
+                  onChange={(event) => editSelectedText(event.target.value)}
+                  onBlur={() => { if (normalizedText && (selectedText.status === 'unsaved' || (selectedText.status === 'idle' && normalizedText !== selectedText.saved))) saveSelectedText(); }}
+                  maxLength={2000}
                   className={`${inputClass} resize-y px-3 py-2 text-sm leading-relaxed`}
                 />
                 {selectedText.status === 'error' && selectedText.candidates ? (
@@ -361,21 +416,56 @@ export default function ContentEditorPanel({ className = '' }) {
                         </li>
                       ))}
                     </ul>
+                    <div className="mt-2 flex gap-1.5">
+                      <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => revertSelectedText()} className="rounded border border-[#E2DCCF] bg-white px-2 py-0.5 font-medium text-[#2B2823] hover:bg-[#EFEBE1]">Revert preview</button>
+                    </div>
                   </div>
-                ) : selectedText.status === 'error' && selectedText.error ? <p role="alert" className="mt-1.5 rounded-md border border-[#E2DCCF] bg-[#FBF9F4] p-2 text-[11px] text-[#5C564B]">{selectedText.error}</p> : <p className={`mt-1.5 text-[11px] ${muted}`}>The page changes as you type and the change is saved to the site.</p>}
+                ) : (selectedText.status === 'conflict' || selectedText.status === 'error') && selectedText.error ? (
+                  <div role="alert" className="mt-1.5 rounded-md border border-[#E6B8AF] bg-[#FDF4F2] p-2 text-[11px] text-[#7D3529]">
+                    <p>{selectedText.error}</p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {selectedText.status === 'conflict' ? (
+                        <button type="button" onClick={() => reloadAfterTextConflict()} className="rounded border border-[#D49B90] bg-white px-2 py-0.5 font-medium text-[#7D3529] hover:bg-[#FAF0EE]">Reload preview</button>
+                      ) : null}
+                      {normalizedText !== selectedText.saved ? (
+                        <button type="button" disabled={running} onClick={() => retryTextSave()} className="rounded border border-[#D49B90] bg-white px-2 py-0.5 font-medium text-[#7D3529] hover:bg-[#FAF0EE] disabled:opacity-50">Retry</button>
+                      ) : null}
+                      <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => revertSelectedText()} className="rounded border border-[#E2DCCF] bg-white px-2 py-0.5 font-medium text-[#2B2823] hover:bg-[#EFEBE1]">Revert preview</button>
+                    </div>
+                  </div>
+                ) : emptyEdit ? (
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8C6A2E]">
+                    <span>Text cleared — delete it from the page or revert.</span>
+                    <span className="flex items-center gap-2">
+                      <button type="button" disabled={running || linkBusy} onMouseDown={(event) => event.preventDefault()} onClick={() => deleteSelectedText()} className="font-medium text-[#A4493A] underline underline-offset-2 hover:text-[#7D3529] disabled:opacity-50">{isLink ? 'Delete link' : 'Delete from page'}</button>
+                      <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => revertSelectedText()} className="underline underline-offset-2 hover:text-[#2B2823]">Revert</button>
+                    </span>
+                  </div>
+                ) : selectedText.status === 'unsaved' ? (
+                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-[#8C6A2E]">
+                    <span>Unsaved preview edit — waiting to save…</span>
+                    <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => revertSelectedText()} className="underline underline-offset-2 hover:text-[#2B2823]">Revert</button>
+                  </div>
+                ) : <p className={`mt-1.5 text-[11px] ${muted}`}>The page changes as you type and the change is saved to the site.</p>}
                 <div className="mt-3">
                   <label htmlFor="text-link-url" className={`mb-1 block text-[11px] font-medium ${muted}`}>
                     Link {selectedText.part ? <span className="rounded bg-[#E8F0E8] px-1.5 py-0.5 text-[#3F5E41]">only “{selectedText.part.length > 30 ? `${selectedText.part.slice(0, 30)}…` : selectedText.part}”</span> : <span>(whole text; highlight words in the preview to link only those)</span>}
                   </label>
+                  {selectedText.href ? <p role="status" className="mb-1.5 rounded-md border border-[#B8CBB9] bg-[#E8F0E8] px-2.5 py-1.5 text-[11px] text-[#33503A]">{selectedText.part ? 'This text is already linked to a page. Select all of it to change the link.' : <>Already linked to a page: <code className="break-all font-medium">{selectedText.href}</code>. Change or clear the address below and press Apply.</>}</p> : null}
                   <div className="flex gap-1.5">
-                    <input id="text-link-url" type="text" value={linkUrl} disabled={running || linkBusy} onChange={(event) => setLinkUrl(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && linkUrl.trim()) { event.preventDefault(); applyLink(linkUrl); } }} onPaste={(event) => { const pasted = (event.clipboardData?.getData('text') || '').trim(); if (/^(https?:\/\/|www\.)\S+$/i.test(pasted)) { event.preventDefault(); setLinkUrl(pasted); applyLink(pasted); } }} placeholder="Paste a link here (https://…)" className={`${inputClass} min-w-0 flex-1 px-2.5 py-1.5 text-xs`} />
-                    <button type="button" disabled={running || linkBusy || !linkUrl.trim()} onClick={() => applyLink(linkUrl)} className="shrink-0 rounded-md bg-[#5E7B5F] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-[#4F6A50] disabled:opacity-50">{linkBusy ? 'Saving…' : 'Apply'}</button>
+                    <div className="relative min-w-0 flex-1">
+                      <input id="text-link-url" type="text" value={linkUrl} disabled={running || linkBusy} onChange={(event) => setLinkUrl(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && (linkUrl.trim() || clearingExistingLink)) { event.preventDefault(); applyLink(linkUrl.trim() ? linkUrl : ''); } }} onPaste={(event) => { const pasted = (event.clipboardData?.getData('text') || '').trim(); if (/^(https?:\/\/|www\.)\S+$/i.test(pasted)) { event.preventDefault(); setLinkUrl(pasted); applyLink(pasted); } }} placeholder="Paste a link here (https://…)" className={`${inputClass} w-full py-1.5 pl-2.5 pr-7 text-xs`} />
+                      {linkUrl ? (
+                        <button type="button" disabled={running || linkBusy} onClick={() => setLinkUrl('')} aria-label="Clear URL" title="Clear URL" className={`absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 ${muted} hover:bg-[#EFEBE1] hover:text-[#2B2823] disabled:opacity-50`}><X className="h-3 w-3" /></button>
+                      ) : null}
+                    </div>
+                    <button type="button" disabled={running || linkBusy || (!linkUrl.trim() && !clearingExistingLink)} onClick={() => applyLink(linkUrl.trim() ? linkUrl : '')} className="shrink-0 rounded-md bg-[#5E7B5F] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-[#4F6A50] disabled:opacity-50">{linkBusy ? 'Saving…' : clearingExistingLink ? 'Remove' : 'Apply'}</button>
                   </div>
-                  {selectedText.href ? <p role="status" className="mb-1.5 rounded-md border border-[#B8CBB9] bg-[#E8F0E8] px-2.5 py-1.5 text-[11px] text-[#33503A]">{selectedText.part ? 'This text is already linked to a page. Select all of it to change the link.' : <>Already linked to a page: <code className="break-all font-medium">{selectedText.href}</code>. Change the address below and press Apply to point it somewhere else.</>}</p> : null}
-                  {selectedText.href && !selectedText.part ? <button type="button" disabled={running || linkBusy} onClick={() => applyLink('')} className="mt-1.5 text-[11px] font-medium text-[#A4493A] underline underline-offset-2 disabled:opacity-50">Remove link</button> : null}
+                  {canRemoveLink ? <button type="button" disabled={running || linkBusy} onClick={() => applyLink('')} className="mt-1.5 text-[11px] font-medium text-[#A4493A] underline underline-offset-2 disabled:opacity-50">Remove link</button> : null}
                 </div>
               </div>
-            ) : (
+              );
+            })() : (
               <p className={`rounded-md border border-dashed ${line} p-3 text-center text-xs ${muted}`}>Click any text in the preview to edit it here.</p>
             )}
           </section>
@@ -428,9 +518,18 @@ export default function ContentEditorPanel({ className = '' }) {
               </div>
             ) : sections.length > 0 ? (
               <ol className="space-y-1.5" aria-label="Sections on this page">
-                {visibleSections.map((sec, idx) => {
+                {(() => {
+                  const busySections = running && mine
+                    ? resolveBusySections({
+                        focusSection: focusName,
+                        focusSections: hasSamePageReq ? lastRequest.focusSections : null,
+                        instruction: String((hasSamePageReq ? lastRequest.instruction : '') || job?.instruction || ''),
+                        sections
+                      })
+                    : [];
+                  return visibleSections.map((sec, idx) => {
                   const selected = checkedNumbers.includes(idx + 1);
-                  const loading = Boolean(job && mine && running && (focusName ? sec.name === focusName : true));
+                  const loading = Boolean(job && mine && running && (busySections.length ? busySections.some((target) => (target.id ? sec.id === target.id : sec.name === target.name)) : true));
                   return (
                     <li key={sec.id} id={`content-section-${sec.id}`}>
                       <div aria-busy={loading || undefined} className={`relative flex w-full items-center gap-1 overflow-hidden rounded-md border bg-white text-left text-xs transition focus-within:ring-2 focus-within:ring-[#5E7B5F] ${loading ? 'border-[#5E7B5F] bg-white' : selected ? 'border-[#5E7B5F] bg-[#F1F6F1]' : navActiveId === sec.id ? 'border-[#5E7B5F] bg-[#F1F6F1] ring-1 ring-[#5E7B5F]/40' : `${line} hover:border-[#5E7B5F]/60 hover:bg-[#FDFCF9]`} ${running && !loading ? 'opacity-60' : ''}`}>
@@ -443,7 +542,7 @@ export default function ContentEditorPanel({ className = '' }) {
                           <span className={`truncate font-medium ${ink}`}>{sec.name}</span>
                         </label>
                         <div className="relative flex shrink-0 items-center">
-                          <button type="button" disabled={running} onClick={() => editSectionTexts(sec, idx)} title={isLifted(sec) ? 'Stop editing the texts of this section' : 'Make every text of this section editable in the preview'} aria-label={`Edit texts of section ${idx + 1}: ${sec.name}`} aria-pressed={isLifted(sec)} className={`rounded p-1 hover:bg-[#EFEBE1] disabled:opacity-50 ${isLifted(sec) ? 'bg-[#E8F0E8] text-[#3F5E41]' : 'text-[#8A8374] hover:text-[#2B2823]'}`}>
+                          <button type="button" disabled={running} onClick={() => editSectionTexts(sec, idx)} title="Edit this section with AI" aria-label={`Edit section ${idx + 1} with AI: ${sec.name}`} className={`rounded p-1 hover:bg-[#EFEBE1] disabled:opacity-50 ${isLifted(sec) ? 'bg-[#E8F0E8] text-[#3F5E41]' : 'text-[#8A8374] hover:text-[#2B2823]'}`}>
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
                           <button type="button" onClick={() => toggleHidden(sec)} title={hiddenIds.includes(sec.id) ? 'Show this section in the preview' : 'Hide this section in the preview'} aria-label={`${hiddenIds.includes(sec.id) ? 'Show' : 'Hide'} section ${idx + 1}: ${sec.name}`} aria-pressed={hiddenIds.includes(sec.id)} className="rounded p-1 text-[#8A8374] hover:bg-[#EFEBE1] hover:text-[#2B2823]">
@@ -459,7 +558,8 @@ export default function ContentEditorPanel({ className = '' }) {
                       </div>
                     </li>
                   );
-                })}
+                });
+                })()}
               </ol>
             ) : null}
             {sections.length > SECTIONS_SHOWN && !isLoadingSections && !sectionsFailed ? (
@@ -582,7 +682,7 @@ export default function ContentEditorPanel({ className = '' }) {
                     <p className={`break-words ${ink}`}>{job.errorCode === 'NEEDS_CLARIFICATION' ? String(job.error || '').trim() || 'Which part of the page do you mean?' : calmMessage(job.error, 'This change could not be finished this time.')}</p>
                     <p className={`mt-1.5 ${muted}`}>The previous version of the page is still in place, and your photos are safe in the library.</p>
                     <div className="mt-2 flex flex-wrap gap-2">
-                      {lastRequest && lastRequest.pageId === page.id ? <PrimaryButton className="!px-3 !py-1.5 text-xs" disabled={busy.regenerate} onClick={() => regenerate(lastRequest.instruction, lastRequest.attachments, lastRequest.focusSection, lastRequest.typed, lastRequest.focusSource || null)}><RotateCcw className="h-3 w-3" />Try again</PrimaryButton> : null}
+                      {lastRequest && lastRequest.pageId === page.id ? <PrimaryButton className="!px-3 !py-1.5 text-xs" disabled={busy.regenerate} onClick={() => regenerate(lastRequest.instruction, lastRequest.attachments, lastRequest.focusSection, lastRequest.typed, lastRequest.focusSource || null, lastRequest.focusSections || null)}><RotateCcw className="h-3 w-3" />Try again</PrimaryButton> : null}
                       <GhostButton className="!px-3 !py-1.5 text-xs" onClick={() => document.getElementById('page-instruction')?.focus()}>Edit the instruction</GhostButton>
                     </div>
                   </div>

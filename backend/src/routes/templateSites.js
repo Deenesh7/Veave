@@ -63,6 +63,8 @@ sites.patch('/:siteId/pages/:pageId', controller.updatePage);
 sites.delete('/:siteId/pages/:pageId', controller.deletePage);
 sites.post('/:siteId/pages/:pageId/text', controller.editText);
 sites.post('/:siteId/pages/:pageId/text-link', controller.setTextLink);
+sites.post('/:siteId/pages/:pageId/elements', controller.editElements);
+sites.post('/:siteId/pages/:pageId/elements/inspect', controller.inspectElement);
 sites.delete('/:siteId/pages/:pageId/sections/:sectionId', controller.removeSection);
 sites.post('/:siteId/pages/:pageId/sections/locate', controller.locateSection);
 sites.get('/:siteId/pages/:pageId/sections/:sectionId/background', controller.getSectionBackground);
