@@ -30,3 +30,24 @@ export function sectionOutline(html, edits, limit = 1800) {
   for (const line of lines) { if (out.length + line.length + 1 > limit) { out += '\n- …'; break; } out += `${out ? '\n' : ''}${line}`; }
   return out;
 }
+
+// Every text and picture of the section as a list for the side panel, with the owner's typed changes applied.
+export function sectionItems(html, edits = []) {
+  let doc;
+  try { doc = new DOMParser().parseFromString(`<div id="r">${html}</div>`, 'text/html'); } catch { return []; }
+  const norm = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+  const typed = new Map(edits.map((item) => [item.old, item.next]));
+  const items = [];
+  for (const el of doc.querySelectorAll('#r *')) {
+    const tag = el.tagName.toLowerCase();
+    if (/^(script|style|svg|path|noscript|option|select|input|textarea)$/.test(tag)) continue;
+    if (tag === 'img') { items.push({ type: 'image', src: el.getAttribute('src') || '', alt: norm(el.getAttribute('alt')) }); continue; }
+    let own = '';
+    for (const node of el.childNodes) if (node.nodeType === 3) own += node.nodeValue;
+    own = norm(own);
+    if (own.length < 2) continue;
+    const text = typed.get(own) ?? own;
+    if (text) items.push({ type: 'text', tag, text });
+  }
+  return items;
+}

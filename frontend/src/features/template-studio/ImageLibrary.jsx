@@ -18,6 +18,7 @@ function Thumb({ siteId, image, version = 'original', fit = 'cover' }) {
 }
 
 /** Upload zone + this site's picture library. Chosen pictures are sent with the next "Regenerate Page". */
+const LIBRARY_PAGE = 24;
 const STAGES = ['Uploading image', 'Analyzing image', 'Enhancing image with AI', 'Processing completed'];
 
 /** The compact on/off switch: smooth 200 ms slide, green when on. */
@@ -129,6 +130,7 @@ export default function ImageLibrary({ disabled = false }) {
   const { site, pageSections, activePageId, images, imagesLoaded, imagesError, loadImages, uploads, selection, uploadFiles, addPhotoFromUrl, autoPlace, setAutoPlace, retryUpload, dismissUpload, clearFinishedUploads, toggleImage, setImageChoice, removeImage, busy } = useTemplateStudioStore();
   const pages = useTemplateStudioStore((state) => state.pages);
   const [deleting, setDeleting] = useState(null);
+  const [visibleCount, setVisibleCount] = useState(LIBRARY_PAGE);
   const [dragging, setDragging] = useState(false);
   const [viewing, setViewing] = useState(null);
   const [reviewing, setReviewing] = useState(null);
@@ -253,14 +255,20 @@ export default function ImageLibrary({ disabled = false }) {
         <div className="mt-3">
           <h5 className={`mb-1.5 text-[11px] font-medium uppercase tracking-wider ${muted}`}>Add from your library <span className="normal-case tracking-normal">{libraryRest.length}</span></h5>
           <ul className="flex flex-wrap gap-1.5" aria-label="Photos in your library not used on this page">
-            {libraryRest.slice(0, 24).map((image) => (
+            {libraryRest.slice(0, visibleCount).map((image) => (
               <li key={image.id} className="group relative">
                 <button type="button" disabled={disabled} onClick={() => toggleImage(image.id, true)} aria-label={`Use ${image.name} on this page`} title={`Use ${image.name} on this page`} className={`h-11 w-11 overflow-hidden rounded border ${line} bg-[#EFEBE1] transition hover:border-[#5E7B5F] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5E7B5F] disabled:opacity-50`}><Thumb siteId={siteId} image={image} /></button>
                 <button type="button" onClick={() => setDeleting(image)} aria-label={`Delete ${image.name} from the library`} title="Delete from the library" className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full border border-[#D9B8B0] bg-white text-[#A4493A] opacity-100 shadow-sm transition hover:bg-[#F7E9E5] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4493A] sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"><X className="h-3 w-3" strokeWidth={3} aria-hidden="true" /></button>
               </li>
             ))}
           </ul>
-          {libraryRest.length > 24 ? <p className={`mt-1 text-[11px] ${muted}`}>Showing the newest 24 of {libraryRest.length}.</p> : null}
+          {libraryRest.length > LIBRARY_PAGE ? (
+            <div className="mt-1 flex items-center gap-2">
+              <p className={`text-[11px] ${muted}`}>Showing the newest {Math.min(visibleCount, libraryRest.length)} of {libraryRest.length}.</p>
+              {visibleCount < libraryRest.length ? <button type="button" onClick={() => setVisibleCount((count) => count + LIBRARY_PAGE)} className="text-[11px] font-medium text-[#5E7B5F] underline underline-offset-2 hover:text-[#506B52]">Show more</button> : null}
+              {visibleCount > LIBRARY_PAGE ? <button type="button" onClick={() => setVisibleCount(LIBRARY_PAGE)} className={`text-[11px] underline underline-offset-2 hover:text-[#2B2823] ${muted}`}>Show less</button> : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
 

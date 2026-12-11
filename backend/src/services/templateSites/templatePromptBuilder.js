@@ -142,7 +142,37 @@ ${'16. DESIGN: build the page like a professionally designed institutional websi
  * @param {object} p.repair        { diagnostics: string[], candidate: [{path, content}] } when a previous attempt was rejected
  * @param {string} p.conversionBlock what converting the page to another kind of website means for it (templateContentAudit.conversionBlock)
  */
-function buildPageMessages({ template, page, otherPages = [], instruction, ownedFiles, sharedFiles = [], entityBlock = '', attachments = [], repair = null, siteContext = null, siteWide = false, intent = null, policy = null, researchBlock = '', sectionFiles = [], usageBlock = '', workList = [], conversionBlock = '', sourceMaterial = '' }) {
+/**
+ * The structured task the model works from, resolved before it is called (templateIntentResolver): what the request is, where it lives in
+ * the code, what may change, what must survive and how the result is checked. Local requests get a short block (narrow context);
+ * requests that reach shared parts also list the dependency results.
+ */
+function taskContextBlock(task, scope = null) {
+  if (!task) return '';
+  const element = task.target.element;
+  const lines = [`TASK CONTEXT (resolved from your request and the code before editing; it decides what you may change):`];
+  lines.push(`- Kind of change: ${task.level}${task.levels.length > 1 ? ` (also: ${task.levels.slice(1).join(', ')})` : ''}`);
+  lines.push(`- What the owner wants: ${task.intention}`);
+  if (task.outcome.changes.length) lines.push(`- Expected result: ${task.outcome.changes.join('; ')}`);
+  lines.push(`- Target: ${task.target.files.length ? task.target.files.join(', ') : 'the page'}${task.target.component ? ` (component ${task.target.component})` : ''}${task.target.sections.length ? `; sections: ${task.target.sections.join(', ')}` : ''}`);
+  if (element) {
+    lines.push(`- Selected element: <${element.tag || 'element'}> at ${element.file}:${element.line}${element.text ? ` showing "${String(element.text).slice(0, 80)}"` : ''}${element.handlers.length ? `, handlers ${element.handlers.join(', ')}` : ''}${element.repeated ? `, repeated once per record by .map()${element.dataSource ? ` over ${element.dataSource.name}${element.dataSource.file ? ` (${element.dataSource.file})` : ''}` : ''}` : ''} (${element.status}; the selection is where to look, not a limit on what the request may reach)`);
+    if (element.hierarchy.length) lines.push(`- Component hierarchy: ${element.hierarchy.join(' > ')}`);
+  }
+  if (task.target.element?.usedBy?.length > 1 || task.impact.pages.length > 1) lines.push(`- Reaches: ${task.impact.pages.join(', ')} (${task.impact.routes.join(', ')})`);
+  const classes = scope?.classes;
+  if (classes) {
+    lines.push(`- Files you may change: ${scope.ownedList.join(', ')}`);
+    if (classes.sharedTargeted.length) lines.push(`- Shared files you may change because the request targets them: ${classes.sharedTargeted.join(', ')}`);
+    if (classes.unrelatedShared.length) lines.push(`- Shared files you must NOT change (read-only): ${classes.unrelatedShared.slice(0, 12).join(', ')}`);
+  }
+  if (task.preserve.length) lines.push(`- Preserve:\n${task.preserve.slice(0, 10).map((item) => `  * ${item}`).join('\n')}`);
+  lines.push(`- Checked afterwards: ${task.validation.join(', ')}`);
+  lines.push('Make the smallest change that fully does what was asked: edit the exact element or component; use "patch" edits, not a rewritten file, unless the file must change structurally. Keep every import and export valid.');
+  return lines.join('\n');
+}
+
+function buildPageMessages({ template, page, otherPages = [], instruction, ownedFiles, sharedFiles = [], entityBlock = '', attachments = [], repair = null, siteContext = null, siteWide = false, intent = null, policy = null, researchBlock = '', sectionFiles = [], usageBlock = '', workList = [], conversionBlock = '', sourceMaterial = '', frameFiles = [], taskContext = '' }) {
   const mode = siteContext?.mode === 'website' && siteContext?.plan ? 'website' : 'edit';
   const system = `${mode === 'website' ? `${TRANSFORM_PREAMBLE}\n\n` : ''}${siteWide && mode !== 'website' ? SITE_WIDE_RULES : rulesFor(mode)}
 
@@ -163,9 +193,11 @@ ${tokenSummary(template)}`;
     limited ? 'TARGETED CHANGE: change ONLY what the instruction mentions. Every other section, heading, paragraph, button, card, list item and image on the page must stay word-for-word as it is now. Return small exact "patch" edits, not a rewritten page. If the instruction names a section or element, touch only that one.' : '',
     require('./templateValidationService').wantsRemoval(instruction, policy) ? 'REMOVAL: the owner wants something taken away. Delete it completely: the whole element (for a section, its entire <Section>...</Section> block, not only its words), the data, state and handlers that only it used, the imports nothing uses any more, and every link, menu item or button that pointed to it. Do not leave an empty box, a blank gap, a placeholder, or a link to something that is gone. Do not replace it with other content unless asked, and do not touch the sections that were not named.' : '',
     siteContext ? websiteBlock({ ...siteContext, page, mode }) : '',
+    taskContext || '',
     `PAGE: ${page.name} (route ${page.route}, component ${page.componentPath})${page.description ? `\nPurpose: ${page.description}` : ''}`,
     otherPages.length ? `OTHER PAGES (do not repeat their content; they are not part of this change):\n${otherPages.map((other) => `- ${other.name} (${other.route})${other.description ? `: ${other.description}` : ''}`).join('\n')}` : '',
     `${siteWide ? 'FILES YOU MAY CHANGE (this instruction is about the whole website, so shared components, shared data, src/data/site.js and index.html are included)' : 'FILES YOU MAY CHANGE'}:\n${ownedFiles.map((file) => fence(file.path, file.content)).join('\n\n')}`,
+    frameFiles.length ? `SITE IDENTITY CHANGE: the page now speaks for a different organisation, so the site's frame must say the same. Among the files above, update ${frameFiles.join(', ')}: the brand or organisation name, the tagline, the header and menu wording, the footer text and the contact details, to match this page's new subject. Keep their structure, styling, links, routes and behaviour exactly as they are, and change nothing else in them.` : '',
     sharedFiles.length ? `READ-ONLY CONTEXT (shared components you may use; do not change them):\n${sharedFiles.map((file) => fence(file.path, file.content, SHARED_SOURCE_LIMIT)).join('\n\n')}` : '',
     usageBlock || '',
     attachments.length ? photoBlock(attachments) : '',
@@ -222,4 +254,4 @@ RULES:
 9. LINKS MUST KEEP WORKING: when you change the records of a data file (new ids / slugs), update EVERY link to them in the files you may change (src/data/site.js menu and footer, pages, cards, buttons) to an id / slug that exists, or keep the old id of a record. A link such as /listings/k-1001 to a record that no longer exists opens a "not found" page. Check every menu, footer, card and button link before you answer.
 10. NO DUPLICATE SECTIONS: each section appears once; never render the same section (same title) twice.`;
 
-module.exports = { buildPageMessages, RULES, rulesFor, SITE_WIDE_RULES, OWNED_FILE_LIMIT };
+module.exports = { buildPageMessages, RULES, rulesFor, SITE_WIDE_RULES, OWNED_FILE_LIMIT, taskContextBlock };

@@ -14,7 +14,7 @@ const textOf = (file) => (file && file.encoding !== 'base64' && typeof file.cont
 const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function replaceFile(files, path, content) {
-  return files.map((file) => (file.path === path ? { ...file, content } : file));
+  return files.map((file) => (file.path === path ? { ...file, content, blob: null } : file));
 }
 
 function requireFile(files, path) {

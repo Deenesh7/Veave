@@ -13,6 +13,7 @@ const { parseSource, walk } = require('./templateDependencyGraph');
 const { createTracer, collapse } = require('./templateTextTrace');
 const { assertNoRunningJob, changeFiles, undoFiles, bumpSite, cleanSource } = require('./templatePageService');
 const { ValidationError, ConflictError } = require('../../utils/errors');
+const resolver = require('./templateTargetResolver');
 
 const activeProjectEdits = new Map(); // String(projectId) -> Set<Promise>
 
@@ -1039,11 +1040,45 @@ function assertNotIdentifier(content, piece) {
   }
 }
 
+const placeKey = (piece) => `${piece.file}:${piece.start}`;
+
+/**
+ * An element drawn several times shows one text per copy. A text that is data of ONE copy (its own record) is changed alone; text
+ * written once in the template shows in every copy, so changing it would silently change all of them: that needs the owner's explicit
+ * `all-instances`, which writes every copy's own value (and the shared template text once).
+ */
+function scopedChanges(chosen, pieceChanges, scope, oldText) {
+  if (scope !== 'all-instances') {
+    const others = new Set();
+    chosen.element.copies.forEach((runs, copy) => { if (copy !== chosen.copy) runs.flat().forEach((piece) => { if (piece.file) others.add(placeKey(piece)); }); });
+    const shared = pieceChanges.filter(({ piece }) => piece.file && others.has(placeKey(piece)));
+    if (shared.length) {
+      throw resolver.sharedTemplate(
+        `“${String(oldText).slice(0, 60)}” is written once in the template that ${chosen.copies} items share, so changing it would change all of them. Choose to change all ${chosen.copies}, or edit the item's own data.`,
+        { copies: chosen.copies, target: { file: shared[0].piece.file, repeated: true, change: 'jsx' } }
+      );
+    }
+    return pieceChanges;
+  }
+  if (chosen.partial) throw new ValidationError('This text is partly calculated by the site, so it cannot be changed for every item at once.');
+  // Every copy gets the same change in the same piece of its text: a value of its own record, or the template text they share (once).
+  const merged = new Map();
+  chosen.element.copies.forEach((runs) => {
+    const run = chosen.flat ? runs.flat() : runs[chosen.runIndex];
+    if (!run || run.length !== chosen.run.length) return;
+    pieceChanges.forEach(({ piece, value }) => {
+      const target = run[chosen.run.indexOf(piece)];
+      if (target?.file && target.kind === piece.kind && !merged.has(placeKey(target))) merged.set(placeKey(target), { piece: target, value });
+    });
+  });
+  return [...merged.values()];
+}
+
 /**
  * Edits by following the clicked element to the values it shows (see templateTextTrace). Null when the element cannot be followed,
  * so the caller searches for the words instead.
  */
-function traceEdit(files, page, byPath, oldText, newText, source) {
+function traceEdit(files, page, byPath, oldText, newText, source, scope = resolver.DEFAULT_SCOPE) {
   if (!source?.file || !source?.line || !byPath.get(source.file)) return null;
   const own = new Set(page?.componentPath && byPath.get(page.componentPath) ? pageDistinctness.reachableFiles(page.componentPath, byPath, REACHABLE_DEPTH) : []);
   // Other pages are not on screen, so what they pass to shared components is not what was clicked.
@@ -1058,15 +1093,16 @@ function traceEdit(files, page, byPath, oldText, newText, source) {
     const { copies } = element;
     copies.forEach((runs, copy) => {
       if (runs.some((run) => run.every((piece) => piece.computed))) calculated = Math.max(calculated, copies.length);
-      for (const run of runs.length > 1 ? [...runs, runs.flat()] : runs) {
-        const found = { copy, copies: copies.length, unordered: runs.unordered };
+      const candidates = runs.length > 1 ? [...runs, runs.flat()] : runs;
+      candidates.forEach((run, runIndex) => {
+        const found = { copy, copies: copies.length, unordered: runs.unordered, element, runIndex, flat: runs.length > 1 && runIndex === runs.length };
         if (!run.some((piece) => piece.unknown)) {
           if (shownChars(run).map((item) => item.ch).join('') === oldText) exact.push({ ...found, run });
         } else {
           const filled = withComputed(run, oldText);
-          if (filled) partial.push({ ...found, run: filled });
+          if (filled) partial.push({ ...found, run: filled, partial: true });
         }
-      }
+      });
     });
   }
   const matches = exact.length ? exact : partial;
@@ -1099,8 +1135,9 @@ function traceEdit(files, page, byPath, oldText, newText, source) {
   }
   // A rewrite across the items of a .join() on a one-off element replaces the element's content instead of reshuffling the list.
   if (!changes.size || (changes.size > 1 && chosen.copies === 1 && chosen.run.some((piece) => !piece.file))) return null;
-  const edits = [...changes].map(([i, value]) => {
-    const piece = chosen.run[i];
+  let pieceChanges = [...changes].map(([i, value]) => ({ piece: chosen.run[i], value }));
+  if (chosen.copies > 1) pieceChanges = scopedChanges(chosen, pieceChanges, scope, oldText);
+  const edits = pieceChanges.map(({ piece, value }) => {
     assertNotIdentifier(byPath.get(piece.file).content, piece);
     return { path: piece.file, ...writePiece(byPath.get(piece.file).content, piece, value) };
   }).sort((a, b) => b.index - a.index);
@@ -1141,9 +1178,12 @@ function onlyWords(hits, byPath) {
   });
 }
 
-function applyEdit(files, page, oldText, newText, source = null) {
+function applyEdit(files, page, oldText, newText, source = null, scope = resolver.DEFAULT_SCOPE) {
+  resolver.cleanScope(scope);
+  // The selected item is named by its key (the data record's own id); the positions the preview counted are used only without one.
+  source = keyedSource(files, page, source);
   const { byPath, groups } = fileGroupsFor(files, page, source);
-  const traced = traceEdit(files, page, byPath, oldText, newText, source);
+  const traced = traceEdit(files, page, byPath, oldText, newText, source, scope);
   if (traced?.computed) {
     // Searching the site for a short calculated value (a "1" or "$0") would change something unrelated. A single element
     // showing it can have it replaced by written text; longer words are still searched for below.
@@ -1187,7 +1227,41 @@ function applyEdit(files, page, oldText, newText, source = null) {
   );
 }
 
-async function editText({ user, siteId, pageId, oldText, newText, source = null }) {
+/** The preview's positions replaced by the item's place in its list, found from its key. The source itself when there is no key. */
+function keyedSource(files, page, source) {
+  if (!source?.identity?.itemKey) return source;
+  const item = require('./templateElementEditor').itemOfSource(files, page, source);
+  if (!item) return source;
+  if (item.by === 'key') return { ...source, srcIndex: item.index, srcTotal: item.total, repeatIndex: item.index, repeatTotal: item.total };
+  if (item.by === 'missing') throw resolver.ambiguous(`The selected item (${source.identity.itemKey}) is not in this list any more: the website changed since it was selected.`);
+  if (item.by === 'duplicate') throw resolver.ambiguous(`${item.indexes.length} items of this list have the key “${source.identity.itemKey}”, so which one was selected cannot be told.`, { candidates: item.indexes });
+  return source;
+}
+
+/**
+ * The default edit: ONLY the clicked rendered instance changes. The words are first followed to where they are written (a prop at the
+ * place that uses a component, a data record, plain text of the page). When that would reach other pages through a shared component, or
+ * the words are written once in a template that several instances share, the instance gets an override of its own instead.
+ */
+function editInstance(files, page, from, to, clicked, others) {
+  const editor = require('./templateElementEditor');
+  const options = { otherPages: others };
+  const plain = editor.instanceText(files, page, from, to, clicked, options);
+  if (plain) return plain;
+  let normal = null;
+  let failure = null;
+  try { normal = applyEdit(files, page, from, to, clicked, resolver.DEFAULT_SCOPE); } catch (error) { failure = error; }
+  const before = new Map(files.map((file) => [file.path, file.content]));
+  const touched = normal ? normal.files.filter((file) => before.get(file.path) !== file.content).map((file) => file.path) : [];
+  if (normal && !editor.reachesOtherPages(files, page, touched, others)) return normal;
+  if (failure && failure.code !== 'SHARED_TEMPLATE') throw failure;
+  const wrapped = editor.instanceText(files, page, from, to, clicked, { ...options, wrapExpressions: true });
+  if (wrapped) return wrapped;
+  if (failure) throw failure;
+  return normal;
+}
+
+async function editText({ user, siteId, pageId, oldText, newText, source = null, scope, expectedRevision }) {
   const from = String(oldText ?? '').replace(/\s+/g, ' ').trim();
   const to = String(newText ?? '').replace(/\s+/g, ' ').trim();
   if (!from) throw new ValidationError('Click a text in the preview first.');
@@ -1197,7 +1271,9 @@ async function editText({ user, siteId, pageId, oldText, newText, source = null 
   return trackProjectEdit(site.projectId, async () => {
     await assertNoRunningJob(site._id, page._id);
     const clicked = cleanSource(source);
-    const change = await changeFiles(site, (files) => applyEdit(files, page, from, to, clicked));
+    const mode = resolver.cleanScope(scope);
+    const others = mode === 'single-instance' && clicked?.file ? await require('../../models/TemplatePage').find({ siteId: site._id, _id: { $ne: page._id } }).select('name route componentPath').lean() : [];
+    const change = await changeFiles(site, (files) => (mode === 'single-instance' && clicked?.file ? editInstance(files, page, from, to, clicked, others) : applyEdit(files, page, from, to, clicked, mode)), { expectedRevision });
     if (!change.changed.length) return { changed: false, path: null };
     const instruction = to ? `Edited text on ${page.name}: "${from.slice(0, 60)}" -> "${to.slice(0, 60)}"` : `Deleted the text "${from.slice(0, 60)}" on ${page.name}`;
     return commitTextChange({ site, user, change, instruction });
@@ -1450,4 +1526,4 @@ async function setLink({ user, siteId, pageId, text, part, url, source = null })
   });
 }
 
-module.exports = { editText, setLink, applyEdit, applyLink, occurrences, patternFor, waitForActiveEdits, trackProjectEdit, commitTextChange };
+module.exports = { editText, editInstance, setLink, applyEdit, applyLink, occurrences, patternFor, waitForActiveEdits, trackProjectEdit, commitTextChange };

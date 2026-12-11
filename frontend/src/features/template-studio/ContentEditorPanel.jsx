@@ -172,7 +172,7 @@ export default function ContentEditorPanel({ className = '' }) {
       setNavActiveId(match.id);
       const index = list.indexOf(match);
       if (index >= SECTIONS_SHOWN) setShowAllSections(true);
-      requestAnimationFrame(() => document.getElementById(`content-section-${match.id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+      requestAnimationFrame(() => document.getElementById(`content-section-${match.id}`)?.scrollIntoView({ block: 'nearest', behavior: 'auto' }));
     };
     window.addEventListener('studio-nav-section', onNav);
     return () => window.removeEventListener('studio-nav-section', onNav);
@@ -532,14 +532,14 @@ export default function ContentEditorPanel({ className = '' }) {
                   const loading = Boolean(job && mine && running && (busySections.length ? busySections.some((target) => (target.id ? sec.id === target.id : sec.name === target.name)) : true));
                   return (
                     <li key={sec.id} id={`content-section-${sec.id}`}>
-                      <div aria-busy={loading || undefined} className={`relative flex w-full items-center gap-1 overflow-hidden rounded-md border bg-white text-left text-xs transition focus-within:ring-2 focus-within:ring-[#5E7B5F] ${loading ? 'border-[#5E7B5F] bg-white' : selected ? 'border-[#5E7B5F] bg-[#F1F6F1]' : navActiveId === sec.id ? 'border-[#5E7B5F] bg-[#F1F6F1] ring-1 ring-[#5E7B5F]/40' : `${line} hover:border-[#5E7B5F]/60 hover:bg-[#FDFCF9]`} ${running && !loading ? 'opacity-60' : ''}`}>
+                      <div aria-busy={loading || undefined} className={`relative flex w-full items-center gap-1 overflow-hidden rounded-md border bg-white text-left text-xs transition focus-within:ring-2 focus-within:ring-[#5E7B5F] ${loading ? 'border-[#5E7B5F] bg-white' : selected ? 'border-[#5E7B5F] bg-[#F1F6F1]' : navActiveId === sec.id ? 'border-[#5E7B5F] bg-[#D5E7D6] shadow-sm ring-2 ring-[#5E7B5F]/60' : `${line} hover:border-[#5E7B5F]/60 hover:bg-[#FDFCF9]`} ${running && !loading ? 'opacity-60' : ''}`}>
                         {loading ? <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 bg-[#9DBB9F] transition-all duration-700 ease-out" style={{ width: `${Math.max(6, barValue)}%` }} /> : null}
                         <label title={`Select section ${idx + 1} (${sec.name}) and show it in the preview`} className={`relative flex min-w-0 flex-1 items-center gap-2 p-2 ${running ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
                           <input type="checkbox" checked={selected} disabled={running} onChange={() => toggleSection(sec, idx)} aria-label={`Section ${idx + 1}: ${sec.name}`} className="h-3.5 w-3.5 shrink-0 accent-[#5E7B5F]" />
-                          <span className={`flex h-4 w-5 shrink-0 items-center justify-center rounded font-mono text-[10px] font-semibold ${selected ? 'bg-[#5E7B5F] text-white' : 'bg-[#EFEBE1] text-[#5E7B5F]'}`}>
+                          <span className={`flex h-4 w-5 shrink-0 items-center justify-center rounded font-mono text-[10px] font-semibold ${selected || navActiveId === sec.id ? 'bg-[#5E7B5F] text-white' : 'bg-[#EFEBE1] text-[#5E7B5F]'}`}>
                             {String(idx + 1).padStart(2, '0')}
                           </span>
-                          <span className={`truncate font-medium ${ink}`}>{sec.name}</span>
+                          <span className={`truncate ${navActiveId === sec.id ? 'font-semibold text-[#2F4A31]' : 'font-medium'} ${ink}`}>{sec.name}</span>
                         </label>
                         <div className="relative flex shrink-0 items-center">
                           <button type="button" disabled={running} onClick={() => editSectionTexts(sec, idx)} title="Edit this section with AI" aria-label={`Edit section ${idx + 1} with AI: ${sec.name}`} className={`rounded p-1 hover:bg-[#EFEBE1] disabled:opacity-50 ${isLifted(sec) ? 'bg-[#E8F0E8] text-[#3F5E41]' : 'text-[#8A8374] hover:text-[#2B2823]'}`}>

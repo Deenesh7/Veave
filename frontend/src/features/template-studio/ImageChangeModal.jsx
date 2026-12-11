@@ -13,7 +13,7 @@ export const pathInCode = (src) => {
   return String(src || '').split(/[?#]/)[0];
 };
 
-function Thumb({ siteId, image }) {
+export function Thumb({ siteId, image }) {
   const { src, failed } = useImageSrc(siteId, image, { skip: image.kind === 'video' });
   if (image.kind === 'video') return <span className="flex h-full w-full items-center justify-center bg-[#2B2823] text-white" title={image.name}><Film className="h-4 w-4" aria-hidden="true" /></span>;
   if (src) return <img src={src} alt={image.alt || image.name} loading="lazy" draggable={false} className="h-full w-full object-cover" />;
@@ -22,7 +22,7 @@ function Thumb({ siteId, image }) {
 }
 
 /** Opened by the image button in the preview: pick a picture from the library or upload one (it is stored in the site's storage), then use it. */
-export default function ImageChangeModal({ target, onClose, mode = 'swap', onPick = null, onVideo = null, onDone = null, zClass = 'z-50', container = null, onRemove = null }) {
+export default function ImageChangeModal({ target, onClose, mode = 'swap', onPick = null, onVideo = null, onDone = null, zClass = 'z-50', container = null, onRemove = null, onChoose = null }) {
   const background = mode === 'background';
   // A video cannot replace a picture, but when the section of the picture is known it can play behind that section.
   const videoOk = background || Boolean(target.section) || Boolean(onVideo);
@@ -142,6 +142,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
       onPick?.(picked); onClose(); return;
     }
     if (!chosenId || busy) return;
+    if (onChoose) { if (chosen && !chosenIsVideo) { onChoose(chosen); onClose(); } return; }
     if (chosenIsVideo && onVideo) { onVideo(chosen); onClose(); return; }
     if (chosenIsVideo) { await putBehindSection({ ...chosen, overlay }); return; }
     if (target.placeholder) {
@@ -197,7 +198,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
   );
 
   return (
-    <Modal open onClose={busy ? () => {} : onClose} title={background ? 'Set the background of this section' : 'Change this image'} wide zClass={zClass} container={container}>
+    <Modal open onClose={busy ? () => {} : onClose} title={background ? 'Set the background of this section' : onChoose ? 'Add an image to this section' : 'Change this image'} wide zClass={zClass} container={container}>
       <div className={`grid gap-4 ${background ? '' : 'sm:grid-cols-[230px_1fr]'}`}>
         {background ? null : <div>
           <p className={`mb-1 text-[11px] font-medium uppercase tracking-wide ${muted}`}>Now</p>

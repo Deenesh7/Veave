@@ -50,20 +50,37 @@ async function readSite(site) {
   return { files, projectRevision: project.revision || 0, project };
 }
 
+const revisionFilter = (expectedRevision) => (expectedRevision === 0
+  ? { $or: [{ revision: 0 }, { revision: null }, { revision: { $exists: false } }] }
+  : { revision: expectedRevision });
+
 /**
  * Writes `files` as the site's new files, only if the project is still at `expectedRevision`. Returns the new project revision.
  * Throws ConflictError when something else changed the project in between (the caller reloads and retries).
  */
 async function writeSite(site, files, expectedRevision) {
-  const filter = { _id: site.projectId, userId: site.userId, revision: expectedRevision };
-  const saved = await Project.findOneAndUpdate(filter, { $set: { files, lastEditedBy: site.userId } }, { new: true }).select('revision').lean();
+  const filter = { _id: site.projectId, userId: site.userId, ...revisionFilter(expectedRevision) };
+  // Include files and userId so Project's post('findOneAndUpdate') hook keeps ProjectFile (project_files) in sync,
+  // and propagate any sync failure instead of returning success for a partial write.
+  const saved = await Project.findOneAndUpdate(
+    filter,
+    { $set: { files, lastEditedBy: site.userId } },
+    { new: true, syncProjectFilesStrict: true }
+  ).select('_id userId revision files').lean();
   if (!saved) throw new ConflictError('The site was changed by another request while this one was running. Nothing was saved; try again.');
+  if (!Array.isArray(saved.files) || saved.files.length !== files.length) {
+    throw new Error('The updated site files could not be verified after saving.');
+  }
   return saved.revision;
 }
 
 /** Puts `files` back after a later step failed. Best effort: it is only used to undo this request's own write. */
 async function rollbackSite(site, files, writtenRevision) {
-  const saved = await Project.findOneAndUpdate({ _id: site.projectId, revision: writtenRevision }, { $set: { files } }, { new: true }).select('revision').lean();
+  const saved = await Project.findOneAndUpdate(
+    { _id: site.projectId, revision: writtenRevision },
+    { $set: { files } },
+    { new: true }
+  ).select('_id userId revision files').lean();
   return Boolean(saved);
 }
 

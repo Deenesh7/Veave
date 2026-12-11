@@ -95,6 +95,7 @@ export const templateSiteService = {
   generateSite: (siteId, data) => api.post(`/template-sites/${siteId}/generate`, data),
   editText: (siteId, pageId, data) => api.post(`/template-sites/${siteId}/pages/${pageId}/text`, data),
   editElements: (siteId, pageId, data) => api.post(`/template-sites/${siteId}/pages/${pageId}/elements`, data),
+  stepElementEdit: (siteId, pageId, data) => api.post(`/template-sites/${siteId}/pages/${pageId}/elements/step`, data),
   inspectElement: (siteId, pageId, data) => api.post(`/template-sites/${siteId}/pages/${pageId}/elements/inspect`, data),
   setTextLink: (siteId, pageId, data) => api.post(`/template-sites/${siteId}/pages/${pageId}/text-link`, data),
   removeSection: (siteId, pageId, sectionId) => api.delete(`/template-sites/${siteId}/pages/${pageId}/sections/${encodeURIComponent(sectionId)}`),

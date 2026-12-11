@@ -30,6 +30,9 @@ const templateGenerationJobSchema = new mongoose.Schema({
   rewrite: { type: Boolean, default: false },
   // What the instruction was understood to mean (intent, scope, operations, confidence, the policy applied): see intentUnderstandingService.
   intent: { type: mongoose.Schema.Types.Mixed, default: null },
+  // The resolved task (what kind of change it is, where it lives in the code, what may change, what is checked) and the phase the agent is in.
+  task: { type: mongoose.Schema.Types.Mixed, default: null },
+  phase: { type: String, default: '' },
   // Facts looked up on the web for this job (what was found and from which pages), when the owner asked for a search.
   research: { type: mongoose.Schema.Types.Mixed, default: null },
   attachmentPlacements: { type: mongoose.Schema.Types.Mixed, default: [] },

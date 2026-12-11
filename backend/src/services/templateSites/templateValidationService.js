@@ -114,7 +114,69 @@ function namedSections(instruction) {
   return [...new Set(names.map((name) => name.trim()).filter(Boolean))];
 }
 
-function pageScope({ files, page, pages, template, siteWide = false, includeSharedContent = false, sectionNames = [], sectionPhrases = [] }) {
+/**
+ * Every file of the website, placed in the modification policy of ONE task:
+ *   selected         the files the request is about
+ *   related          what only the selected files use (their own stylesheet, data and child components): they change with them
+ *   sharedTargeted   shared components the request names (or the selected element lives in): editable because they are the target
+ *   unrelatedShared  shared components the request does not name: read-only context
+ *   unrelatedPages   other pages and what only they use
+ *   protected        the router, entry, global styles, configuration and the template's locked files
+ * `allowlist` is what may be changed in addition to the page's own files.
+ */
+function taskFileClasses({ task, graph, files, page, pages, owned, locked }) {
+  const exists = (path) => files.some((file) => file.path === path);
+  const protectedPath = (path) => graph.isCore(path) || /^(?:package(?:-lock)?\.json|index\.html)$/.test(path);
+  const selected = (task.target?.files || []).filter((path) => exists(path) && !protectedPath(path));
+  const sharedTargeted = (task.target?.shared || []).filter((path) => exists(path) && !protectedPath(path) && SOURCE.test(path));
+  const explicit = new Set([...selected, ...sharedTargeted]);
+  const related = [];
+  for (const path of explicit) {
+    for (const dep of graph.importsOf(path)) {
+      if (explicit.has(dep) || protectedPath(dep) || !exists(dep)) continue;
+      const kind = graph.kindOf(dep);
+      if (!['data', 'style', 'component', 'module'].includes(kind) || graph.isShared(dep) || graph.isFrame(dep)) continue;
+      // only used by the target (and the page): a file other pages read as well is not part of this task
+      const others = graph.dependentsOf(dep).filter((parent) => !explicit.has(parent) && parent !== page.componentPath);
+      if (!others.length) related.push(dep);
+    }
+  }
+  // The menu's own records: the data file that holds the menu's links (labels and routes) is part of the menu, even though other
+  // components read the site data as well.
+  if (['global-navigation', 'website-wide'].includes(task.level)) {
+    for (const path of explicit) {
+      for (const dep of graph.importsOf(path)) {
+        if (explicit.has(dep) || protectedPath(dep) || !exists(dep) || graph.kindOf(dep) !== 'data') continue;
+        if ((graph.nodes.get(dep)?.navTargets || []).some((item) => item.to)) related.push(dep);
+      }
+    }
+  }
+  const pagePaths = new Set(pages.map((item) => item.componentPath));
+  const allowlist = [...new Set([...selected, ...sharedTargeted, ...related])].filter((path) => !protectedPath(path));
+  const otherPages = pages.filter((item) => String(item._id) !== String(page._id)).map((item) => item.componentPath);
+  const closed = new Set(allowlist.concat(owned));
+  return {
+    level: task.level,
+    selected, related: [...new Set(related)], sharedTargeted,
+    unrelatedShared: files.filter((file) => SOURCE.test(file.path) && graph.kindOf(file.path) === 'component' && (graph.isShared(file.path) || graph.isFrame(file.path)) && !closed.has(file.path)).map((file) => file.path),
+    unrelatedPages: otherPages.filter((path) => !closed.has(path)),
+    protected: files.map((file) => file.path).filter((path) => protectedPath(path) || (locked.has(path) && !explicit.has(path) && !owned.includes(path)) || (pagePaths.has(path) && path !== page.componentPath && !explicit.has(path))),
+    allowlist
+  };
+}
+
+/** The files of the site's frame: what App.jsx and the layout components render around every page (menu, header, footer) and the site data. */
+function identityFrameFiles(files = []) {
+  const squash = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const text = (file) => (typeof file.content === 'string' ? file.content : '');
+  const shell = files.filter((file) => /^src\/(?:App|components\/[A-Za-z]*Layout[A-Za-z]*)\.jsx?$/.test(file.path));
+  const imported = new Set(shell.flatMap((file) => [...text(file).matchAll(/from\s+["'](?:\.{1,2}\/)+(?:components\/)?([A-Za-z0-9]+)["']/g)].map((match) => squash(match[1]))));
+  const frame = files.filter((file) => /^src\/components\/[A-Za-z0-9/]+\.jsx?$/.test(file.path) && /nav|header|menu|footer|topbar|brand/i.test(file.path) && imported.has(squash(file.path.split('/').pop().replace(/\.jsx?$/, ''))));
+  const data = files.filter((file) => file.path === 'src/data/site.js');
+  return [...frame, ...data].map((file) => file.path);
+}
+
+function pageScope({ files, page, pages, template, siteWide = false, includeSharedContent = false, sectionNames = [], sectionPhrases = [], identityFrame = false, task = null, graph = null }) {
   const byPath = new Map(files.map((file) => [file.path, file]));
   const locked = new Set([...(template?.scaffold?.sharedFiles || []), ...(template?.scaffold?.protectedFiles || []), ...(template?.scaffold?.requiredFiles || []), 'src/App.jsx', 'src/main.jsx', 'src/data/site.js', 'src/index.css', 'package.json', 'index.html']);
   const usedElsewhere = new Set();
@@ -162,8 +224,18 @@ function pageScope({ files, page, pages, template, siteWide = false, includeShar
       if (path === 'index.html' || path === 'src/data/site.js' || (/^src\/(?:components|data)\//.test(path) && SOURCE.test(path))) owned.push(path);
     }
   }
+  // Switching the page to another organisation also changes who the site belongs to: the frame (menu, header, footer) and the site data
+  // (brand, contact) change with it. Only the frame's own files: other shared components and the other pages stay as they are.
+  const frameList = [];
+  if (identityFrame && !siteWide) {
+    for (const path of identityFrameFiles(files)) { frameList.push(path); if (!owned.includes(path)) owned.push(path); }
+  }
+  // The task's own allowlist (templateIntentResolver): the files the request is about, what only they depend on, and the shared components
+  // the request explicitly targets. A shared component that is not named stays closed, whatever the selected section is.
+  const classes = task && graph ? taskFileClasses({ task, graph, files, page, pages, owned, locked }) : null;
+  if (classes) for (const path of classes.allowlist) if (!owned.includes(path)) owned.push(path);
   const shared = reachable.filter((path) => !owned.includes(path));
-  return { siteWide, sectionFiles: [...new Set(sectionFiles)], pageFiles: reachable, ownOnly, owned: new Set(owned), ownedList: owned, sharedList: shared, locked, canCreate: (path) => CREATE_PREFIXES.some((prefix) => path.startsWith(prefix)) && !byPath.has(path) && SOURCE.test(path) };
+  return { siteWide, classes, frameList, sectionFiles: [...new Set(sectionFiles)], pageFiles: reachable, ownOnly, owned: new Set(owned), ownedList: owned, sharedList: shared, locked, canCreate: (path) => CREATE_PREFIXES.some((prefix) => path.startsWith(prefix)) && !byPath.has(path) && SOURCE.test(path) };
 }
 
 /** Splits operations into those inside the scope and those that are dropped (with the reason, which goes into the repair prompt). */
@@ -804,4 +876,4 @@ function finalSiteChecks(files, pages) {
   return found;
 }
 
-module.exports = { AUTO_PLACE, wantsMissingDocument, wantsSharedParts, appConnectionProblems, internalLinks, genericWords, isTickedEdit, wantsRemoval, finalSiteChecks, pageScope, wantsSiteWide, ownerWords, filterOperations, checkCandidate, wantsAiAnswers, selectedSectionNumbers, untouchedSectionProblem, isPictureOnlyEdit, keepRatioFor, imageProblems, runBuildGate, pageWords, routeMatches, videoUseProblem, namedSections, behaviourFailureOnly, strictModeProblem, relaxSelectors, ownedWordSet, keptShareOwned, visibleWording, wordingOf, issue, sha, MIN_PAGE_WORDS, affectedRoutes, gateScope };
+module.exports = { AUTO_PLACE, wantsMissingDocument, wantsSharedParts, appConnectionProblems, internalLinks, genericWords, isTickedEdit, wantsRemoval, finalSiteChecks, pageScope, taskFileClasses, wantsSiteWide, ownerWords, filterOperations, checkCandidate, wantsAiAnswers, selectedSectionNumbers, untouchedSectionProblem, isPictureOnlyEdit, keepRatioFor, imageProblems, runBuildGate, pageWords, routeMatches, videoUseProblem, namedSections, behaviourFailureOnly, strictModeProblem, relaxSelectors, ownedWordSet, keptShareOwned, visibleWording, wordingOf, issue, sha, MIN_PAGE_WORDS, affectedRoutes, gateScope };

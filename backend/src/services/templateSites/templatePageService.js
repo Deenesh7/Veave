@@ -27,13 +27,23 @@ async function assertNoRunningJob(siteId, pageId = null, exceptJobId = null) {
 }
 
 /** Computes the new files, validates them, writes them. Returns what the caller needs to finish or undo the change. */
-async function changeFiles(site, compute) {
+async function changeFiles(site, compute, { expectedRevision } = {}) {
   const { files: before, projectRevision } = await store.readSite(site);
+  // The preview was built from an older revision of the project: the identity of what was selected may point at something else now.
+  require('./templateTargetResolver').assertRevision(expectedRevision, projectRevision);
   const result = compute(before);
   const { changed, previous } = store.diffFiles(before, result.files);
   if (!changed.length) return { before, after: before, changed, previous, written: null, extra: result };
   store.assertNoNewProblems(before, result.files);
-  const written = await store.writeSite(site, result.files, projectRevision);
+  let written;
+  try {
+    written = await store.writeSite(site, result.files, projectRevision);
+  } catch (error) {
+    if (error?.projectFileSyncFailed && error.updatedRevision != null) {
+      await store.rollbackSite(site, before, error.updatedRevision).catch(() => {});
+    }
+    throw error;
+  }
   return { before, after: result.files, changed, previous, written, extra: result };
 }
 
@@ -402,9 +412,133 @@ function cleanSource(raw) {
   const out = { file: file(raw.file), line: line(raw.line) };
   if (!out.file || !out.line) return null;
   const trail = Array.isArray(raw.trail) ? raw.trail.slice(-16).map((item) => ({ name: String(item?.name || '').slice(0, 80), file: file(item?.file), usageFile: file(item?.usageFile), usageLine: line(item?.usageLine) })) : [];
-  // The element's position among all copies of it on the page, used to tell repeated cards and headings apart.
-  const position = Number.isInteger(raw.srcIndex) && raw.srcIndex >= 0 && Number.isInteger(raw.srcTotal) && raw.srcTotal > 0 ? { srcIndex: raw.srcIndex, srcTotal: raw.srcTotal } : {};
-  return { ...out, ...position, component: String(raw.component || '').slice(0, 80) || null, trail };
+  // The stable ids and the evidence the preview read from the clicked element (what it is, what it says, what it does). None of it is
+  // trusted on its own: identifyElement() checks it against the current source.
+  const id = (value) => (typeof value === 'string' && /^[\w:.@/#-]{1,160}$/.test(value) ? value : null);
+  const attrs = raw.attrs && typeof raw.attrs === 'object' ? Object.fromEntries(Object.entries(raw.attrs).filter(([key]) => /^[a-zA-Z][\w:-]{0,40}$/.test(key)).slice(0, 14).map(([key, value]) => [key, String(value ?? '').slice(0, 160)])) : {};
+  const evidence = {
+    identity: require('./templateTargetResolver').cleanIdentity(raw.identity),
+    elementId: id(raw.elementId), componentId: id(raw.componentId), sectionId: id(raw.sectionId), pageId: id(raw.pageId),
+    column: Number.isInteger(Number(raw.column)) && Number(raw.column) >= 0 ? Number(raw.column) : null,
+    tag: /^[A-Za-z][\w.-]{0,40}$/.test(String(raw.tag || '')) ? String(raw.tag) : null,
+    text: String(raw.text || '').replace(/\s+/g, ' ').trim().slice(0, 200) || null,
+    classes: String(raw.classes || '').replace(/\s+/g, ' ').trim().slice(0, 240) || null,
+    attrs, handlers: Array.isArray(raw.handlers) ? raw.handlers.map((item) => String(item).slice(0, 40)).slice(0, 8) : [],
+    repeatIndex: Number.isInteger(Number(raw.repeatIndex)) && Number(raw.repeatIndex) >= 0 ? Number(raw.repeatIndex) : null,
+    repeatTotal: Number.isInteger(Number(raw.repeatTotal)) && Number(raw.repeatTotal) > 0 ? Number(raw.repeatTotal) : null,
+    // The element's position among all copies of it on the page (repeatIndex counts only within its parent or section).
+    srcIndex: Number.isInteger(raw.srcIndex) && raw.srcIndex >= 0 ? raw.srcIndex : null,
+    srcTotal: Number.isInteger(raw.srcTotal) && raw.srcTotal > 0 ? raw.srcTotal : null,
+    // Where the element is written, then each place that used its component (with list keys): the rendered instance's own path.
+    at: require('./templateElementEditor').cleanAt(raw.at)
+  };
+  return { ...out, ...Object.fromEntries(Object.entries(evidence).filter(([, value]) => value !== null && !(Array.isArray(value) && !value.length) && !(value && typeof value === 'object' && !Array.isArray(value) && !Object.keys(value).length))), component: String(raw.component || '').slice(0, 80) || null, trail };
+}
+
+
+/**
+ * Which element of the CURRENT source the owner clicked in the preview. The preview reports where the element was written when the preview
+ * was built (file, line, column) and what it saw (tag, text, classes, handlers). The source may have changed since (an earlier edit moved
+ * lines), so the report is checked against the current file with the parser:
+ *   valid      the element at that place is the one described
+ *   relocated  it is no longer there, but exactly one element in the file matches the evidence
+ *   ambiguous  several elements match (a card repeated by .map(), the same button twice): the candidates are returned, nothing is guessed
+ *   stale      nothing matches: the preview is older than the source
+ * @returns {{ status, confidence, file, line, tag, component, hierarchy, section, text, attrs, classNames, handlers, styles, repeated, dataSource, shared, usedBy, candidates, evidence }}
+ */
+function identifyElement(files, page, rawSource, { graph = null } = {}) {
+  const source = cleanSource(rawSource);
+  if (!source) return null;
+  const graphApi = require('./templateDependencyGraph');
+  const file = (files || []).find((item) => item.path === source.file);
+  const result = { status: 'stale', confidence: 0, file: source.file, line: source.line, column: source.column || null, elementId: source.elementId || null, componentId: source.componentId || null, component: source.component || null, hierarchy: (source.trail || []).map((part) => part.name).filter(Boolean), candidates: [], evidence: [] };
+  if (!file || typeof file.content !== 'string') { result.evidence.push(`${source.file} is not in the current source`); return result; }
+  const ast = graphApi.parseSource(file.content);
+  if (!ast) { result.status = 'unverified'; result.confidence = 0.4; result.evidence.push('the file could not be parsed; the reported line is used as given'); return result; }
+  const norm = (value) => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const describeNode = (node, parents) => {
+    const open = node.openingElement;
+    const tag = graphApi.jsxName(open.name);
+    const attrs = {};
+    const handlers = [];
+    for (const attribute of open.attributes || []) {
+      if (attribute.type !== 'JSXAttribute' || !attribute.name?.name) continue;
+      const name = attribute.name.name;
+      const value = graphApi.stringOf(attribute.value);
+      if (/^on[A-Z]/.test(name)) handlers.push(name);
+      else if (value !== null && name !== 'className') attrs[name] = value.slice(0, 160);
+      else if (name === 'className') attrs.className = (value !== null ? value : file.content.slice(attribute.value?.start || 0, attribute.value?.end || 0)).slice(0, 240);
+    }
+    const text = norm(file.content.slice(node.start, node.end).replace(/<[^>]+>/g, ' ').replace(/\{[^{}]*\}/g, ' ')).slice(0, 200);
+    const chain = parents.filter((item) => ['JSXElement', 'CallExpression', 'FunctionDeclaration', 'ArrowFunctionExpression', 'VariableDeclarator'].includes(item.type));
+    const mapCall = [...parents].reverse().find((item) => item.type === 'CallExpression' && item.callee?.type === 'MemberExpression' && ['map', 'flatMap'].includes(item.callee.property?.name));
+    const owner = [...parents].reverse().find((item) => (item.type === 'FunctionDeclaration' && /^[A-Z]/.test(item.id?.name || '')) || (item.type === 'VariableDeclarator' && /^[A-Z]/.test(item.id?.name || '') && /Function/.test(item.init?.type || '')));
+    const sectionParent = [...parents].reverse().find((item) => item.type === 'JSXElement' && /^(?:section|header|footer|nav|main|aside|Section)\b/.test(graphApi.jsxName(item.openingElement.name)));
+    return {
+      tag, attrs, handlers, text, line: node.loc.start.line, column: node.loc.start.column, start: node.start, end: node.end,
+      repeated: Boolean(mapCall), repeatSource: mapCall ? file.content.slice(mapCall.callee.object.start, mapCall.callee.object.end).slice(0, 80) : null,
+      component: owner ? (owner.id?.name || null) : null,
+      section: sectionParent ? { tag: graphApi.jsxName(sectionParent.openingElement.name), line: sectionParent.loc.start.line, id: (sectionParent.openingElement.attributes.find((a) => a.name?.name === 'id') ? graphApi.stringOf(sectionParent.openingElement.attributes.find((a) => a.name?.name === 'id').value) : null) } : null,
+      depth: chain.length
+    };
+  };
+  const elements = [];
+  graphApi.walk(ast.program, (node, parents) => { if (node.type === 'JSXElement') elements.push(describeNode(node, parents)); return true; });
+  if (!elements.length) { result.evidence.push('the file renders no elements'); return result; }
+  const wantedTag = source.tag ? norm(source.tag) : null;
+  const wantedText = norm(source.text);
+  const wantedClasses = norm(source.classes).split(' ').filter(Boolean);
+  const score = (item) => {
+    let points = 0;
+    if (wantedTag) points += norm(item.tag) === wantedTag ? 3 : -3;
+    if (wantedText) points += item.text && (item.text === wantedText || item.text.includes(wantedText) || wantedText.includes(item.text)) ? 3 : -1;
+    if (wantedClasses.length) { const have = norm(item.attrs.className || '').split(' '); points += wantedClasses.filter((name) => have.includes(name)).length / wantedClasses.length * 2; }
+    for (const [key, value] of Object.entries(source.attrs || {})) if (item.attrs[key] !== undefined) points += norm(item.attrs[key]) === norm(value) ? 1 : -0.5;
+    for (const handler of source.handlers || []) points += item.handlers.includes(handler) ? 1 : -0.5;
+    return points;
+  };
+  // 1) the element written at the reported place
+  const atPlace = elements.filter((item) => item.line === source.line && (source.column === null || source.column === undefined || item.column === source.column));
+  const sameLine = atPlace.length ? atPlace : elements.filter((item) => item.line === source.line);
+  const hasEvidence = Boolean(wantedTag || wantedText || wantedClasses.length || (source.handlers || []).length);
+  const here = sameLine.slice().sort((a, b) => score(b) - score(a))[0];
+  const fits = (item) => !hasEvidence || score(item) >= (wantedTag ? 3 : 1);
+  let chosen = null;
+  if (here && fits(here)) { chosen = here; result.status = 'valid'; result.confidence = hasEvidence ? 0.95 : 0.8; result.evidence.push(`the element at ${source.file}:${source.line} matches what the preview saw`); }
+  else if (hasEvidence) {
+    // 2) the source moved: search the file for the evidence
+    const ranked = elements.map((item) => ({ item, points: score(item) })).filter((entry) => entry.points >= (wantedTag ? 3 : 1)).sort((a, b) => b.points - a.points);
+    const top = ranked.filter((entry) => entry.points === ranked[0]?.points);
+    if (top.length === 1) { chosen = top[0].item; result.status = 'relocated'; result.confidence = 0.8; result.evidence.push(`the element moved from line ${source.line} to line ${chosen.line}; found again by its tag, text and attributes`); }
+    else if (top.length > 1) {
+      result.status = 'ambiguous'; result.confidence = 0.4;
+      result.candidates = top.slice(0, 5).map((entry) => ({ file: source.file, line: entry.item.line, tag: entry.item.tag, text: entry.item.text.slice(0, 80), repeated: entry.item.repeated, component: entry.item.component }));
+      // elements repeated by .map() are one place in the code: that is not a guess between different places
+      if (top.every((entry) => entry.item.repeated && entry.item.repeatSource === top[0].item.repeatSource && entry.item.line === top[0].item.line)) { chosen = top[0].item; result.status = 'valid'; result.confidence = 0.85; result.evidence.push('the element is rendered once per record by .map(); one place in the code'); }
+      else result.evidence.push(`${top.length} elements in ${source.file} match the evidence`);
+    } else result.evidence.push(`nothing in ${source.file} matches the element the preview reported (line ${source.line})`);
+  } else if (here) { chosen = here; result.status = 'unverified'; result.confidence = 0.5; result.evidence.push('the preview gave no evidence besides the line; the nearest element is used'); }
+  if (!chosen) return result;
+  Object.assign(result, {
+    line: chosen.line, column: chosen.column, tag: chosen.tag, text: chosen.text, attrs: chosen.attrs, classNames: norm(chosen.attrs.className || '').split(' ').filter(Boolean), handlers: chosen.handlers,
+    component: chosen.component || result.component, repeated: chosen.repeated, section: chosen.section
+  });
+  if (chosen.repeated) {
+    // the records the repeated element shows: the array that .map() runs over, and the file that holds it when it is imported
+    const name = String(chosen.repeatSource || '').split('.')[0].replace(/[^\w$]/g, '');
+    const byPath = new Map((files || []).map((item) => [item.path, item]));
+    const imported = name ? require('../ai/pageDistinctness').importMap(file, byPath).get(name) : null;
+    result.dataSource = { name: chosen.repeatSource, file: imported || (name && new RegExp(`(?:const|let|var)\\s+${name}\\b`).test(file.content) ? file.path : null) };
+  }
+  // the styles the element uses: the class names and the stylesheet rules that mention them
+  const sheets = (files || []).filter((item) => /\.css$/i.test(item.path) && typeof item.content === 'string');
+  result.styles = result.classNames.slice(0, 12).map((name) => ({ className: name, rules: sheets.filter((sheet) => new RegExp(`\\.${name.replace(/[^\w-]/g, '')}\\b`).test(sheet.content)).map((sheet) => sheet.path).slice(0, 3) })).filter((entry) => entry.rules.length);
+  if (graph) {
+    result.shared = graph.isShared(source.file);
+    result.frame = graph.isFrame(source.file);
+    result.usedBy = graph.pagesUsing(source.file).map((item) => item.name);
+  }
+  return result;
 }
 
 /** The line in the page's own component file where the clicked element is: its own line there, or where its component is used there. */
@@ -566,4 +700,4 @@ async function describeSections(site, page) {
   return (await describeSectionItems(site, page)).map((item) => item.name);
 }
 
-module.exports = { resolveSection, sectionAtSource, pageAnchor, cleanSource, extractHeadings, extractSections, sectionBlocks, jsxElementEnd, describeSectionItems, describeSections, listPagesFor, healSampleRoutes, addPage, renamePage, deletePage, reorderPages, MAX_PAGES, assertNoRunningJob, changeFiles, undoFiles, bumpSite, reindex };
+module.exports = { identifyElement, resolveSection, sectionAtSource, pageAnchor, cleanSource, extractHeadings, extractSections, sectionBlocks, jsxElementEnd, describeSectionItems, describeSections, listPagesFor, healSampleRoutes, addPage, renamePage, deletePage, reorderPages, MAX_PAGES, assertNoRunningJob, changeFiles, undoFiles, bumpSite, reindex };

@@ -439,7 +439,7 @@ class TemplateJobManager {
     const value = progress ?? PROGRESS[to];
     return TemplateGenerationJob.findOneAndUpdate(
       { jobId, status: { $in: FROM[to] } },
-      { $set: { status: to, ...(['completed', 'failed', 'cancelled'].includes(to) ? { activeKey: null } : {}), ...rest }, ...(Number.isFinite(value) ? { $max: { progress: value } } : {}) },
+      { $set: { status: to, ...(['completed', 'failed', 'cancelled'].includes(to) ? { activeKey: null } : {}), ...(to === 'completed' ? { phase: 'COMPLETED' } : to === 'failed' ? { phase: 'FAILED' } : {}), ...rest }, ...(Number.isFinite(value) ? { $max: { progress: value } } : {}) },
       { new: true }
     );
   }
@@ -490,7 +490,7 @@ class TemplateJobManager {
   async progress(jobId, to, stepName, extra = {}) {
     const moved = await this.move(jobId, to, { stepName, ...lease(), ...extra });
     if (moved) logger.info(`Template job ${jobId}: ${String(stepName).slice(0, 120)}`);
-    if (moved) TemplateGenerationJob.updateOne({ jobId }, { $push: { timeline: { $each: [{ state: to, step: String(stepName).slice(0, 120), at: new Date() }], $slice: -80 } } }).catch(() => {});
+    if (moved) TemplateGenerationJob.updateOne({ jobId }, { $push: { timeline: { $each: [{ state: to, step: String(stepName).slice(0, 120), ...(extra.phase ? { phase: extra.phase } : {}), at: new Date() }], $slice: -80 } } }).catch(() => {});
     if (!moved) {
       const current = await TemplateGenerationJob.findOne({ jobId }).select('status').lean();
       if (current?.status === 'cancelled') throw new JobCancelled();
@@ -585,11 +585,11 @@ class TemplateJobManager {
   }
 
   onState(job) {
-    return (state, detail) => {
+    return (state, detail, phase) => {
       const to = state === 'generating' ? 'processing' : state;
       // Where the step is in the whole run (the bar only ever moves forward, see move()).
       const step = STEP_PROGRESS.find(([pattern]) => pattern.test(String(detail || '')));
-      this.progress(job.jobId, to, detail || state, step ? { progress: step[1] } : {}).catch(() => {});
+      this.progress(job.jobId, to, detail || state, { ...(step ? { progress: step[1] } : {}), ...(phase ? { phase } : {}) }).catch(() => {});
     };
   }
 
@@ -630,6 +630,12 @@ class TemplateJobManager {
       if (existing && entry.name && (entry.name !== existing.name || (entry.purpose && entry.purpose !== existing.description))) {
         await require('./templatePageService').renamePage({ user: job.userId, siteId: site._id, pageId: existing._id, name: entry.name, description: entry.purpose || existing.description, exceptJobId: job.jobId });
       }
+    }
+    // "Only the text": no picture is made and none is searched for (the photo search is what launches the browser).
+    const textOnly = Boolean(nlu?.intent?.text_only) || require('../ai/intentUnderstandingService').asksTextOnly(job.instruction) || String(process.env.TEMPLATE_SUBJECT_CHANGE_PICTURES || 'on').toLowerCase() === 'off';
+    if (textOnly && sitePlan.images?.length) {
+      sitePlan = { ...sitePlan, images: [], imagesApplied: true };
+      await addNotice(job, 'Text only: no pictures were made or searched for, and the layout is unchanged.');
     }
     if (sitePlan.images?.length) {
       await this.progress(job.jobId, 'processing', 'Creating pictures for the website', { progress: 8 });
@@ -826,7 +832,8 @@ class TemplateJobManager {
     const pages = await TemplatePage.find({ siteId: site._id, _id: { $ne: page._id } }).sort({ order: 1 });
     const queued = [];
     for (const other of pages) {
-      const instruction = `Rewrite this page for ${subject}. Replace every piece of content that belongs to the previous website (names, biography, skills, timelines, sample records, headings, paragraphs, buttons, labels, alt texts) with real information about ${subject}. Update, replace or remove sections that do not fit and keep the existing design, layout and components. Do not repeat what the other pages already say.${other.description ? ` Purpose of the page: ${other.description}` : ''}\n\n(The owner's request for the website: "${owner}")`;
+      const textOnlyNote = (nlu?.intent?.text_only || require('../ai/intentUnderstandingService').asksTextOnly(job.instruction)) ? ' Change the text only: do not search the web and do not make, add or change any pictures.' : '';
+      const instruction = `Rewrite this page for ${subject}. Replace every piece of content that belongs to the previous website (names, biography, skills, timelines, sample records, headings, paragraphs, buttons, labels, alt texts) with real information about ${subject}. Update, replace or remove sections that do not fit and keep the existing design, layout and components. Do not repeat what the other pages already say.${textOnlyNote}${other.description ? ` Purpose of the page: ${other.description}` : ''}\n\n(The owner's request for the website: "${owner}")`;
       try {
         await this.startRegenerate({ user: job.userId, siteId: site._id, pageId: other._id, instruction, attachments: await this.pageAttachmentInputs(site, other), idempotencyKey: `${job.jobId}:${other._id}`, rewrite: true });
         queued.push(other.name);
@@ -938,11 +945,12 @@ class TemplateJobManager {
     const onResearch = (research) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { research } }).catch(() => {}); };
     const onResearchProgress = this.researchWriter(job);
     const onIntent = (intent) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { intent } }).catch(() => {}); };
+    const onTask = (task) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { task } }).catch(() => {}); };
     let lastSignature = '';
     for (let attemptNo = 1; attemptNo <= HEAL_TRIES; attemptNo += 1) {
       const attemptInstruction = (text) => (lastProblem ? `${text}\n\n(A previous try at this same instruction failed: ${lastProblem}. Take a different, simpler and safer way to make the same change: keep every import and component name valid, make sure every opening tag has its closing tag and the code builds. If the failure was a syntax or build error, return the complete file with "modify" instead of patches. If it was content of the old website, change exactly the file and text it names, or stop rendering that component on this page.)` : text);
       try {
-        result = await generator.regeneratePage({ template, page, pages, files, instruction: attemptInstruction(baseInstruction), sourceMaterial: sourceText, attachments: photos, deps: { ...this.deps, onResearchProgress }, signal, onState: this.onState(job), onTiming: (entry) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $push: { callTimings: { $each: [entry], $slice: -40 } } }).catch(() => {}); }, siteContext: { ...siteContextFor(site, pages, [], { mode: (job.rewrite || adapted) ? 'website' : 'edit' }), pageLocked: Boolean(await siteService.allowedPageIds({ _id: job.userId }, site)) }, history, onIntent, onResearch, nlu: adapted ? null : nlu });
+        result = await generator.regeneratePage({ template, page, pages, files, instruction: attemptInstruction(baseInstruction), sourceMaterial: sourceText, attachments: photos, deps: { ...this.deps, onResearchProgress }, signal, onState: this.onState(job), onTiming: (entry) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $push: { callTimings: { $each: [entry], $slice: -40 } } }).catch(() => {}); }, siteContext: { ...siteContextFor(site, pages, [], { mode: (job.rewrite || adapted) ? 'website' : 'edit' }), pageLocked: Boolean(await siteService.allowedPageIds({ _id: job.userId }, site)) }, history, onIntent, onResearch, onTask, focusSource: job.focusSource || null, focusSection: job.focusSection || '', nlu: adapted ? null : nlu });
         break;
       } catch (error) {
         if (signal?.aborted || !isHealable(error) || attemptNo === HEAL_TRIES) throw error;

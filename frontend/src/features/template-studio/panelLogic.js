@@ -179,6 +179,10 @@ export function cleanSource(raw) {
     ...(repeatIndex !== null ? { repeatIndex } : {}),
     ...(repeatTotal !== null ? { repeatTotal } : {}),
     ...(Number.isInteger(raw.srcIndex) && raw.srcIndex >= 0 && Number.isInteger(raw.srcTotal) && raw.srcTotal > 0 ? { srcIndex: raw.srcIndex, srcTotal: raw.srcTotal } : {}),
+    ...(raw.identity && typeof raw.identity === 'object' ? { identity: raw.identity } : {}),
+    ...(Number.isInteger(Number(raw.column)) && Number(raw.column) > 0 ? { column: Number(raw.column) } : {}),
+    ...(/^[A-Za-z][\w.-]{0,40}$/.test(String(raw.tag || '')) ? { tag: String(raw.tag) } : {}),
+    ...(Array.isArray(raw.at) && raw.at.length ? { at: raw.at.slice(0, 8) } : {}),
     trail
   };
 }

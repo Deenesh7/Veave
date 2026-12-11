@@ -26,7 +26,7 @@ function SaveVersionDialog({ open, onClose }) {
   const [keep, setKeep] = useState(false);
   useEffect(() => { if (open) { setName(''); setDescription(''); setKeep(false); } }, [open]);
   return (
-    <Modal open={open} onClose={onClose} title="Save a version">
+    <Modal open={open} zClass="z-[95]" onClose={onClose} title="Save a version">
       <form className="space-y-3" onSubmit={async (event) => { event.preventDefault(); if (name.trim() && await saveVersion({ name: name.trim(), description: description.trim(), protected: keep })) onClose(); }}>
         <p className={`text-sm leading-relaxed ${ink}`}>Saves the whole website exactly as it is now: every page, the menu, the design and the pictures. You can come back to it at any time.</p>
         <div><label htmlFor="v-name" className={`block text-[11px] font-medium uppercase tracking-wider ${muted}`}>Name</label><input id="v-name" autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={120} placeholder="e.g. Before the redesign" className={`${inputClass} mt-1`} /></div>
@@ -119,10 +119,10 @@ function WebsiteDetail({ summary, onClose }) {
         </p>
       ) : null}
 
-      <ConfirmModal open={confirm === 'restore'} title={`Restore version ${summary.number}?`} confirmLabel="Restore this version" busy={working}
+      <ConfirmModal zClass="z-[95]" open={confirm === 'restore'} title={`Restore version ${summary.number}?`} confirmLabel="Restore this version" busy={working}
         message={`Your website goes back to "${summary.name}": its pages, addresses, menu, design and pictures. Nothing is deleted: your current website is saved first, all newer versions stay, and the restore is recorded as a new version.`}
         onClose={() => setConfirm(null)} onConfirm={async () => { setConfirm(null); await restoreVersion(summary.id); }} />
-      <ConfirmModal open={confirm === 'delete'} danger title={`Delete version ${summary.number}?`} confirmLabel="Delete permanently" busy={working}
+      <ConfirmModal zClass="z-[95]" open={confirm === 'delete'} danger title={`Delete version ${summary.number}?`} confirmLabel="Delete permanently" busy={working}
         message={`"${summary.name}" will be deleted permanently and cannot be restored afterwards. Other versions are not affected, and no picture another version uses is removed.`}
         onClose={() => setConfirm(null)} onConfirm={async () => { setConfirm(null); await deleteVersion(summary.id); }} />
     </div>
@@ -146,7 +146,7 @@ function PageDetail({ entry, onClose }) {
         <GhostButton onClick={() => { selectPage(entry.pageId); onClose(); }}><ArrowUpRight className="h-3.5 w-3.5" />Open this page</GhostButton>
         <PrimaryButton onClick={() => setConfirm(true)} disabled={entry.current || running || busy.restore}>{busy.restore ? <Spinner /> : <RotateCcw className="h-4 w-4" />}Restore this revision</PrimaryButton>
       </div>
-      <ConfirmModal open={confirm} title="Restore this revision?" confirmLabel="Restore" message={`The ${entry.pageName} page goes back to revision ${entry.number}. It is saved as a new revision, so nothing is lost.`} onClose={() => setConfirm(false)} onConfirm={async () => { setConfirm(false); await restorePageRevision(entry.pageId, entry.number); }} />
+      <ConfirmModal zClass="z-[95]" open={confirm} title="Restore this revision?" confirmLabel="Restore" message={`The ${entry.pageName} page goes back to revision ${entry.number}. It is saved as a new revision, so nothing is lost.`} onClose={() => setConfirm(false)} onConfirm={async () => { setConfirm(false); await restorePageRevision(entry.pageId, entry.number); }} />
     </div>
   );
 }
@@ -164,7 +164,7 @@ function BranchPanel() {
           <PrimaryButton className="!px-2.5 !py-1 text-xs" onClick={() => setPromoting(site.id)} disabled={busy.promote}>{busy.promote ? <Spinner className="h-3 w-3" /> : <ArrowUpRight className="h-3 w-3" />}Promote to main</PrimaryButton>
           <GhostButton className="!px-2.5 !py-1 text-xs" onClick={() => { closeVersions(); selectSite(site.branchOf.siteId); }}><ArrowLeft className="h-3 w-3" />Open main</GhostButton>
         </div>
-        <ConfirmModal open={Boolean(promoting)} title="Promote this branch to main?" confirmLabel="Promote" message={`The main website becomes a copy of this branch as it is now. It is saved as a new version of ${site.branchOf.mainName}; main's earlier versions, and a safety copy of main as it is today, are kept.`} onClose={() => setPromoting(null)} onConfirm={async () => { setPromoting(null); const mainId = await promoteBranch(site.id); if (mainId) { closeVersions(); selectSite(mainId); } }} />
+        <ConfirmModal zClass="z-[95]" open={Boolean(promoting)} title="Promote this branch to main?" confirmLabel="Promote" message={`The main website becomes a copy of this branch as it is now. It is saved as a new version of ${site.branchOf.mainName}; main's earlier versions, and a safety copy of main as it is today, are kept.`} onClose={() => setPromoting(null)} onConfirm={async () => { setPromoting(null); const mainId = await promoteBranch(site.id); if (mainId) { closeVersions(); selectSite(mainId); } }} />
       </div>
     );
   }
@@ -200,7 +200,7 @@ export default function VersionHistory() {
 
   return (
     <>
-      <Modal open onClose={compareState ? () => {} : closeVersions} title={`Version history · ${site.name}`} size="xl">
+      <Modal open zClass="z-[90]" onClose={compareState ? () => {} : closeVersions} title={`Version history · ${site.name}`} size="xl">
         <div className="space-y-3">
           {dirty ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E7D6A9] bg-[#FBF1DC] px-3 py-2 text-xs text-[#7A5A1E]">

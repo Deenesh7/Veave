@@ -70,3 +70,6 @@ frontend/.env*
 # Python engines
 backend/python/.venv/
 __pycache__/
+
+# Local docs
+docs/

@@ -649,6 +649,31 @@ export function veaveComponentRuntime() {
     var up = localPath(fiber);
     return 've-' + hash((up.owner ? componentId(up.owner, cache) : 'root') + '>' + up.path);
   }
+  // The React keys around an element, outermost first: which data record of each list it is drawn from. Only keys the author wrote
+  // count (React gives a key to nothing else). Each link names its list (where the keyed JSX is written, below the parent item) and
+  // keeps the array position only as fallback evidence.
+  function itemChainOf(fiber) {
+    var keyed = [];
+    for (var f = fiber; f && f.tag !== HOST_ROOT; f = f.return) { if (f.key !== null && f.key !== undefined) keyed.unshift(f); }
+    var parent = 'root';
+    return keyed.map(function (f) {
+      var s = f._debugSource;
+      var where = s && s.fileName ? s.fileName + ':' + (s.lineNumber || 0) + ':' + (s.columnNumber || 0) : segment(f).replace(/\[.*$/, '');
+      var group = 'vg-' + hash(parent + '>' + where);
+      parent = group + '=' + String(f.key);
+      return { group: group, key: String(f.key), index: f.index };
+    });
+  }
+  // The host elements between an element and its nearest keyed ancestor (or its component): where inside the item it sits.
+  function elementPathOf(fiber) {
+    var parts = [];
+    for (var f = fiber; f && f.tag !== HOST_ROOT; f = f.return) {
+      if (f !== fiber && ((f.key !== null && f.key !== undefined) || isComponent(f))) break;
+      if (f.tag === HOST && typeof f.type === 'string') parts.unshift(f.type + '[' + f.index + ']');
+      if (f === fiber && f.key !== null && f.key !== undefined) break;
+    }
+    return parts.join('/');
+  }
   function sourceOf(fiber) {
     for (var f = fiber; f; f = f.return) {
       var s = f._debugSource;
@@ -722,6 +747,18 @@ export function veaveComponentRuntime() {
     return src ? src.fileName + ':' + (src.lineNumber || 0) + ':' + (src.columnNumber || 0) : '';
   }
 
+  function stampIdentity(el, fiber, eid, cid, src) {
+    var chain = itemChainOf(fiber);
+    var last = chain.length ? chain[chain.length - 1] : null;
+    stamp(el, 'data-veave-element-id', eid);
+    stamp(el, 'data-veave-component-id', cid);
+    stamp(el, 'data-veave-source-file', src ? src.fileName : '');
+    stamp(el, 'data-veave-item-key', last ? last.key : '');
+    stamp(el, 'data-veave-repeat-group', last ? last.group : '');
+    stamp(el, 'data-veave-item-chain', chain.length ? JSON.stringify(chain) : '');
+    stamp(el, 'data-veave-element-path', elementPathOf(fiber));
+  }
+
   function build() {
     var root = rootFiber();
     var pageId = 'page:' + route();
@@ -789,6 +826,8 @@ export function veaveComponentRuntime() {
           stamp(el, 'data-veave-id', eid);
           stamp(el, 'data-veave-cid', ctx.component ? ctx.component.id : '');
           stamp(el, 'data-veave-src', locationText(src));
+          // The identity of this rendered element: stable across reloads as long as the keys of its data are (see stampIdentity).
+          stampIdentity(el, fiber, eid, ctx.component ? ctx.component.id : '', src);
           sectionStamps.push([el, next.sectionId]);
         }
         walk(fiber.child, next);
@@ -997,12 +1036,32 @@ export function veaveComponentRuntime() {
       tag: evidence.tag, text: evidence.text, classes: evidence.classes, attrs: evidence.attrs, handlers: evidence.handlers, repeatIndex: evidence.repeatIndex, repeatTotal: evidence.repeatTotal,
       file: d.sourceFile, line: d.sourceLine, column: d.sourceColumn, component: d.ownerComponentName || d.componentName,
       componentId: d.componentId, elementId: d.elementId, sectionId: d.sectionId, pageId: d.pageId,
+      identity: identityOf(el, d),
       trail: d.componentPath.map(function (part) { return { name: part.name, file: part.filePath, usageFile: part.usageFile, usageLine: part.usageLine }; })
     };
   }
 
+  // The identity of the rendered element for the server: where it is written, which component instance and which data record draw it.
+  // The server checks every part against the current project files before it changes anything.
+  function identityOf(el, d) {
+    var fiber = latest(fiberOf(el));
+    if (!fiber || fiber.tag !== HOST) return null;
+    d = d || describe(el);
+    if (!d) return null;
+    var chain = itemChainOf(fiber);
+    var last = chain.length ? chain[chain.length - 1] : null;
+    var siblings = last && el.parentElement ? el.parentElement.children.length : null;
+    return {
+      pageId: d.pageId, sourceFile: d.sourceFile, sourceLine: d.sourceLine, sourceColumn: d.sourceColumn,
+      componentPath: d.componentPath.map(function (part) { return { id: part.id, name: part.name, file: part.filePath }; }),
+      componentInstanceId: d.componentId, repeatGroupId: last ? last.group : null,
+      itemKey: last ? last.key : null, itemChain: chain, itemIndex: last ? last.index : null, itemCount: siblings,
+      elementId: d.elementId, elementPath: elementPathOf(fiber), elementType: el.tagName ? el.tagName.toLowerCase() : null
+    };
+  }
+
   window.__veaveIdentity = {
-    describe: describe, locate: locate, build: build, publish: publish, registry: fresh, node: nodeById,
+    identity: identityOf, describe: describe, locate: locate, build: build, publish: publish, registry: fresh, node: nodeById,
     elementsOf: elementsOf, rectOf: rectOf, elementIdFor: elementIdFor
   };
 
