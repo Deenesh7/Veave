@@ -18,7 +18,15 @@ const NOT_RESTORED = new Set(['src/App.jsx', 'src/data/site.js', 'package.json']
 async function listRevisions(user, siteId, pageId) {
   const { site, page } = await getPage(user, siteId, pageId);
   const revisions = await TemplateRevision.find({ siteId: site._id, pageId: page._id }).sort({ number: -1 }).select('-files -before').lean();
-  return { page, revisions: revisions.map((revision) => ({ ...revision, instruction: ownerRequest(revision.instruction), current: revision.number === page.currentRevision })) };
+  // The studio starts an instruction for one section with "In section 06 ("Name"): " or 'In the section "Name": '.
+  const sectionOf = (instruction) => {
+    const text = String(instruction || '');
+    const numbered = /^In section (\d+) \("([^"\n]*)"\): /.exec(text);
+    if (numbered) return { number: Number(numbered[1]), name: numbered[2] };
+    const named = /^In the section "([^"\n]*)": /.exec(text);
+    return named ? { number: null, name: named[1] } : null;
+  };
+  return { page, revisions: revisions.map((revision) => ({ ...revision, section: sectionOf(revision.instruction), instruction: ownerRequest(revision.instruction), current: revision.number === page.currentRevision })) };
 }
 
 /**

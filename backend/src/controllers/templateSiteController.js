@@ -116,17 +116,26 @@ exports.updatePage = wrap(async (req, res) => {
 });
 
 exports.editText = wrap(async (req, res) => {
-  const result = await require('../services/templateSites/templateTextEditor').editText({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, oldText: req.body?.oldText, newText: req.body?.newText, source: req.body?.source || null });
+  const result = await require('../services/templateSites/templateTextEditor').editText({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, oldText: req.body?.oldText, newText: req.body?.newText, source: req.body?.source || null, scope: req.body?.scope, expectedRevision: req.body?.expectedRevision });
   send(res, result);
 });
 
+exports.stepElementEdit = wrap(async (req, res) => {
+  const result = await require('../services/templateSites/templateElementEditor').stepRevision({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, number: req.body?.number, direction: req.body?.direction, expectedRevision: req.body?.expectedRevision });
+  send(res, result);
+});
 exports.editElements = wrap(async (req, res) => {
-  const result = await require('../services/templateSites/templateElementEditor').editElements({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, ops: req.body?.ops, acceptShared: req.body?.acceptShared === true });
+  const result = await require('../services/templateSites/templateElementEditor').editElements({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, ops: req.body?.ops, acceptShared: req.body?.acceptShared === true, scope: req.body?.scope, expectedRevision: req.body?.expectedRevision });
   send(res, result);
 });
 
 exports.inspectElement = wrap(async (req, res) => {
   const result = await require('../services/templateSites/templateElementEditor').inspect({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, ref: req.body?.ref });
+  send(res, result);
+});
+
+exports.resolveElement = wrap(async (req, res) => {
+  const result = await require('../services/templateSites/templateElementEditor').resolve({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, ref: req.body?.ref, operation: req.body?.operation, scope: req.body?.scope, attrs: req.body?.attrs });
   send(res, result);
 });
 
@@ -167,7 +176,7 @@ exports.reorderPages = wrap(async (req, res) => {
 
 exports.listRevisions = wrap(async (req, res) => {
   const result = await revisionService.listRevisions(req.user, req.params.siteId, req.params.pageId);
-  send(res, { revisions: result.revisions.map((revision) => ({ number: revision.number, kind: revision.kind, instruction: revision.instruction, current: revision.current, restoredFrom: revision.restoredFrom, createdAt: revision.createdAt })) });
+  send(res, { revisions: result.revisions.map((revision) => ({ number: revision.number, kind: revision.kind, instruction: revision.instruction, section: revision.section || null, current: revision.current, restoredFrom: revision.restoredFrom, createdAt: revision.createdAt })) });
 });
 
 exports.getRevision = wrap(async (req, res) => {

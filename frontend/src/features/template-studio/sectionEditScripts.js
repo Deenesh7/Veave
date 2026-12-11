@@ -192,13 +192,23 @@ export function penScript() {
     return root;
   }
   function withBackground(n) { var p = n.parentElement; return p && p.hasAttribute('data-veave-bg-host') ? p : n; }
-  function openEditor() {
-    if (!cur) return;
-    var heading = cur.querySelector('h1,h2,h3,h4');
-    var name = norm(cur.getAttribute('aria-label') || (heading && heading.textContent) || cur.id);
-    var live = withBackground(cur);
-    var clone = restoreYoutube(live.cloneNode(true));
-    // The pop-up shows one section on its own: each element carries its position among the page's copies of the same code.
+  // Where React says an element was written, then where each component around it was used, with the list positions at each step.
+  function writtenAt(el) {
+    var key = Object.keys(el).filter(function (k) { return k.indexOf('__reactFiber') === 0 || k.indexOf('__reactInternalInstance') === 0; })[0];
+    var out = [];
+    for (var node = key ? el[key] : null; node && node._debugSource && out.length < 8; node = node._debugOwner) {
+      var s = node._debugSource;
+      var owner = node._debugOwner;
+      var items = [];
+      var keys = [];
+      for (var f = node; f && f !== owner && !(owner && f === owner.alternate); f = f.return) { if (f.key !== null && f.key !== undefined) { items.unshift(f.index); keys.unshift(String(f.key)); } }
+      // The key names the data record of each list item; the position is only fallback evidence.
+      out.push({ file: s.fileName, line: s.lineNumber, column: s.columnNumber, items: items, keys: keys });
+    }
+    return out;
+  }
+  // The pop-up shows one section on its own: each element carries which copy of its code it is.
+  function markCopies(live, clone) {
     var originals = [live].concat(Array.prototype.slice.call(live.querySelectorAll('*')));
     var written = {};
     Array.prototype.forEach.call(document.querySelectorAll('[data-veave-src]'), function (n) {
@@ -206,9 +216,21 @@ export function penScript() {
       (written[key] = written[key] || []).push(n);
     });
     [clone].concat(Array.prototype.slice.call(clone.querySelectorAll('*'))).forEach(function (n, i) {
-      var list = originals[i] && written[originals[i].tagName + ' ' + originals[i].getAttribute('data-veave-src')];
-      if (list) n.setAttribute('data-veave-nth', list.indexOf(originals[i]) + '/' + list.length);
+      var original = originals[i];
+      var list = original && written[original.tagName + ' ' + original.getAttribute('data-veave-src')];
+      if (!list) return;
+      n.setAttribute('data-veave-nth', list.indexOf(original) + '/' + list.length);
+      var at = writtenAt(original);
+      if (at.length) n.setAttribute('data-veave-at', JSON.stringify(at));
     });
+  }
+  function openEditor() {
+    if (!cur) return;
+    var heading = cur.querySelector('h1,h2,h3,h4');
+    var name = norm(cur.getAttribute('aria-label') || (heading && heading.textContent) || cur.id);
+    var live = withBackground(cur);
+    var clone = restoreYoutube(live.cloneNode(true));
+    markCopies(live, clone);
     Array.prototype.forEach.call(clone.querySelectorAll('script,[data-studio-pen]'), function (n) { n.remove(); });
     [clone].concat(Array.prototype.slice.call(clone.querySelectorAll('*'))).forEach(function (n) {
       Array.prototype.slice.call(n.attributes).forEach(function (a) { if (/^data-studio-/.test(a.name)) n.removeAttribute(a.name); });
@@ -278,7 +300,9 @@ export function penScript() {
       } else { found = blocks().of(found); }
       var out = '';
       if (found) {
-        var clone = restoreYoutube(withBackground(found).cloneNode(true));
+        var live = withBackground(found);
+        var clone = restoreYoutube(live.cloneNode(true));
+        markCopies(live, clone);
         Array.prototype.forEach.call(clone.querySelectorAll('script,[data-studio-pen]'), function (n) { n.remove(); });
         [clone].concat(Array.prototype.slice.call(clone.querySelectorAll('*'))).forEach(function (n) {
           Array.prototype.slice.call(n.attributes).forEach(function (a) { if (/^data-studio-/.test(a.name)) n.removeAttribute(a.name); });
@@ -320,13 +344,28 @@ export function sectionEditScript() {
         trail.unshift({ name: '', file: anc.file, usageFile: anc.file, usageLine: anc.line });
       }
     }
+    var parts = rawSrc.split(':');
+    var atRaw = null;
+    try { atRaw = JSON.parse(holder.getAttribute('data-veave-at') || 'null'); } catch (err) { atRaw = null; }
     return {
       file: base.file,
       line: base.line,
+      column: Number(parts[parts.length - 1]) > 0 ? Number(parts[parts.length - 1]) : undefined,
+      tag: holder.tagName.toLowerCase(),
+      ...(Array.isArray(atRaw) && atRaw.length ? { at: atRaw } : {}),
       ...(idx >= 0 ? { repeatIndex: idx, repeatTotal: same.length } : {}),
       ...(nth.length === 2 ? { srcIndex: Number(nth[0]), srcTotal: Number(nth[1]) } : {}),
-      ...(trail.length ? { trail: trail.slice(-8) } : {})
+      ...(trail.length ? { trail: trail.slice(-8) } : {}),
+      ...(holder.hasAttribute('data-veave-element-id') ? { identity: identityAttrs(holder, base) } : {})
     };
+  }
+  // The identity the preview stamped on the element: which data record (by its key) of which list it is drawn from.
+  function identityAttrs(el, base) {
+    function a(name) { return el.getAttribute('data-veave-' + name) || null; }
+    var chain = null;
+    try { chain = JSON.parse(a('item-chain') || 'null'); } catch (err) { chain = null; }
+    return { sourceFile: a('source-file') || base.file, sourceLine: base.line, elementId: a('element-id'), componentInstanceId: a('component-id'),
+      repeatGroupId: a('repeat-group'), itemKey: a('item-key'), itemChain: chain || [], elementPath: a('element-path'), elementType: el.tagName.toLowerCase() };
   }
   function textNodes(el) { var out = []; for (var c = el.firstChild; c; c = c.nextSibling) { if (c.nodeType === 3 && norm(c.nodeValue)) out.push(c); } return out; }
   document.addEventListener('click', function (e) {
@@ -347,7 +386,7 @@ export function sectionEditScript() {
       var full = norm(el.textContent);
       if (full.length < 1) continue;
       el.setAttribute('data-studio-edit', String(items.length));
-      el.setAttribute('contenteditable', 'true');
+      el.setAttribute('contenteditable', 'false');
       el.setAttribute('spellcheck', 'true');
       items.push({ el: el, old: full, source: elSrc });
       continue;
@@ -361,7 +400,7 @@ export function sectionEditScript() {
       el.replaceChild(target, node);
       target.setAttribute('data-studio-edit', String(items.length));
       target.setAttribute('data-studio-wrap', '');
-      target.setAttribute('contenteditable', 'true');
+      target.setAttribute('contenteditable', 'false');
       target.setAttribute('spellcheck', 'true');
       items.push({ el: target, old: piece, source: elSrc });
     });
@@ -407,24 +446,93 @@ export function sectionEditScript() {
 export function sectionVisualScript() {
   var root = document.getElementById('studio-edit-root');
   if (!root) return;
+  // The layout model (sectionLayoutScript): which mode an element is edited in, the real grid of a container, and the plans for changes.
+  var L = window.__studioLayout;
   var sel = null;
   var nextId = 0;
-  var sizing = null;
-  var COLOR = '#5E7B5F';
+  var COLOR = '#2F7BFF';
   function norm(t) { return String(t || '').replace(/\s+/g, ' ').trim(); }
   function make(id, css) { var d = document.createElement('div'); d.id = id; d.setAttribute('data-studio-ui', ''); d.style.cssText = css; document.body.appendChild(d); return d; }
-  var box = make('studio-vsel', 'position:absolute;display:none;pointer-events:none;z-index:2147483000;border:2px solid ' + COLOR + ';box-sizing:border-box;border-radius:2px');
-  var hoverBox = make('studio-vhov', 'position:absolute;display:none;pointer-events:none;z-index:2147482999;border:1px dashed ' + COLOR + ';box-sizing:border-box');
+  var box = make('studio-vsel', 'position:absolute;display:none;pointer-events:none;z-index:2147483002;border:2px solid ' + COLOR + ';box-sizing:border-box;border-radius:2px');
+  var hoverBox = make('studio-vhov', 'position:absolute;display:none;pointer-events:none;z-index:2147482999;border:1px solid rgba(47,123,255,.4);box-sizing:border-box');
+  // The layout overlay. It draws the real layout of the container being edited (never an invented page grid): the content box of the
+  // selected element's parent and, when that parent (or the selected element itself) is a CSS grid, its actual cells, read from the
+  // container's computed grid tracks. With nothing selected it shows the cells of every grid in the section. It belongs to the editing
+  // window only (it is never part of the website's code) and never catches the mouse.
+  var gridCfg = window.__studioGrid = { show: false };
+  var gridEl = document.createElement('canvas');
+  gridEl.id = 'studio-vgrid'; gridEl.setAttribute('data-studio-ui', '');
+  gridEl.style.cssText = 'position:absolute;left:0;top:0;display:none;pointer-events:none;z-index:2147482990';
+  document.body.appendChild(gridEl);
+  var gridPulse = false;
+  // What the overlay shows: while dragging, the box the element is placed in; with an element selected, its parent (or the element
+  // itself when it is a grid); otherwise the section's main box and every grid in the section.
+  function focusContainers() {
+    if (drag) return [drag.info && drag.info.mode === 'grid' ? drag.info.parent : L.boxParent(drag.el)];
+    if (sel) return [L.gridOf(sel) ? sel : L.boxParent(sel)];
+    var grids = [];
+    Array.prototype.forEach.call(root.querySelectorAll('*'), function (n) {
+      if (grids.length >= 30 || (n.closest && n.closest('[data-studio-ui]'))) return;
+      if (/grid/.test(getComputedStyle(n).display) && !grids.some(function (o) { return o.contains(n); })) grids.push(n);
+    });
+    // The main box first, so the grids inside it are drawn over its own cells.
+    var main = L.mainContainer();
+    return (main && grids.indexOf(main) < 0 ? [main] : []).concat(grids);
+  }
+  window.__studioFocusContainers = focusContainers;
+  function paintGrid() {
+    var visible = gridCfg.show || gridPulse || !!(sel && document.contains(sel) && (L.gridOf(sel) || /grid/.test(sel.parentElement ? getComputedStyle(sel.parentElement).display : '')));
+    gridEl.style.display = visible ? 'block' : 'none';
+    if (!visible) return;
+    var w = Math.max(document.documentElement.scrollWidth, window.innerWidth);
+    var h = Math.min(12000, Math.max(document.documentElement.scrollHeight, window.innerHeight));
+    var dpr = window.devicePixelRatio || 1;
+    gridEl.width = Math.round(w * dpr); gridEl.height = Math.round(h * dpr);
+    gridEl.style.width = w + 'px'; gridEl.style.height = h + 'px';
+    var c = gridEl.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
+    var sx = window.scrollX; var sy = window.scrollY;
+    focusContainers().forEach(function (box) {
+      if (!box || !document.contains(box)) return;
+      var b = L.contentBox(box);
+      // A box that is not a grid yet shows the grid it gets on the first drag inside it (lighter, with dashed cells).
+      var g = L.gridOf(box) || L.previewGrid(box);
+      if (g) {
+        var rows = g.rows.slice(); if (drag && drag.info && drag.info.mode === 'grid' && g.extraRow) rows.push(g.extraRow);
+        if (!rows.length) rows = [{ a: b.top, b: Math.max(b.top + 24, b.bottom) }];
+        c.fillStyle = g.preview ? 'rgba(24,24,27,0.03)' : 'rgba(24,24,27,0.045)'; c.strokeStyle = g.preview ? 'rgba(24,24,27,0.14)' : 'rgba(24,24,27,0.18)'; c.lineWidth = 1;
+        if (g.preview) c.setLineDash([3, 3]);
+        rows.forEach(function (row) { g.cols.forEach(function (col) { c.fillRect(col.a + sx, row.a + sy, col.b - col.a, row.b - row.a); c.strokeRect(col.a + sx + 0.5, row.a + sy + 0.5, col.b - col.a - 1, row.b - row.a - 1); }); });
+        c.setLineDash([]);
+      }
+      // The parent's content box: where its children may be.
+      c.strokeStyle = 'rgba(47,123,255,0.55)'; c.setLineDash([4, 4]); c.lineWidth = 1;
+      c.strokeRect(b.left + sx - 0.5, b.top + sy - 0.5, b.right - b.left + 1, b.bottom - b.top + 1); c.setLineDash([]);
+    });
+    // The cells a grid item is about to be placed in (red when a placed sibling is already there).
+    var resizeTarget = !drag && window.__studioResizeTarget ? window.__studioResizeTarget : null;
+    if ((drag && drag.target) || resizeTarget) {
+      var t = drag ? drag.target : resizeTarget.rect;
+      var bad = drag ? drag.blocked : resizeTarget.blocked;
+      c.fillStyle = bad ? 'rgba(220,38,38,0.16)' : 'rgba(47,123,255,0.16)'; c.strokeStyle = bad ? '#DC2626' : '#2F7BFF'; c.lineWidth = 2;
+      c.fillRect(t.left + sx, t.top + sy, t.width, t.height); c.strokeRect(t.left + sx + 1, t.top + sy + 1, t.width - 2, t.height - 2);
+    }
+  }
+  window.__studioGridPulse = function (on) { gridPulse = !!on; paintGrid(); };
+  window.__studioPaintGrid = paintGrid;
+  window.addEventListener('resize', paintGrid);
+  window.addEventListener('load', function () { setTimeout(paintGrid, 80); });
   var chip = document.createElement('span');
-  chip.style.cssText = 'position:absolute;left:-2px;top:-20px;background:' + COLOR + ';color:#fff;font:600 11px/16px system-ui,sans-serif;padding:0 6px;border-radius:3px 3px 0 0;white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis';
+  chip.style.cssText = 'position:absolute;left:10px;top:-20px;background:' + COLOR + ';color:#fff;font:600 11px/16px system-ui,sans-serif;padding:0 6px;border-radius:3px 3px 0 0;white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis;pointer-events:auto;cursor:grab';
   box.appendChild(chip);
-  var handles = {};
-  [['e', 'right:-6px;top:50%;margin-top:-5px;cursor:ew-resize'], ['s', 'bottom:-6px;left:50%;margin-left:-5px;cursor:ns-resize'], ['se', 'right:-6px;bottom:-6px;cursor:nwse-resize']].forEach(function (h) {
+  var grips = document.createElement('div');
+  grips.style.cssText = 'position:absolute;left:0;top:0;right:0;bottom:0';
+  box.appendChild(grips);
+  // The eight resize boxes. Dragging them is handled by sectionResizeScript.
+  [['nw', 'left:-7px;top:-7px;cursor:nwse-resize'], ['n', 'left:50%;margin-left:-6px;top:-7px;cursor:ns-resize'], ['ne', 'right:-7px;top:-7px;cursor:nesw-resize'], ['w', 'left:-7px;top:50%;margin-top:-6px;cursor:ew-resize'], ['e', 'right:-7px;top:50%;margin-top:-6px;cursor:ew-resize'], ['sw', 'left:-7px;bottom:-7px;cursor:nesw-resize'], ['s', 'left:50%;margin-left:-6px;bottom:-7px;cursor:ns-resize'], ['se', 'right:-7px;bottom:-7px;cursor:nwse-resize']].forEach(function (h) {
     var n = document.createElement('i');
     n.setAttribute('data-studio-handle', h[0]);
-    n.style.cssText = 'position:absolute;width:10px;height:10px;background:#fff;border:2px solid ' + COLOR + ';border-radius:2px;pointer-events:auto;box-sizing:border-box;' + h[1];
-    box.appendChild(n);
-    handles[h[0]] = n;
+    n.style.cssText = 'position:absolute;width:12px;height:12px;background:#fff;border:2px solid ' + COLOR + ';border-radius:2px;pointer-events:auto;box-sizing:border-box;' + h[1];
+    grips.appendChild(n);
   });
 
   function srcOf(el) { var raw = el && el.getAttribute ? el.getAttribute('data-veave-src') : ''; var p = raw ? raw.split(':') : []; if (p.length < 3) return null; var line = Number(p[p.length - 2]); var column = Number(p[p.length - 1]); var file = p.slice(0, -2).join(':'); return file && line > 0 ? { file: file, line: line, column: column > 0 ? column : null, raw: raw } : null; }
@@ -433,6 +541,7 @@ export function sectionVisualScript() {
     for (var n = node && node.nodeType === 1 ? node : node && node.parentElement; n && n !== root && n !== document.body; n = n.parentElement) {
       if (!root.contains(n)) return null;
       if (n.hasAttribute('data-studio-ui') || n.closest('[data-studio-ui]')) return null;
+      if (n.ownerSVGElement) continue;
       if (srcOf(n)) return n;
     }
     return null;
@@ -446,6 +555,9 @@ export function sectionVisualScript() {
     var r = rectOf(sel);
     box.style.display = 'block';
     box.style.left = r.left + 'px'; box.style.top = r.top + 'px'; box.style.width = r.width + 'px'; box.style.height = r.height + 'px';
+    // On a small element the boxes stand a little outside it, so that they do not lie on top of each other.
+    var outX = Math.min(0, (r.width - 32) / 2); var outY = Math.min(0, (r.height - 32) / 2);
+    grips.style.left = outX + 'px'; grips.style.right = outX + 'px'; grips.style.top = outY + 'px'; grips.style.bottom = outY + 'px';
     chip.style.top = r.top < 22 ? '2px' : '-20px';
     chip.style.borderRadius = r.top < 22 ? '3px' : '3px 3px 0 0';
   }
@@ -466,15 +578,42 @@ export function sectionVisualScript() {
       paddingTop: cs.paddingTop, paddingRight: cs.paddingRight, paddingBottom: cs.paddingBottom, paddingLeft: cs.paddingLeft, marginTop: cs.marginTop, marginRight: cs.marginRight, marginBottom: cs.marginBottom, marginLeft: cs.marginLeft,
       objectFit: cs.objectFit || 'cover', objectPosition: cs.objectPosition, lineHeight: cs.lineHeight, letterSpacing: cs.letterSpacing, textTransform: cs.textTransform, boxShadow: cs.boxShadow,
       minWidth: cs.minWidth, maxWidth: cs.maxWidth, minHeight: cs.minHeight, maxHeight: cs.maxHeight, overflow: cs.overflow, top: cs.top, right: cs.right, bottom: cs.bottom, left: cs.left, zIndex: cs.zIndex,
-      flexGrow: cs.flexGrow, flexShrink: cs.flexShrink, flexBasis: cs.flexBasis, alignSelf: cs.alignSelf, gridTemplateColumns: cs.gridTemplateColumns, gridTemplateRows: cs.gridTemplateRows, rowGap: cs.rowGap, columnGap: cs.columnGap
+      flexGrow: cs.flexGrow, flexShrink: cs.flexShrink, flexBasis: cs.flexBasis, alignSelf: cs.alignSelf, gridTemplateColumns: cs.gridTemplateColumns, gridTemplateRows: cs.gridTemplateRows, rowGap: cs.rowGap, columnGap: cs.columnGap, animationName: cs.animationName, justifySelf: cs.justifySelf, backgroundImage: cs.backgroundImage
     };
     return out;
+  }
+  // The identity the preview stamped on the element (read from its attributes, so it also works on the copy shown in this window).
+  function identityOf(el) {
+    function a(name) { return el.getAttribute('data-veave-' + name) || null; }
+    var chain = null;
+    try { chain = JSON.parse(a('item-chain') || 'null'); } catch (err) { chain = null; }
+    var s = srcOf(el);
+    return { sourceFile: a('source-file') || (s && s.file), sourceLine: s && s.line, sourceColumn: s && s.column, elementId: a('element-id'), componentInstanceId: a('component-id'),
+      repeatGroupId: a('repeat-group'), itemKey: a('item-key'), itemChain: chain || [], elementPath: a('element-path'), elementType: el.tagName.toLowerCase(),
+      sourceNodeId: s ? s.file + ':' + s.line + ':' + s.column : null, instanceId: a('component-id'), repeatedItemKey: a('item-key'),
+      sectionId: (el.closest && el.closest('[data-veave-section]') ? el.closest('[data-veave-section]').getAttribute('data-veave-section') : null),
+      parentElementId: (el.parentElement && el.parentElement.getAttribute) ? el.parentElement.getAttribute('data-veave-element-id') : null };
+  }
+  function refOf(el) {
+    var s = srcOf(el);
+    var same = Array.prototype.filter.call(root.querySelectorAll('[data-veave-src]'), function (n) { return n.tagName === el.tagName && n.getAttribute('data-veave-src') === s.raw; });
+    var nth = String(el.getAttribute('data-veave-nth') || '').split('/');
+    return { file: s.file, line: s.line, column: s.column, tag: el.tagName.toLowerCase(),
+      copyIndex: nth.length === 2 ? Number(nth[0]) : null, copyTotal: nth.length === 2 ? Number(nth[1]) : null,
+      repeatIndex: same.length > 1 ? same.indexOf(el) : null, repeatTotal: same.length > 1 ? same.length : null,
+      at: JSON.parse(el.getAttribute('data-veave-at') || 'null'), identity: identityOf(el) };
+  }
+  // Where the element is inside its container (the box its parent's padding leaves), and its size: what the X, Y, W and H boxes show.
+  function positionOf(el) {
+    var r = el.getBoundingClientRect(); var pe = el.parentElement;
+    var box = pe && root.contains(pe) ? contentBox(pe) : { left: 0, top: 0 };
+    var parts = String(getComputedStyle(el).translate || '').split(' ');
+    var moved = !!parts[0] && parts[0] !== 'none' && (num(parts[0]) !== 0 || num(parts[1]) !== 0);
+    return { x: Math.round(r.left - box.left), y: Math.round(r.top - box.top), w: Math.round(r.width), h: Math.round(r.height), moved: moved };
   }
   function describe(el) {
     var tag = el.tagName.toLowerCase();
     var s = srcOf(el);
-    var same = Array.prototype.filter.call(root.querySelectorAll('[data-veave-src]'), function (n) { return n.tagName === el.tagName && n.getAttribute('data-veave-src') === s.raw; });
-    var nth = String(el.getAttribute('data-veave-nth') || '').split('/');
     var kids = Array.prototype.filter.call(el.children, function (c) { return srcOf(c) || pick(c); });
     var img = tag === 'img' ? el : el.querySelector('img');
     var anchor = tag === 'a' ? el : el.closest('a');
@@ -491,61 +630,542 @@ export function sectionVisualScript() {
       attributes: { src: (el.getAttribute('src') || (img && img.getAttribute('src')) || ''), alt: (el.getAttribute('alt') || ''), href: (anchor && anchor.getAttribute('href')) || '', placeholder: el.getAttribute('placeholder') || '', title: el.getAttribute('title') || '' },
       imageInfo: img ? { width: img.naturalWidth || 0, height: img.naturalHeight || 0, renderedWidth: Math.round(img.getBoundingClientRect().width), renderedHeight: Math.round(img.getBoundingClientRect().height) } : undefined,
       sourceFile: s.file, sourceLine: s.line, sourceColumn: s.column, sourceExact: true, sourceComponent: '<' + tag + ' />',
-      ref: { file: s.file, line: s.line, column: s.column, tag: tag,
-        copyIndex: nth.length === 2 ? Number(nth[0]) : null, copyTotal: nth.length === 2 ? Number(nth[1]) : null,
-        repeatIndex: same.length > 1 ? same.indexOf(el) : null, repeatTotal: same.length > 1 ? same.length : null },
+      ref: refOf(el),
+      layout: (function () { var pe = el.parentElement; var pcs = pe && pe !== document.body ? getComputedStyle(pe) : null; return { parentDisplay: pcs ? pcs.display : '', parentDirection: pcs ? pcs.flexDirection : '', hidden: el.hasAttribute('data-studio-hidden') || el.hasAttribute('data-studio-ghost') || ['tablet', 'mobile'].some(function (bp) { var t = bpRules[bp][el.getAttribute('data-studio-vid') || '']; return !!t && t.display === 'none' && window.matchMedia(BPQ[bp]).matches; }) }; })(),
+      position: positionOf(el),
+      layoutInfo: L.summary(el),
       computedStyles: styles(el)
     };
   }
   function select(el, quiet) {
-    if (!el) { sel = null; place(); window.parent.postMessage({ type: 'clear-inspect-selection' }, '*'); return; }
+    if (sel && sel !== el) sel.removeAttribute('data-studio-selected');
+    if (!el) { sel = null; place(); paintGrid(); window.parent.postMessage({ type: 'clear-inspect-selection' }, '*'); return; }
     sel = el;
+    el.setAttribute('data-studio-selected', '');
+    chip.textContent = '\u283F ' + el.tagName.toLowerCase();
+    chip.title = 'Drag to move this ' + el.tagName.toLowerCase() + ' with everything in it';
     place();
+    paintGrid();
     window.parent.postMessage({ type: 'visual-element-selected', element: describe(el) }, '*');
   }
   function refresh() {
+    paintGrid();
     if (!sel) return;
     place();
     var info = describe(sel);
-    window.parent.postMessage({ type: 'visual-element-rect-updated', rect: info.rect, elementId: info.elementId, computedStyles: info.computedStyles, size: info.size }, '*');
+    window.parent.postMessage({ type: 'visual-element-rect-updated', rect: info.rect, elementId: info.elementId, computedStyles: info.computedStyles, size: info.size, position: info.position, layoutInfo: info.layoutInfo }, '*');
   }
   function kebab(p) { return p.replace(/[A-Z]/g, function (m) { return '-' + m.toLowerCase(); }); }
-  function setStyle(el, prop, value, silent) {
+  // Screen-size styles (tablet, mobile) are shown through real media queries in one style tag, so the frame's own width decides.
+  var BPQ = { tablet: '(max-width: 1023px)', mobile: '(max-width: 767px)' };
+  var bpRules = { tablet: {}, mobile: {} };
+  var bpSheet = null;
+  function paintBp() {
+    if (!bpSheet) { bpSheet = document.createElement('style'); bpSheet.id = 'studio-bp'; document.head.appendChild(bpSheet); }
+    var css = '';
+    ['tablet', 'mobile'].forEach(function (bp) {
+      var body = '';
+      Object.keys(bpRules[bp]).forEach(function (v) {
+        var d = ''; var t = bpRules[bp][v];
+        Object.keys(t).forEach(function (p) { d += (p === 'display' && t[p] === 'none') ? 'opacity:.3 !important;outline:1px dashed #A4493A;' : kebab(p) + ':' + t[p] + ' !important;'; });
+        if (d) body += '[data-studio-vid="' + v + '"]{' + d + '}';
+      });
+      if (body) css += '@media ' + BPQ[bp] + '{' + body + '}';
+    });
+    bpSheet.textContent = css;
+  }
+  // An element the saved styles hide at this screen size stays on the canvas, faded, so it can still be selected and shown again.
+  var ghostSheet = document.createElement('style');
+  ghostSheet.textContent = '[data-studio-ghost]{display:revert!important;opacity:.3!important;outline:1px dashed #A4493A}';
+  document.head.appendChild(ghostSheet);
+  function ghostScan() {
+    var list = root.querySelectorAll('[class*="ve-"]');
+    for (var i = 0; i < list.length; i += 1) {
+      var item = list[i];
+      item.removeAttribute('data-studio-ghost');
+      if (/(^|\s)ve-[a-f0-9]{6}(\s|$)/.test(item.getAttribute('class') || '') && getComputedStyle(item).display === 'none') item.setAttribute('data-studio-ghost', '');
+    }
+  }
+  window.addEventListener('resize', ghostScan);
+  window.addEventListener('load', function () { setTimeout(ghostScan, 60); });
+  function setBp(el, prop, value, bp) {
+    var v = vid(el); var t = bpRules[bp][v] || (bpRules[bp][v] = {});
+    var prev = t[prop] || '';
+    if (value === null || value === undefined || value === '') delete t[prop]; else t[prop] = String(value);
+    paintBp();
+    return prev;
+  }
+  function setStyle(el, prop, value, silent, bp) {
     if (!(prop in el.style)) return false;
+    if (bp === 'tablet' || bp === 'mobile') {
+      var before = setBp(el, prop, value, bp);
+      if (!silent) window.parent.postMessage({ type: 'sec-op', kind: 'style', elementId: vid(el), ref: srcOf(el) ? refOf(el) : undefined, property: prop, prev: before, next: value === undefined || value === null ? '' : String(value), bp: bp, drag: committing }, '*');
+      return true;
+    }
     var prev = el.style.getPropertyValue(kebab(prop));
-    if (value === null || value === undefined || value === '') el.style.removeProperty(kebab(prop)); else el.style.setProperty(kebab(prop), String(value));
-    if (!silent) window.parent.postMessage({ type: 'sec-op', kind: 'style', elementId: vid(el), property: prop, prev: prev, next: value === undefined || value === null ? '' : String(value) }, '*');
+    if (prop === 'display') {
+      // A hidden element stays on the canvas, faded, so it can still be selected and shown again.
+      prev = el.hasAttribute('data-studio-hidden') ? 'none' : prev;
+      if (value === 'none') { el.setAttribute('data-studio-hidden', ''); el.style.removeProperty('display'); }
+      else { el.removeAttribute('data-studio-hidden'); if (value === null || value === undefined || value === '') el.style.removeProperty('display'); else el.style.setProperty('display', String(value)); }
+    } else if (value === null || value === undefined || value === '') el.style.removeProperty(kebab(prop)); else el.style.setProperty(kebab(prop), String(value));
+    // The change names where its element is written, so it is saved even when that element was never selected (the parent that becomes
+    // the anchor of a freely placed child, the children of a container turned into a grid).
+    if (!silent) window.parent.postMessage({ type: 'sec-op', kind: 'style', elementId: vid(el), ref: srcOf(el) ? refOf(el) : undefined, property: prop, prev: prev, next: value === undefined || value === null ? '' : String(value), drag: committing, bp: bp === 'base' ? 'base' : undefined }, '*');
     return true;
   }
   function setAttr(el, name, value, silent) {
     var prev = el.getAttribute(name);
     if (value === null || value === undefined || value === '') el.removeAttribute(name); else el.setAttribute(name, String(value));
     if (name === 'src' && el.tagName === 'IMG') { el.removeAttribute('srcset'); }
-    if (!silent) window.parent.postMessage({ type: 'sec-op', kind: 'attr', elementId: vid(el), attr: name, prev: prev === null ? '' : prev, next: value === undefined || value === null ? '' : String(value) }, '*');
+    if (!silent) window.parent.postMessage({ type: 'sec-op', kind: 'attr', elementId: vid(el), ref: srcOf(el) ? refOf(el) : undefined, attr: name, prev: prev === null ? '' : prev, next: value === undefined || value === null ? '' : String(value) }, '*');
   }
 
-  document.addEventListener('mousedown', function (e) {
-    var handle = e.target && e.target.closest ? e.target.closest('[data-studio-handle]') : null;
-    if (handle && sel) {
-      e.preventDefault(); e.stopPropagation();
-      var r = sel.getBoundingClientRect();
-      sizing = { dir: handle.getAttribute('data-studio-handle'), x: e.clientX, y: e.clientY, w: r.width, h: r.height, pw: sel.style.width, ph: sel.style.height };
-      return;
+  // ---- Direct dragging --------------------------------------------------------------------------------------------------------
+  // What a drag does depends on the layout the element sits in: items of a flex row or column, of a grid, of a wrapping or inline
+  // run and of normal block flow change their place among their siblings (and, across the flow, their alignment); an element that
+  // is already absolutely positioned gets new left/top values. Nothing is ever given position:absolute because it was dragged.
+  var armed = null;
+  var drag = null;
+  var lastPointer = null;
+  document.addEventListener('pointerdown', function (e) { lastPointer = e.pointerId; }, true);
+  var committing = false;
+  var commitSeq = 0;
+  var injected = document.createElement('style');
+  injected.textContent = '[data-studio-edit]:not([data-studio-typing]){cursor:default!important;-webkit-user-select:none!important;user-select:none!important}[data-studio-edit][data-studio-typing]{cursor:text!important}[data-studio-selected]{cursor:move!important}[data-studio-dragging]{opacity:.35!important}body[data-studio-busy-drag],body[data-studio-busy-drag] *{cursor:grabbing!important;-webkit-user-select:none!important;user-select:none!important}';
+  document.head.appendChild(injected);
+  var ghost = make('studio-vghost', 'position:absolute;display:none;pointer-events:none;z-index:2147483001;border:2px dashed ' + COLOR + ';background:rgba(94,123,95,.16);box-sizing:border-box;border-radius:3px');
+  var dropLine = make('studio-vdrop', 'position:absolute;display:none;pointer-events:none;z-index:2147483002;background:#2F7BFF;border-radius:2px');
+  var tip = make('studio-vtip', 'position:absolute;display:none;pointer-events:none;z-index:2147483003;background:#2B2823;color:#fff;font:600 11px/16px system-ui,sans-serif;padding:2px 7px;border-radius:4px;white-space:nowrap');
+  var guidePool = [];
+  function showGuides(list) {
+    for (var i = 0; i < Math.max(list.length, guidePool.length); i += 1) {
+      if (!guidePool[i]) guidePool[i] = make('studio-vguide-' + i, 'position:absolute;display:none;pointer-events:none;z-index:2147483000');
+      var g = guidePool[i]; var spec = list[i];
+      if (!spec) { g.style.display = 'none'; continue; }
+      g.style.display = 'block';
+      g.style.background = spec.strong ? '#2F7BFF' : 'rgba(47,123,255,.35)';
+      if (spec.v) { g.style.left = spec.pos + window.scrollX + 'px'; g.style.top = spec.from + window.scrollY + 'px'; g.style.width = '1px'; g.style.height = Math.max(1, spec.to - spec.from) + 'px'; }
+      else { g.style.top = spec.pos + window.scrollY + 'px'; g.style.left = spec.from + window.scrollX + 'px'; g.style.height = '1px'; g.style.width = Math.max(1, spec.to - spec.from) + 'px'; }
     }
-    if (e.target && e.target.closest && e.target.closest('#studio-img-btn')) return;
-    var el = pick(e.target);
-    if (el !== sel) select(el);
-    else refresh();
+  }
+  function num(v) { return parseFloat(v) || 0; }
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  function movers(parent) { return Array.prototype.filter.call(parent.children, function (c) { return srcOf(c) && getComputedStyle(c).display !== 'none'; }); }
+  function parentSig(parent) {
+    if (parent === root) return 'root';
+    var s = srcOf(parent);
+    if (!s) return '';
+    var same = Array.prototype.filter.call(root.querySelectorAll('[data-veave-src]'), function (n) { return n.tagName === parent.tagName && n.getAttribute('data-veave-src') === s.raw; });
+    return s.raw + '#' + same.indexOf(parent);
+  }
+  function findSig(sig) {
+    if (sig === 'root') return root;
+    var at = sig.lastIndexOf('#');
+    var raw = sig.slice(0, at); var index = Number(sig.slice(at + 1));
+    var same = Array.prototype.filter.call(root.querySelectorAll('[data-veave-src]'), function (n) { return n.getAttribute('data-veave-src') === raw; });
+    return same[index] || null;
+  }
+  // Flow (normal flow and flexbox): how a reorder is read, along the parent's main axis.
+  function modeOf(el, parent) {
+    var pcs = getComputedStyle(parent); var cs = getComputedStyle(el);
+    if (/flex/.test(pcs.display)) return { mode: pcs.flexWrap !== 'nowrap' ? 'wrap' : 'flex', axis: /column/.test(pcs.flexDirection) ? 'y' : 'x' };
+    if (/^inline/.test(cs.display)) return { mode: 'inline', axis: 'x' };
+    return { mode: 'block', axis: 'y' };
+  }
+  function contentBox(parent) { return L.contentBox(parent); }
+  function boxParent(el) { return L.boxParent(el); }
+  var LIVE_PROPS = ['left', 'top', 'right', 'bottom', 'width', 'height', 'gridColumn', 'gridRow', 'justifySelf', 'alignSelf'];
+  function keepInline(el) { var out = {}; LIVE_PROPS.forEach(function (p) { out[p] = el.style[p] || ''; }); return out; }
+  function putInline(el, saved) { LIVE_PROPS.forEach(function (p) { el.style[p] = saved[p]; }); }
+  /**
+   * A drag is read in the mode the element really has (sectionLayoutScript decides it from the computed CSS):
+   *  - flow:     the element is reordered among its siblings (or moved into another container); the layout itself places it.
+   *  - grid:     the element is placed in the cells of its parent's grid; the drop target is shown and the grid reflows live.
+   *  - absolute: left and top change, measured from the element's parent and kept inside its content box.
+   * Nothing is ever offset with a transform: every position is a real layout property that the saved page renders the same way.
+   */
+  function beginDrag(el, x, y) {
+    var parent = el.parentElement;
+    if (!parent) return;
+    var saved = keepInline(el);
+    var info = L.infoOf(el);
+    // The first drag inside a box that is not a grid yet turns that box into one (shown at once, written only when the element is
+    // dropped somewhere, taken back on Esc or when it is let go where it was).
+    var converted = null;
+    if (info.mode === 'flow' && L.canBecomeGrid(info.parent)) {
+      var rectsBefore = L.childRects(info.parent);
+      var gridPlan = L.planFirstGrid(info.parent);
+      converted = { plan: gridPlan, before: gridPlan.map(function (c) { return [c[0], c[1], c[0].style[c[1]] || '']; }) };
+      gridPlan.forEach(function (c) { c[0].style[c[1]] = c[2]; });
+      // Everything but the dragged element stays exactly where it was.
+      L.settle(rectsBefore, el).forEach(function (c) { converted.plan.push([c[0], c[1], c[2]]); converted.before.push([c[0], c[1], c[3]]); });
+      info = L.infoOf(el);
+    }
+    var m = info.mode === 'flow' ? modeOf(el, parent) : { mode: info.mode, axis: 'y' };
+    var sibs = movers(parent);
+    drag = { el: el, parent: parent, info: info, converted: converted, mode: m.mode, axis: m.axis, sibs: sibs, from: sibs.indexOf(el), start: el.getBoundingClientRect(), x: x, y: y, box: info.box, saved: saved, drop: null, align: null, abs: null, cell: null, target: null, blocked: false, moved: false };
+    drag.live = m.mode === 'absolute' || m.mode === 'grid';
+    if (m.mode !== 'absolute') el.setAttribute('data-studio-dragging', '');
+    document.body.setAttribute('data-studio-busy-drag', '');
+    try { if (lastPointer !== null) document.documentElement.setPointerCapture(lastPointer); } catch (err) { /* capture is only a help */ }
+    hoverBox.style.display = 'none';
+    ghost.style.display = m.mode === 'absolute' ? 'none' : 'block';
+    window.__studioGridPulse(true);
+    var active = document.activeElement; if (active && active !== document.body && active.blur) active.blur();
+    try { window.getSelection().removeAllRanges(); } catch (err) { /* nothing selected */ }
+  }
+  function layoutOf(parent) {
+    var pcs = getComputedStyle(parent);
+    if (/flex/.test(pcs.display)) return { mode: pcs.flexWrap !== 'nowrap' ? 'wrap' : 'flex', axis: /column/.test(pcs.flexDirection) ? 'y' : 'x' };
+    if (/grid/.test(pcs.display)) return { mode: 'grid', axis: 'y' };
+    return { mode: 'block', axis: 'y' };
+  }
+  function anchorAt(px, py) { return anchorIn(drag.parent, px, py, { mode: drag.mode, axis: drag.axis }); }
+  // The neighbour a dragged element would be placed next to inside any container, and on which side.
+  function anchorIn(container, px, py, lay) {
+    var cand = movers(container).filter(function (c) { return c !== drag.el; });
+    if (!cand.length) return null;
+    var rects = cand.map(function (c) { return c.getBoundingClientRect(); });
+    var vertical = lay.mode === 'block' || (lay.mode === 'flex' && lay.axis === 'y');
+    var horizontal = lay.mode === 'flex' && lay.axis === 'x';
+    var idx = -1; var place = 'before'; var line = 'h';
+    if (vertical || horizontal) {
+      var p = vertical ? py : px;
+      for (var i = 0; i < rects.length; i += 1) { var mid = vertical ? rects[i].top + rects[i].height / 2 : rects[i].left + rects[i].width / 2; if (p < mid) { idx = i; break; } }
+      if (idx === -1) { idx = cand.length - 1; place = 'after'; }
+      line = vertical ? 'h' : 'v';
+    } else {
+      var best = 1e9;
+      for (var j = 0; j < rects.length; j += 1) { var r = rects[j]; var d = Math.hypot(px - clamp(px, r.left, r.right), py - clamp(py, r.top, r.bottom)); if (d < best) { best = d; idx = j; } }
+      var a = rects[idx]; var sameRow = Math.abs(py - (a.top + a.height / 2)) <= a.height / 2 + 1;
+      place = sameRow ? (px < a.left + a.width / 2 ? 'before' : 'after') : (py < a.top + a.height / 2 ? 'before' : 'after');
+      line = sameRow ? 'v' : 'h';
+    }
+    return { el: cand[idx], rect: rects[idx], place: place, line: line };
+  }
+  var VOID_TAGS = /^(IMG|INPUT|BR|HR|VIDEO|SVG|CANVAS|IFRAME|SELECT|TEXTAREA|AUDIO)$/;
+  var targetBox = make('studio-vtarget', 'position:absolute;display:none;pointer-events:none;z-index:2147482998;border:2px solid #2F7BFF;background:rgba(47,123,255,.07);box-sizing:border-box;border-radius:3px');
+  function showTarget(container) {
+    if (!container) { targetBox.style.display = 'none'; return; }
+    var r = rectOf(container);
+    targetBox.style.display = 'block';
+    targetBox.style.left = r.left + 'px'; targetBox.style.top = r.top + 'px'; targetBox.style.width = r.width + 'px'; targetBox.style.height = r.height + 'px';
+  }
+  // Where the element goes when the pointer is over another container (or the one around its own): the container, and the neighbour in it.
+  // The element under the pointer is the container itself unless it holds only text or is a picture; then its parent is.
+  function outsideTarget(px, py, alt) {
+    var stack = document.elementsFromPoint(px, py);
+    var u = null;
+    for (var i = 0; i < stack.length && !u; i += 1) {
+      var n = stack[i];
+      if (n.closest && n.closest('[data-studio-ui]')) continue;
+      if (drag.el.contains(n)) continue;
+      var c = pick(n);
+      if (c && !drag.el.contains(c)) u = c;
+    }
+    if (!u) return null;
+    var kids = movers(u).filter(function (k) { return k !== drag.el; });
+    var leaf = VOID_TAGS.test(u.tagName) || (!kids.length && norm(u.textContent) !== '');
+    var empty = !kids.length && !leaf;
+    // Inside its own parent a drop reorders among the neighbours; going into another container needs the pointer to leave the parent,
+    // to be over an empty container, or Alt held down.
+    var pr = drag.parent.getBoundingClientRect();
+    var within = px >= pr.left && px <= pr.right && py >= pr.top && py <= pr.bottom;
+    if (within && !alt && !empty) { if (u !== drag.parent && !leaf) drag.hint = 'Alt: drop inside <' + u.tagName.toLowerCase() + '>'; return null; }
+    var container = leaf ? u.parentElement : u;
+    if (!container || !srcOf(container) || container === drag.parent || drag.el.contains(container)) return null;
+    var hit = anchorIn(container, px, py, layoutOf(container));
+    if (!hit) return { container: container, anchor: null, place: 'inside', toIndex: 0, rect: null, line: 'h' };
+    var list = movers(container);
+    return { container: container, anchor: hit.el, place: hit.place, toIndex: list.indexOf(hit.el) + (hit.place === 'after' ? 1 : 0), rect: hit.rect, line: hit.line };
+  }
+  // Absolute mode: edges and centres of the parent's content box and of the siblings attract the dragged element (within 6px).
+  function absoluteSnap(gx, gy, w, h) {
+    var xs = [drag.box.left, (drag.box.left + drag.box.right) / 2, drag.box.right];
+    var ys = [drag.box.top, (drag.box.top + drag.box.bottom) / 2, drag.box.bottom];
+    drag.sibs.forEach(function (c) { if (c === drag.el) return; var r = c.getBoundingClientRect(); xs.push(r.left, r.left + r.width / 2, r.right); ys.push(r.top, r.top + r.height / 2, r.bottom); });
+    var best = { x: null, y: null }; var out = [];
+    [0, 0.5, 1].forEach(function (f) { var edge = gx + w * f; xs.forEach(function (t) { var dd = t - edge; if (Math.abs(dd) <= 6 && (best.x === null || Math.abs(dd) < Math.abs(best.x.d))) best.x = { d: dd, at: t }; }); });
+    [0, 0.5, 1].forEach(function (f) { var edge = gy + h * f; ys.forEach(function (t) { var dd = t - edge; if (Math.abs(dd) <= 6 && (best.y === null || Math.abs(dd) < Math.abs(best.y.d))) best.y = { d: dd, at: t }; }); });
+    if (best.x) { gx += best.x.d; out.push({ v: true, pos: best.x.at, from: drag.box.top, to: drag.box.bottom, strong: true }); }
+    if (best.y) { gy += best.y.d; out.push({ h: true, v: false, pos: best.y.at, from: drag.box.left, to: drag.box.right, strong: true }); }
+    return { x: gx, y: gy, guides: out };
+  }
+  // Left and top for an absolute element, written live; right and bottom stop applying, and the size is kept as it was.
+  function applyAbsolute(el, plan, start) {
+    el.style.left = plan.left; el.style.top = plan.top; el.style.right = 'auto'; el.style.bottom = 'auto';
+    var now = el.getBoundingClientRect();
+    if (Math.abs(now.width - start.width) > 0.5) el.style.width = Math.round(start.width) + 'px';
+    if (Math.abs(now.height - start.height) > 0.5) el.style.height = Math.round(start.height) + 'px';
+  }
+  function moveGrid(e, gx, gy, s, note) {
+    var g = drag.info.grid; var p0 = drag.info.placement;
+    var hit = L.cellsOf(g, { left: gx, top: gy, right: gx + s.width, bottom: gy + s.height });
+    // Pulled down past the end of the last row (by a quarter of its height, at most 48px), it goes into a new row below: a tall element
+    // cannot be dragged with its top edge below the section, which is often the end of what can be seen.
+    var lastRow = g.rows[g.rows.length - 1];
+    if (lastRow && gy + s.height > lastRow.b + Math.min(48, s.height / 4)) hit.row = g.rows.length + 1;
+    var p = L.clampPlacement(g, { col: hit.col, row: hit.row, colSpan: p0.colSpan, rowSpan: p0.rowSpan });
+    var clash = L.conflicts(g, drag.el, p);
+    drag.blocked = clash.length > 0;
+    drag.target = L.cellRect(g, p);
+    if (!drag.blocked) {
+      drag.cell = p;
+      var css = L.placementCss(p);
+      drag.el.style.gridColumn = css.gridColumn; drag.el.style.gridRow = css.gridRow;
+    }
+    // An element smaller than its cell (a resized picture) is moved inside the cell: to its start, centre or end, on each side.
+    drag.gridAlign = null;
+    if (!drag.blocked && drag.target && samePlacement(p, p0)) {
+      var cell = drag.target; var al = {}; var any = false;
+      [['x', 'justifySelf', cell.left, cell.right, s.left, s.width, gx], ['y', 'alignSelf', cell.top, cell.bottom, s.top, s.height, gy]].forEach(function (a) {
+        var room = (a[3] - a[2]) - a[5];
+        if (room <= 6) return;
+        var stops = [0, room / 2, room];
+        var want = a[6] - a[2];
+        var k = 0; for (var q = 1; q < 3; q += 1) { if (Math.abs(want - stops[q]) < Math.abs(want - stops[k])) k = q; }
+        if (Math.abs(a[6] - a[4]) < 12 && !drag.gridAlignSeen) return;
+        al[a[0]] = k; any = true;
+        drag.el.style[a[1]] = ['start', 'center', 'end'][k];
+      });
+      if (any) { drag.gridAlign = al; drag.gridAlignSeen = true; note.push('in cell'); }
+    }
+    note.push(drag.blocked ? 'cell taken' : 'column ' + p.col + (p.colSpan > 1 ? '\u2013' + (p.col + p.colSpan - 1) : '') + ', row ' + p.row);
+  }
+  function moveFlow(e, dx, dy, s, guides, note, pos) {
+    drag.hint = '';
+    var out = outsideTarget(e.clientX, e.clientY, e.altKey);
+    if (drag.hint && !out) note.push(drag.hint);
+    showTarget(out ? out.container : null);
+    if (out) {
+      drag.drop = { cross: true, container: out.container, anchor: out.anchor, place: out.place, toIndex: out.toIndex };
+      if (out.rect) {
+        var q = out.rect; var firstSide = out.place === 'before';
+        dropLine.style.display = 'block';
+        if (out.line === 'h') { dropLine.style.left = q.left + window.scrollX + 'px'; dropLine.style.width = q.width + 'px'; dropLine.style.height = '3px'; dropLine.style.top = (firstSide ? q.top - 2 : q.bottom - 1) + window.scrollY + 'px'; }
+        else { dropLine.style.top = q.top + window.scrollY + 'px'; dropLine.style.height = q.height + 'px'; dropLine.style.width = '3px'; dropLine.style.left = (firstSide ? q.left - 2 : q.right - 1) + window.scrollX + 'px'; }
+      }
+      note.push('into <' + out.container.tagName.toLowerCase() + '>' + (out.anchor ? (out.place === 'before' ? ' before <' : ' after <') + out.anchor.tagName.toLowerCase() + '>' : ''));
+    }
+    var a = out ? null : (drag.sibs.length > 1 ? anchorAt(e.clientX, e.clientY) : null);
+    if (a) {
+      var ai = drag.sibs.indexOf(a.el); var target = ai + (a.place === 'after' ? 1 : 0); var to = drag.from < target ? target - 1 : target;
+      if (to !== drag.from) {
+        drag.drop = { anchor: a.el, place: a.place, to: to };
+        dropLine.style.display = 'block';
+        var r = a.rect; var before = a.place === 'before';
+        if (a.line === 'h') { dropLine.style.left = r.left + window.scrollX + 'px'; dropLine.style.width = r.width + 'px'; dropLine.style.height = '3px'; dropLine.style.top = (before ? r.top - 2 : r.bottom - 1) + window.scrollY + 'px'; }
+        else { dropLine.style.top = r.top + window.scrollY + 'px'; dropLine.style.height = r.height + 'px'; dropLine.style.width = '3px'; dropLine.style.left = (before ? r.left - 2 : r.right - 1) + window.scrollX + 'px'; }
+        note.push((before ? 'before <' : 'after <') + a.el.tagName.toLowerCase() + '>');
+      }
+    }
+    // Across the flow, the element can be aligned to the start, centre or end of its parent (auto margins or align-self).
+    var cross = out ? null : ((drag.mode === 'block' || drag.mode === 'flex') ? (drag.axis === 'y' ? 'x' : 'y') : null);
+    if (!cross) return;
+    var size = cross === 'x' ? s.width : s.height;
+    var span = cross === 'x' ? drag.box.right - drag.box.left : drag.box.bottom - drag.box.top;
+    var room = span - size;
+    var delta = cross === 'x' ? dx : dy;
+    if (room <= 6) return;
+    var base = cross === 'x' ? s.left - drag.box.left : s.top - drag.box.top;
+    var stops = [0, room / 2, room];
+    var nearest = function (v) { var k = 0; for (var q2 = 1; q2 < 3; q2 += 1) { if (Math.abs(v - stops[q2]) < Math.abs(v - stops[k])) k = q2; } return k; };
+    var now = nearest(base); var want = nearest(base + delta);
+    var edge0 = cross === 'x' ? drag.box.left : drag.box.top; var edge1 = cross === 'x' ? drag.box.right : drag.box.bottom;
+    var cuts = [edge0, (edge0 + edge1) / 2, edge1];
+    if (Math.abs(delta) >= 12 && want !== now) {
+      drag.align = { cross: cross, k: want };
+      if (cross === 'x') pos.x = drag.box.left + stops[want]; else pos.y = drag.box.top + stops[want];
+      note.push('align ' + ['start', 'center', 'end'][want]);
+    }
+    if (Math.abs(delta) >= 12) {
+      [0, 1, 2].forEach(function (k) {
+        guides.push(cross === 'x' ? { v: true, pos: cuts[k], from: drag.box.top, to: drag.box.bottom, strong: drag.align && drag.align.k === k } : { v: false, pos: cuts[k], from: drag.box.left, to: drag.box.right, strong: drag.align && drag.align.k === k });
+      });
+    }
+  }
+  function moveDrag(e) {
+    var s = drag.start; var dx = e.clientX - drag.x; var dy = e.clientY - drag.y;
+    var pos = { x: s.left + dx, y: s.top + dy }; var guides = []; var note = [];
+    drag.drop = null; drag.align = null; drag.abs = null; drag.target = null; drag.blocked = false; dropLine.style.display = 'none';
+    if (drag.mode === 'grid') moveGrid(e, pos.x, pos.y, s, note);
+    else if (drag.mode === 'absolute') {
+      var snap = absoluteSnap(pos.x, pos.y, s.width, s.height);
+      guides = snap.guides;
+      var plan = L.planAbsolute(drag.el, s, snap.x - s.left, snap.y - s.top);
+      applyAbsolute(drag.el, plan, s);
+      drag.abs = plan; pos.x = plan.x; pos.y = plan.y;
+    } else moveFlow(e, dx, dy, s, guides, note, pos);
+    drag.moved = true;
+    place();
+    ghost.style.left = pos.x + window.scrollX + 'px'; ghost.style.top = pos.y + window.scrollY + 'px'; ghost.style.width = s.width + 'px'; ghost.style.height = s.height + 'px';
+    showGuides(guides);
+    paintGrid();
+    tip.style.display = 'block';
+    tip.style.left = pos.x + window.scrollX + 'px';
+    tip.style.top = Math.max(0, pos.y + window.scrollY - 24) + 'px';
+    var label = drag.mode === 'grid' ? 'grid' : drag.mode === 'absolute' ? 'x ' + Math.round(pos.x - drag.box.left) + '  y ' + Math.round(pos.y - drag.box.top) : 'reorder';
+    tip.textContent = label + (note.length ? '  \u00B7 ' + note.join(', ') : '');
+  }
+  function clearDrag() {
+    ghost.style.display = 'none'; dropLine.style.display = 'none'; tip.style.display = 'none'; showGuides([]); showTarget(null);
+    if (drag) { drag.el.removeAttribute('data-studio-dragging'); drag.target = null; }
+    document.body.removeAttribute('data-studio-busy-drag');
+    try { if (lastPointer !== null) document.documentElement.releasePointerCapture(lastPointer); } catch (err) { /* nothing captured */ }
+  }
+  // Takes back a grid conversion that was only shown. The marks of what the children had before stay when the conversion is about to be
+  // written (Back to flow needs them).
+  function undoConversion(d, keepMarks) {
+    if (!d || !d.converted) return;
+    d.converted.before.slice().reverse().forEach(function (c) { c[0].style[c[1]] = c[2]; });
+    if (!keepMarks) Array.prototype.forEach.call(d.info.parent.querySelectorAll('[data-studio-grid-was]'), function (n) { n.removeAttribute('data-studio-grid-was'); });
+  }
+  function cancelDrag() {
+    if (!drag) return;
+    if (drag.live) putInline(drag.el, drag.saved);
+    undoConversion(drag);
+    clearDrag(); drag = null; armed = null; window.__studioGridPulse(false); refresh();
+  }
+  function samePlacement(a, b) { return a && b && a.col === b.col && a.row === b.row && a.colSpan === b.colSpan && a.rowSpan === b.rowSpan; }
+  // Writes a list of planned changes ([element, property, value]) as real, reported style changes of one history step.
+  function writePlan(changes) {
+    committing = ++commitSeq;
+    changes.forEach(function (c) { setStyle(c[0], c[1], c[2]); });
+    committing = false;
+  }
+  function endDrag() {
+    var d = drag; clearDrag(); drag = null; armed = null;
+    window.__studioGridPulse(false);
+    if (!d || !d.moved) { if (d && d.live) putInline(d.el, d.saved); undoConversion(d); refresh(); return; }
+    var el = d.el; var changed = false;
+    // The live preview is taken back first, so each change is reported from the value the element really had.
+    var shown = {}; LIVE_PROPS.forEach(function (p) { shown[p] = el.style[p] || ''; });
+    if (d.live) putInline(el, d.saved);
+    var plan = [];
+    // Grid: the element is placed when it lands in other cells. A box turned into a grid for this drag is written together with that
+    // placement, as one step; let go in the cells it already had, the box is put back exactly as it was.
+    var gridMoved = d.mode === 'grid' && !!d.cell && !samePlacement(d.cell, d.info.placement);
+    var placeIt = d.mode === 'grid' && !!d.cell && (d.converted ? gridMoved : (gridMoved || !d.info.explicit));
+    if (d.converted) {
+      undoConversion(d, gridMoved);
+      if (gridMoved) plan = d.converted.plan.filter(function (c) { return !(c[0] === el && /^grid(Column|Row)$/.test(c[1])); });
+    }
+    if (d.mode === 'absolute' && d.abs && (Math.abs(d.abs.x - d.start.left) >= 1 || Math.abs(d.abs.y - d.start.top) >= 1)) {
+      ['left', 'top', 'right', 'bottom', 'width', 'height'].forEach(function (p) { if (shown[p] !== d.saved[p]) plan.push([el, p, shown[p]]); });
+    }
+    if (placeIt) {
+      var css = L.placementCss(d.cell);
+      plan.push([el, 'gridColumn', css.gridColumn], [el, 'gridRow', css.gridRow]);
+    }
+    if (d.mode === 'grid' && d.gridAlign) {
+      if (d.gridAlign.x !== undefined) plan.push([el, 'justifySelf', ['start', 'center', 'end'][d.gridAlign.x]]);
+      if (d.gridAlign.y !== undefined) plan.push([el, 'alignSelf', ['start', 'center', 'end'][d.gridAlign.y]]);
+    }
+    if (d.align) {
+      var k = d.align.k;
+      if (d.mode === 'block') plan.push([el, 'marginLeft', k === 0 ? '0px' : 'auto'], [el, 'marginRight', k === 2 ? '0px' : 'auto']);
+      else plan.push([el, 'alignSelf', ['flex-start', 'center', 'flex-end'][k]]);
+    }
+    if (plan.length) { writePlan(plan); changed = true; }
+    var reorder = null;
+    if (d.mode !== 'grid' && d.mode !== 'absolute') {
+      if (d.drop && d.drop.cross) {
+        reorder = { kind: 'moveTo', ref: refOf(el), anchor: d.drop.anchor ? refOf(d.drop.anchor) : null, container: refOf(d.drop.container), placement: d.drop.place,
+          entry: { fromSig: parentSig(d.parent), fromIndex: d.from, toSig: parentSig(d.drop.container), toIndex: d.drop.toIndex } };
+        changed = true;
+      } else if (d.drop) {
+        var sig = parentSig(d.parent);
+        reorder = { kind: 'reorder', ref: refOf(el), anchor: refOf(d.drop.anchor), placement: d.drop.place, entry: { fromSig: sig, fromIndex: d.from, toSig: sig, toIndex: d.drop.to } };
+        changed = true;
+      }
+    }
+    refresh();
+    window.parent.postMessage({ type: 'visual-element-selected', element: describe(el) }, '*');
+    if (changed) window.parent.postMessage({ type: 'sec-drag-end', reorder: reorder }, '*');
+  }
+  // The layout actions of the panel and the keyboard, in the element's own mode.
+  function layoutAction(el, d) {
+    var info = L.infoOf(el);
+    var plan = []; var problem = '';
+    var gridBox = L.gridOf(el) ? el : (info.mode === 'grid' ? info.parent : null);
+    if (d.action === 'free-on' && info.mode !== 'absolute') plan = L.planFree(el);
+    else if (d.action === 'free-off' && info.mode === 'absolute') plan = L.planUnfree(el);
+    else if ((d.action === 'xy' || d.action === 'nudge' || d.action === 'align') && info.mode === 'absolute') {
+      var r = el.getBoundingClientRect(); var box = info.box; var tx = 0; var ty = 0;
+      if (d.action === 'xy') { tx = d.x === undefined || d.x === null ? 0 : d.x - info.local.x; ty = d.y === undefined || d.y === null ? 0 : d.y - info.local.y; }
+      else if (d.action === 'nudge') { tx = d.dx || 0; ty = d.dy || 0; }
+      else if (d.edge === 'left') tx = box.left - r.left; else if (d.edge === 'center') tx = (box.left + box.right) / 2 - (r.left + r.right) / 2; else if (d.edge === 'right') tx = box.right - r.right;
+      else if (d.edge === 'top') ty = box.top - r.top; else if (d.edge === 'middle') ty = (box.top + box.bottom) / 2 - (r.top + r.bottom) / 2; else if (d.edge === 'bottom') ty = box.bottom - r.bottom;
+      var p = L.planAbsolute(el, r, tx, ty);
+      plan = [[el, 'left', p.left], [el, 'top', p.top]];
+      if (el.style.right && el.style.right !== 'auto') plan.push([el, 'right', 'auto']);
+      if (el.style.bottom && el.style.bottom !== 'auto') plan.push([el, 'bottom', 'auto']);
+    } else if (d.action === 'align' && info.mode === 'grid') {
+      var map = { left: ['justifySelf', 'start'], center: ['justifySelf', 'center'], right: ['justifySelf', 'end'], top: ['alignSelf', 'start'], middle: ['alignSelf', 'center'], bottom: ['alignSelf', 'end'] };
+      if (map[d.edge]) plan = [[el, map[d.edge][0], map[d.edge][1]]];
+    } else if ((d.action === 'place' || d.action === 'nudge') && info.mode === 'grid') {
+      var now = info.placement;
+      var want = d.action === 'nudge' ? { col: now.col + Math.sign(d.dx || 0), row: now.row + Math.sign(d.dy || 0), colSpan: now.colSpan, rowSpan: now.rowSpan }
+        : { col: d.col || now.col, row: d.row || now.row, colSpan: d.colSpan || now.colSpan, rowSpan: d.rowSpan || now.rowSpan };
+      var fit = L.clampPlacement(info.grid, want);
+      if (L.conflicts(info.grid, el, fit).length) problem = 'Those cells already hold another element.';
+      else if (!info.explicit || !samePlacement(fit, now)) { var css = L.placementCss(fit); plan = [[el, 'gridColumn', css.gridColumn], [el, 'gridRow', css.gridRow]]; }
+    } else if (d.action === 'unplace' && info.mode === 'grid') plan = [[el, 'gridColumn', ''], [el, 'gridRow', ''], [el, 'justifySelf', ''], [el, 'alignSelf', '']];
+    else if (d.action === 'make-grid') {
+      var target = info.ownGrid || el.children.length > 1 ? el : info.parent;
+      if (!L.gridOf(target)) plan = L.planGrid(target, d.columns || 12, d.gap === undefined ? 20 : d.gap);
+      else problem = 'This container is already a grid.';
+    } else if (d.action === 'grid-columns' && gridBox) plan = L.planColumns(gridBox, d.columns);
+    else if (d.action === 'grid-gap' && gridBox) plan = [[gridBox, 'columnGap', Math.max(0, d.gap) + 'px'], [gridBox, 'rowGap', Math.max(0, d.gap) + 'px']];
+    else if (d.action === 'to-flow' && gridBox && gridBox.style.display === 'grid') {
+      plan = [[gridBox, 'display', ''], [gridBox, 'gridTemplateColumns', ''], [gridBox, 'gridTemplateRows', ''], [gridBox, 'columnGap', ''], [gridBox, 'rowGap', ''], [gridBox, 'alignItems', '']];
+      Array.prototype.forEach.call(gridBox.children, function (k) {
+        if (k.style.gridColumn || k.style.gridRow) plan.push([k, 'gridColumn', ''], [k, 'gridRow', ''], [k, 'justifySelf', ''], [k, 'alignSelf', '']);
+        var was = null; try { was = JSON.parse(k.getAttribute('data-studio-grid-was') || 'null'); } catch (err) { was = null; }
+        if (was) { Object.keys(was).forEach(function (prop) { plan.push([k, prop, was[prop]]); }); k.removeAttribute('data-studio-grid-was'); }
+      });
+    } else if (d.action === 'reset-offset' && info.legacyOffset) plan = [[el, 'translate', '']];
+    if (plan.length) writePlan(plan);
+    refresh();
+    window.parent.postMessage({ type: 'visual-element-selected', element: describe(el) }, '*');
+    if (plan.length) window.parent.postMessage({ type: 'sec-drag-end', reorder: null }, '*');
+    if (problem) window.parent.postMessage({ type: 'sec-layout-problem', text: problem }, '*');
+    return plan.length > 0;
+  }
+  function startTyping(t, x, y) {
+    t.setAttribute('contenteditable', 'true'); t.setAttribute('data-studio-typing', ''); t.focus();
+    try { var r = document.caretRangeFromPoint(x, y); if (r && t.contains(r.startContainer)) { var sl = window.getSelection(); sl.removeAllRanges(); sl.addRange(r); } } catch (err) { /* caret stays where focus put it */ }
+  }
+  document.addEventListener('focusout', function (e) { var t = e.target; if (t && t.hasAttribute && t.hasAttribute('data-studio-typing')) { t.setAttribute('contenteditable', 'false'); t.removeAttribute('data-studio-typing'); } }, true);
+  document.addEventListener('dblclick', function (e) {
+    var t = e.target && e.target.closest ? e.target.closest('[data-studio-edit]') : null;
+    if (!t) { var host = pick(e.target); var inner = host ? host.querySelectorAll(':scope > [data-studio-edit]') : []; if (inner.length === 1) t = inner[0]; }
+    if (!t) return;
+    var owner = pick(t); if (owner && owner !== sel) select(owner);
+    startTyping(t, e.clientX, e.clientY);
+  }, true);
+
+  document.addEventListener('mousedown', function (e) {
+    if (e.button !== 0) return;
+    var t = e.target;
+    if (t && t.closest && t.closest('#studio-img-btn')) return;
+    if (t && t.closest && t.closest('[data-studio-typing]')) return;
+    var typing = document.querySelector('[data-studio-typing]');
+    if (typing) typing.blur();
+    var grip = t && t.closest ? t.closest('#studio-vsel') : null;
+    var hit = pick(t);
+    var el = grip && sel ? sel : hit;
+    if (el && e.altKey && !grip) { var up = chain(el); if (up.length > 1) el = up[up.length - 2]; }
+    // What is pressed is what moves: a text or picture inside a box moves on its own. The box itself is moved by its own empty area or
+    // by the name chip above its selection outline (which belongs to the selection, so it grabs the selected box).
+    var again = !!el && el === sel && !grip;
+    if (el !== sel) select(el); else refresh();
+    if (el) { armed = { el: el, again: again, x: e.clientX, y: e.clientY }; e.preventDefault(); try { window.focus(); } catch (err) { /* keys go to the frame once it has focus */ } }
   }, true);
   document.addEventListener('mousemove', function (e) {
-    if (sizing) {
-      var w = Math.max(8, Math.round(sizing.w + (sizing.dir.indexOf('e') >= 0 ? e.clientX - sizing.x : 0)));
-      var h = Math.max(8, Math.round(sizing.h + (sizing.dir.indexOf('s') >= 0 ? e.clientY - sizing.y : 0)));
-      if (sizing.dir.indexOf('e') >= 0) sel.style.width = w + 'px';
-      if (sizing.dir.indexOf('s') >= 0) sel.style.height = h + 'px';
-      place();
-      return;
-    }
+    if (armed && !drag && (e.buttons & 1) && Math.abs(e.clientX - armed.x) + Math.abs(e.clientY - armed.y) > 5) beginDrag(armed.el, armed.x, armed.y);
+    if (drag) { if (!(e.buttons & 1)) { endDrag(); return; } moveDrag(e); return; }
     var el = pick(e.target);
     if (!el || el === sel) { hoverBox.style.display = 'none'; return; }
     var r = rectOf(el);
@@ -553,21 +1173,40 @@ export function sectionVisualScript() {
     hoverBox.style.left = r.left + 'px'; hoverBox.style.top = r.top + 'px'; hoverBox.style.width = r.width + 'px'; hoverBox.style.height = r.height + 'px';
   }, true);
   document.addEventListener('mouseleave', function () { hoverBox.style.display = 'none'; });
-  document.addEventListener('mouseup', function () {
-    if (!sizing || !sel) return;
-    var s = sizing; sizing = null;
-    var w = sel.style.width; var h = sel.style.height;
-    sel.style.width = s.pw; sel.style.height = s.ph;
-    if (s.dir.indexOf('e') >= 0 && w) setStyle(sel, 'width', w);
-    if (s.dir.indexOf('s') >= 0 && h) setStyle(sel, 'height', h);
-    refresh();
-    window.parent.postMessage({ type: 'visual-element-selected', element: describe(sel) }, '*');
+  // Clicking again on the selected element (without dragging) selects what is under it at that point: a picture covered by a heading's
+  // box, a card under a link. Its parents are not in that cycle (Escape goes up to them).
+  function underneath(x, y, current) {
+    var seen = [];
+    document.elementsFromPoint(x, y).forEach(function (n) {
+      if (n.closest && n.closest('[data-studio-ui]')) return;
+      var c = pick(n);
+      if (c && seen.indexOf(c) < 0) seen.push(c);
+    });
+    var others = seen.filter(function (c) { return c === current || !c.contains(current); });
+    if (others.length < 2) return null;
+    var i = others.indexOf(current);
+    return others[(i + 1) % others.length];
+  }
+  document.addEventListener('mouseup', function (e) {
+    var clicked = armed && !drag ? armed : null;
+    armed = null;
+    if (drag) endDrag();
+    else if (clicked && clicked.again) { var next = underneath(e.clientX, e.clientY, clicked.el); if (next && next !== clicked.el) select(next); }
   }, true);
 
+  window.studioSelect = select;
   window.addEventListener('message', function (e) {
     var d = e.data || {};
     var el = d.elementId ? byVid(d.elementId) : sel;
-    if (d.type === 'apply-visual-style' && el) { if (setStyle(el, d.property, d.value, d.silent)) refresh(); }
+    if (d.type === 'apply-visual-style' && el) { if (setStyle(el, d.property, d.value, d.silent, d.breakpoint)) { if (d.reset && (d.breakpoint === 'tablet' || d.breakpoint === 'mobile')) { bpRules[d.breakpoint][vid(el)][d.property] = 'unset'; paintBp(); } refresh(); } }
+    else if (d.type === 'move-to-bp' && el) {
+      // A change made by dragging or resizing was written inline; at tablet or mobile size it belongs to that screen size only.
+      if (d.prev === '' || d.prev === null || d.prev === undefined) el.style.removeProperty(kebab(d.property)); else el.style.setProperty(kebab(d.property), String(d.prev));
+      setBp(el, d.property, d.next, d.bp);
+      refresh();
+    }
+    else if (d.type === 'describe-section-root') { var top1 = null; for (var m = root.firstElementChild; m && !top1; m = m.nextElementSibling) { top1 = srcOf(m) ? m : m.querySelector('[data-veave-src]'); } if (top1) window.parent.postMessage({ type: 'section-root', element: describe(top1) }, '*'); }
+    else if (d.type === 'select-section-root') { var first = null; for (var n = root.firstElementChild; n && !first; n = n.nextElementSibling) { first = srcOf(n) ? n : n.querySelector('[data-veave-src]'); } if (first) select(first); }
     else if (d.type === 'apply-visual-attribute' && el) { setAttr(el, d.attr, d.value, d.silent); refresh(); }
     else if (d.type === 'apply-visual-text' && el) {
       var target = el.hasAttribute('data-studio-edit') ? el : (el.querySelectorAll(':scope > [data-studio-edit]').length === 1 ? el.querySelector(':scope > [data-studio-edit]') : (!el.children.length ? el : null));
@@ -576,11 +1215,50 @@ export function sectionVisualScript() {
     else if (d.type === 'select-ancestor-depth' && sel) { var all = chain(sel); if (all[d.depth]) select(all[d.depth]); }
     else if (d.type === 'select-child-element' && sel) { var kid = sel.children[d.index]; var found = kid && (srcOf(kid) ? kid : pick(kid)); if (found) select(found); }
     else if (d.type === 'select-by-id' && d.elementId) { var hit = byVid(d.elementId); if (hit) select(hit); }
+    else if (d.type === 'studio-move-index') {
+      var fromBox = findSig(d.fromSig); var toBox = findSig(d.toSig);
+      var mover = fromBox ? movers(fromBox)[d.fromIndex] : null;
+      var result = null;
+      if (mover && toBox) {
+        var kids = movers(toBox).filter(function (k) { return k !== mover; });
+        if (d.fromSig === d.toSig) {
+          var other = movers(toBox)[d.toIndex];
+          if (other) result = { kind: 'reorder', ref: refOf(mover), anchor: refOf(other), placement: d.toIndex < d.fromIndex ? 'before' : 'after' };
+        } else if (!kids.length) result = { kind: 'moveTo', ref: refOf(mover), anchor: null, container: refOf(toBox), placement: 'inside' };
+        else if (d.toIndex < kids.length) result = { kind: 'moveTo', ref: refOf(mover), anchor: refOf(kids[d.toIndex]), container: refOf(toBox), placement: 'before' };
+        else result = { kind: 'moveTo', ref: refOf(mover), anchor: refOf(kids[kids.length - 1]), container: refOf(toBox), placement: 'after' };
+      }
+      window.parent.postMessage({ type: 'sec-drag-end', history: d.history, reorder: result }, '*');
+    }
+    else if (d.type === 'sec-layout' && el) { layoutAction(el, d); }
+    else if (d.type === 'sec-grid') { gridCfg.show = !!d.show; paintGrid(); }
     else if (d.type === 'clear-selection') { select(null); }
     else if (d.type === 'refresh-selection') { refresh(); if (sel) window.parent.postMessage({ type: 'visual-element-selected', element: describe(sel) }, '*'); }
   });
   window.addEventListener('resize', place);
   window.addEventListener('load', function () { setTimeout(place, 50); });
   try { new ResizeObserver(place).observe(document.body); } catch (err) { /* older browsers */ }
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && sel && document.activeElement && !document.activeElement.isContentEditable) select(null); });
+  document.addEventListener('keydown', function (e) {
+    var typingNow = document.querySelector('[data-studio-typing]');
+    var mod = e.metaKey || e.ctrlKey;
+    var ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    if (!typingNow && sel && ARROWS[e.key] && !mod && !e.altKey) {
+      // Arrow keys: an absolute element moves 1px (10px with Shift), a grid item one cell. A flow element keeps its place in the flow.
+      e.preventDefault();
+      var step = e.shiftKey ? 10 : 1;
+      layoutAction(sel, { action: 'nudge', dx: ARROWS[e.key][0] * step, dy: ARROWS[e.key][1] * step });
+      return;
+    }
+    if (!typingNow && sel && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); window.parent.postMessage({ type: 'sec-key', key: 'delete' }, '*'); return; }
+    if (!typingNow && mod && (e.key === 'd' || e.key === 'D')) { e.preventDefault(); window.parent.postMessage({ type: 'sec-key', key: 'duplicate' }, '*'); return; }
+    if (!typingNow && mod && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); window.parent.postMessage({ type: 'sec-key', key: e.shiftKey ? 'redo' : 'undo' }, '*'); return; }
+    if (!typingNow && mod && (e.key === 'y' || e.key === 'Y')) { e.preventDefault(); window.parent.postMessage({ type: 'sec-key', key: 'redo' }, '*'); return; }
+    if (e.key !== 'Escape') return;
+    var typing = document.querySelector('[data-studio-typing]');
+    if (typing) { typing.blur(); return; }
+    if (drag) { cancelDrag(); return; }
+    if (!sel) return;
+    var up = chain(sel);
+    if (up.length > 1) select(up[up.length - 2]); else select(null);
+  });
 }
