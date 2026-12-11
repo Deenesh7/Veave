@@ -22,6 +22,7 @@ import ImageChangeModal, { pathInCode } from './ImageChangeModal';
 
 const MAX_TEXT = 4000;
 const DESKTOP_WIDTH = 1240;
+const MAX_LAYOUT_WIDTH = 2400;
 // What the owner may type: the rest of the 4000 characters is room for the section's name and the notes put around it.
 const TYPED_MAX = MAX_TEXT - 500;
 const esc = (value) => String(value || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -791,12 +792,18 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const room = avail - 34 - 34;
   // Desktop is always laid out 1240px wide (so the desktop media queries apply whatever the window size) and scaled to fit; tablet and mobile
   // keep their own widths. The scale follows from the width and the height, never from the previous scale, so it cannot jitter.
+  // The desktop page is laid out as wide as it must be for the whole section to fit the window's height at the window's full width: a tall
+  // section is laid out wider (it reflows and gets shorter) instead of being shrunk into a narrow strip or scrolled. Changes smaller than
+  // 24px are ignored so the layout settles instead of jittering.
+  const [layoutW, setLayoutW] = useState(DESKTOP_WIDTH);
   useEffect(() => {
     if (avail <= 0 || height <= 0 || room <= 0) return;
-    const byWidth = device === 'desktop' && cw > 0 ? cw / DESKTOP_WIDTH : 1;
-    // Only the width decides the scale, so a tall section uses the whole width and the window scrolls down instead of shrinking it.
-    setFit(Math.max(0.3, Math.min(1, byWidth)));
-  }, [height, avail, room, cw, device, doc]);
+    if (device !== 'desktop' || cw <= 0) { setFit(1); return; }
+    const wanted = Math.round(Math.min(MAX_LAYOUT_WIDTH, Math.max(DESKTOP_WIDTH, cw / Math.min(1, room / height))));
+    const width = Math.abs(wanted - layoutW) > 24 ? wanted : layoutW;
+    if (width !== layoutW) setLayoutW(width);
+    setFit(Math.max(0.3, Math.min(1, cw / width, room / height)));
+  }, [height, avail, room, cw, device, doc, layoutW]);
   const fitScale = fit;
   // The white page fills the whole height of the window area; the section itself keeps its own height at the top.
   const frameHeight = room > 0 ? Math.max(height, Math.floor(room / fitScale)) : height;
@@ -978,9 +985,9 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
         </div>
 
         <div className="relative flex min-h-0 flex-1 flex-col md:flex-row">
-        <div ref={viewport} className={`min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[#F4F4F2] px-4 py-4`}>
+        <div ref={viewport} className={`min-h-0 min-w-0 flex-1 overflow-hidden bg-[#F4F4F2] px-4 py-4`}>
           <div ref={outerBox} style={{ height: fitScale < 1 ? Math.ceil(frameHeight * fitScale) : undefined, maxWidth: device === 'desktop' ? 1180 : undefined, margin: '0 auto' }}>
-          <div className="mx-auto rounded-lg bg-white shadow-[0_8px_30px_rgba(0,0,0,0.10)] ring-1 ring-black/5 transition-[max-width]" style={{ maxWidth: device === 'tablet' ? 768 : device === 'mobile' ? 390 : undefined, width: device === 'desktop' ? DESKTOP_WIDTH : undefined, marginLeft: device === 'desktop' && cw > 0 ? Math.max(0, (cw - DESKTOP_WIDTH * fitScale) / 2) : undefined, transform: fitScale < 1 || device === 'desktop' ? `scale(${fitScale})` : undefined, transformOrigin: device === 'desktop' ? 'top left' : 'top center' }}>
+          <div className="mx-auto rounded-lg bg-white shadow-[0_8px_30px_rgba(0,0,0,0.10)] ring-1 ring-black/5 transition-[max-width]" style={{ maxWidth: device === 'tablet' ? 768 : device === 'mobile' ? 390 : undefined, width: device === 'desktop' ? layoutW : undefined, marginLeft: device === 'desktop' && cw > 0 ? Math.max(0, (cw - layoutW * fitScale) / 2) : undefined, transform: fitScale < 1 || device === 'desktop' ? `scale(${fitScale})` : undefined, transformOrigin: device === 'desktop' ? 'top left' : 'top center' }}>
             <div className="relative">
               {youtubeId ? (
                 <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden bg-[#2B2823]" style={{ containerType: 'size' }}>
