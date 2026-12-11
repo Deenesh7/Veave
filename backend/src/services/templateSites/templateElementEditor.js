@@ -21,10 +21,11 @@ const { trackProjectEdit, commitTextChange } = require('./templateTextEditor');
 const { createState, itemOf, mergeItems, clearItems, mapsAround, componentOf, isReused } = require('./templateItemStyles');
 const resolver = require('./templateTargetResolver');
 const responsive = require('./templateResponsiveStyles');
+const { planMove, fallbackPlace, unitOf, propsForExtraction, nameOfTag } = require('./templateMovePlanner');
 
 const MAX_OPS = 200;
 const REACHABLE_DEPTH = 12;
-const STRUCTURAL = new Set(['delete', 'move', 'reorder', 'moveTo', 'insert']);
+const STRUCTURAL = new Set(['delete', 'move', 'reorder', 'moveTo', 'insert', 'extract']);
 const ATTRIBUTES = new Set(['src', 'alt', 'href', 'title', 'target', 'rel', 'aria-label', 'placeholder', 'loading', 'srcSet', 'poster']);
 const UNITLESS = new Set(['opacity', 'fontWeight', 'lineHeight', 'zIndex', 'flexGrow', 'flexShrink', 'order', 'zoom']);
 
@@ -353,7 +354,16 @@ function describe(ctx, hit, ref, depth = 0) {
   const container = parents[parents.length - 2];
   if (parent?.type === 'LogicalExpression' && parent.right === node && container?.type === 'JSXExpressionContainer') {
     info.canDelete = true; info.container = container;
-    info.reason = 'This element appears only under a condition: it can be removed, not copied or moved.';
+    // Shown under a condition: it travels together with that condition ({cond && <p />}), never alone.
+    const unit = unitOf(node, parents);
+    if (unit.kind === 'conditional') info.unit = unit;
+    info.reason = 'This element appears only under a condition: it can be removed or moved (with its condition), not copied or reordered.';
+    return info;
+  }
+  if (parent?.type === 'ConditionalExpression') {
+    const unit = unitOf(node, parents);
+    if (unit.kind === 'conditional') { info.unit = unit; info.reason = 'This element appears only under a condition: it can be moved (with its condition), not copied or reordered.'; return info; }
+    info.reason = unit.reason || info.reason;
     return info;
   }
   info.reason = 'This is the main element of its component. Copy, move or delete the component where it is used, or ask the AI.';
@@ -564,69 +574,48 @@ function mapper(merged) {
   return (position) => merged.reduce((sum, edit) => (edit.end <= position && !(edit.start === edit.end && edit.start === position) ? sum + edit.text.length - (edit.end - edit.start) : sum), position);
 }
 
-const FUNCTION_NODE = /Function/;
-
-/** Does this function bring the name into scope (a parameter, or something declared directly in its body)? */
-function declares(fn, name) {
-  const names = new Set();
-  fn.params.forEach((param) => bindingNames(param, names));
-  if (fn.body?.type === 'BlockStatement') {
-    fn.body.body.forEach((statement) => {
-      if (statement.type === 'VariableDeclaration') statement.declarations.forEach((declarator) => bindingNames(declarator.id, names));
-      if (statement.type === 'FunctionDeclaration' && statement.id) names.add(statement.id.name);
-    });
-  }
-  return names.has(name);
-}
-
-/**
- * An element that uses a value from where it is written (a prop, a list item, a variable of its component) can only move to a place
- * that can see the same value. Returns the first name that would be lost, or null.
- */
-function lostName(source, targetParents) {
-  const inner = new Set();
-  walk(source.node, (node) => {
-    if (node.type === 'VariableDeclarator') bindingNames(node.id, inner);
-    if (FUNCTION_NODE.test(node.type) && node.params) node.params.forEach((param) => bindingNames(param, inner));
-  });
-  const used = new Set();
-  walk(source.node, (node, parents) => {
-    if (node.type !== 'Identifier') return;
-    const parent = parents[parents.length - 1];
-    if (parent && ((parent.type === 'MemberExpression' && parent.property === node && !parent.computed) || (parent.type === 'ObjectProperty' && parent.key === node && !parent.computed && !parent.shorthand))) return;
-    used.add(node.name);
-  });
-  const outer = source.parents.filter((node) => FUNCTION_NODE.test(node.type));
-  const reachable = new Set(targetParents.filter((node) => FUNCTION_NODE.test(node.type)));
-  for (const name of used) {
-    if (inner.has(name)) continue;
-    for (let i = outer.length - 1; i >= 0; i -= 1) {
-      if (declares(outer[i], name)) { if (!reachable.has(outer[i])) return name; break; }
-    }
-  }
-  return null;
+/** The part of a plan the window may see (no syntax-tree nodes). */
+function publicPlan(plan) {
+  return { valid: plan.valid, scope: plan.scope || null, unit: plan.unit || null, sameCallback: Boolean(plan.sameCallback), leavesLoop: Boolean(plan.leavesLoop), entersLoop: Boolean(plan.entersLoop), requiresExtraction: Boolean(plan.requiresExtraction), deps: plan.deps || [], lost: plan.lost || [], options: plan.options || [], reason: plan.reason || '', note: plan.note || '', adjusted: Boolean(plan.adjusted) };
 }
 
 /** Takes the element out of its parent and writes it into another container of the same file, before, after or inside something. */
 function moveToEdit(ctx, op, info, map) {
   const source = info.hit;
   const path = source.path;
-  const target = op.target;
+  let target = op.target;
   const targetHit = target.kind === 'inside' ? target.hit : target.other.hit;
   if (targetHit.path !== path) throw new ValidationError('The two places are written in different files (components), so the element cannot be moved between them here.');
-  const holder = target.kind === 'inside' ? target.hit.node : target.other.parent;
-  if (source.node.start <= holder.start && holder.end <= source.node.end) throw new ValidationError('An element cannot be moved into itself.');
+  let holder = target.kind === 'inside' ? target.hit.node : target.other.parent;
+  // What really travels: the element, or {condition && element} when it is only shown under a condition.
+  const plan0 = planMove({ source: { node: source.node, parents: source.parents }, destinationParents: target.kind === 'inside' ? target.hit.parents : target.other.hit.parents, text: ctx.text(path) });
+  const unitNode = plan0.unitNode || source.node;
+  const home = info.parent || info.unit?.holder;
+  let plan = plan0;
+  if (!plan0.valid) {
+    // The drop would take the element away from the data it shows: it is placed inside the nearest place that still sees that data.
+    const place = plan0.unit ? fallbackPlace(plan0, source) : null;
+    if (!place || !place.node.closingElement) {
+      const error = new ValidationError(plan0.reason || 'This element cannot be moved there.');
+      error.code = 'MOVE_SCOPE';
+      error.details = { plan: publicPlan(plan0) };
+      throw error;
+    }
+    target = { kind: 'inside', hit: { path, node: place.node, parents: place.parents } };
+    holder = place.node;
+    plan = { ...plan0, valid: true, adjusted: true, lost: [], requiresExtraction: false, options: [], note: 'It shows data of its list item, so it was kept inside that item.' };
+  }
+  if (unitNode.start <= holder.start && holder.end <= unitNode.end) throw new ValidationError('An element cannot be moved into itself.');
   if (target.kind === 'beside' && target.other.hit.node === source.node) throw new ValidationError('That is the element itself.');
-  if (holder === info.parent) throw new ValidationError('It is already inside that container: move it among its neighbours instead.');
+  if (holder === home && !plan.adjusted) throw new ValidationError('It is already inside that container: move it among its neighbours instead.');
   if (target.kind === 'inside' && !holder.closingElement) throw new ValidationError('That element has no inside to put something into.');
-  const targetParents = target.kind === 'inside' ? target.hit.parents : target.other.hit.parents;
-  const lost = lostName(source, targetParents);
-  if (lost) throw new ValidationError(`This element uses “${lost}”, which only exists where it is written now, so it cannot be moved out of there.`);
+  ctx.movePlan = publicPlan(plan);
+  const sourceRange = unitNode;
 
   const content = ctx.working.get(path);
   const at = (position) => map(path, position);
-  const start = at(source.node.start);
-  const end = at(source.node.end);
+  const start = at(sourceRange.start);
+  const end = at(sourceRange.end);
   const sourceIndent = lineIndent(content, start);
   const raw = content.slice(start, end);
   const copyFor = (indent) => raw.split('\n').map((row, index) => (index === 0 ? row : (row.startsWith(sourceIndent) ? indent + row.slice(sourceIndent.length) : row))).join('\n');
@@ -656,6 +645,40 @@ function moveToEdit(ctx, op, info, map) {
     }
   }
   return [removal, insertion];
+}
+
+const pascal = (text) => String(text || '').replace(/[^A-Za-z0-9]+(.)?/g, (_, ch) => (ch ? ch.toUpperCase() : '')).replace(/^[a-z]/, (ch) => ch.toUpperCase());
+
+/**
+ * Turns one element into its own component. Every value the element reads from where it is written (a list item, a variable or a prop
+ * of the component around it) becomes a prop of the new component, and the element is replaced by <Name prop={prop} />, so it keeps
+ * showing exactly the same data in the same place. Nothing is hardcoded and no variable is left undefined.
+ */
+function extractEdit(ctx, op, info, map) {
+  const source = info.hit;
+  const path = source.path;
+  const content = ctx.working.get(path);
+  const at = (position) => map(path, position);
+  const props = propsForExtraction(source.node, source.parents, ctx.text(path));
+  const taken = (name) => new RegExp(`\\b${name}\\b`).test(content);
+  const tag = nameOfTag(source.node.openingElement.name).replace(/\..*/, '');
+  let base = pascal(op.name) || `${pascal(tag) || 'Block'}Block`;
+  if (!/^[A-Z][A-Za-z0-9]*$/.test(base)) throw new ValidationError('A component name starts with a capital letter and uses letters and digits only.');
+  let name = base;
+  for (let n = 2; taken(name); n += 1) name = `${base}${n}`;
+  const start = at(source.node.start);
+  const end = at(source.node.end);
+  const sourceIndent = lineIndent(content, start);
+  const raw = content.slice(start, end);
+  const body = raw.split('\n').map((row, index) => (index === 0 ? row : (row.startsWith(sourceIndent) ? `    ${row.slice(sourceIndent.length)}` : `    ${row.trimStart()}`))).join('\n');
+  const component = `function ${name}(${props.length ? `{ ${props.join(', ')} }` : ''}) {\n  return (\n    ${body}\n  );\n}\n\n`;
+  const statement = source.parents.find((node, index) => source.parents[index - 1]?.type === 'Program');
+  if (!statement) throw new ValidationError('Where to write the new component could not be found in this file.');
+  ctx.movePlan = { valid: true, scope: 'extract', unit: 'element', deps: props.map((prop) => ({ name: prop })), lost: [], options: [], reason: '', note: `${name} receives ${props.length ? props.join(', ') : 'no values'} as props.`, component: name, props };
+  return [
+    { path, start, end, text: `<${name}${props.map((prop) => ` ${prop}={${prop}}`).join('')} />` },
+    { path, start: at(statement.start), end: at(statement.start), text: component }
+  ];
 }
 
 const SVG_PLACEHOLDER = "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='800' height='500'%3E%3Crect width='100%25' height='100%25' fill='%23e5e1d8'/%3E%3C/svg%3E";
@@ -797,6 +820,7 @@ function cloneInstances(files, renamed) {
 
 function structuralEdit(ctx, op, info, map) {
   if (op.op === 'moveTo') return moveToEdit(ctx, op, info, map);
+  if (op.op === 'extract') return extractEdit(ctx, op, info, map);
   if (op.guard && op.op === 'insert') return insertEdit(ctx, op, info, map, op.guard);
   if (op.guard) return guardEdit(ctx, op, info, map, op.guard);
   if (op.op === 'insert') return insertEdit(ctx, op, info, map);
@@ -1155,7 +1179,7 @@ function applyElementOps(files, page, ops, { otherPages = [], acceptShared = fal
     }
     if (structural) throw new ValidationError('Do one copy, move or delete at a time.');
     const info = resolved.info;
-    const allowed = { duplicate: info.canDuplicate, delete: info.canDelete, move: info.canMove, reorder: info.canMove, moveTo: info.kind === 'jsx' && Boolean(info.parent), insert: info.kind === 'jsx' && (op.placement === 'inside' ? Boolean(info.hit.node.closingElement) : Boolean(info.parent)) }[op.op];
+    const allowed = { duplicate: info.canDuplicate, delete: info.canDelete, move: info.canMove, reorder: info.canMove, moveTo: info.kind === 'jsx' && Boolean(info.parent || info.unit), extract: info.kind === 'jsx' && info.hit.node.type === 'JSXElement' && Boolean(info.parent || info.unit), insert: info.kind === 'jsx' && (op.placement === 'inside' ? Boolean(info.hit.node.closingElement) : Boolean(info.parent)) }[op.op];
     if (!allowed) throw new ValidationError(op.op === 'moveTo' && info.kind === 'record' ? 'The items of a list stay in their list: move them among their neighbours.' : (info.reason || 'This element cannot be changed that way here.'));
     if (resolved.target.change !== 'instance-guard') ensureShared(ctx, info.hit.path, shared);
     if (info.kind === 'record') ensureShared(ctx, info.list.path, shared);
@@ -1215,6 +1239,7 @@ function applyElementOps(files, page, ops, { otherPages = [], acceptShared = fal
   if (structural) {
     const map = (path, position) => (merges.get(path) ? merges.get(path)(position) : position);
     const list = structuralEdit(ctx, structural.op, structural.info, map);
+    if (ctx.movePlan) { const entry = results.find((item) => item.op === 'moveTo' || item.op === 'extract'); if (entry) entry.movePlan = ctx.movePlan; }
     new Set(list.map((item) => item.path)).forEach((path) => { working.set(path, applyEdits(working.get(path), list.filter((item) => item.path === path)).content); });
   }
 

@@ -182,6 +182,7 @@ export function penScript() {
   window.addEventListener('scroll', place, true);
   window.addEventListener('resize', place);
   function norm(t) { return String(t || '').replace(/\s+/g, ' ').trim(); }
+  function want0(t) { return norm(t).toLowerCase(); }
   // A background put behind a section lives in a wrapper around it: the pop-up shows the wrapper, so the background is seen there too.
   // The studio plays a YouTube background itself and empties the frame in the page: the pop-up gets the frame back, so it can show the video's cover picture.
   function restoreYoutube(root) {
@@ -230,7 +231,7 @@ export function penScript() {
     var name = norm(cur.getAttribute('aria-label') || (heading && heading.textContent) || cur.id);
     var live = withBackground(cur);
     var clone = restoreYoutube(live.cloneNode(true));
-    markCopies(live, clone);
+    try { markCopies(live, clone); } catch (err) { /* the copy marks are optional */ }
     Array.prototype.forEach.call(clone.querySelectorAll('script,[data-studio-pen]'), function (n) { n.remove(); });
     [clone].concat(Array.prototype.slice.call(clone.querySelectorAll('*'))).forEach(function (n) {
       Array.prototype.slice.call(n.attributes).forEach(function (a) { if (/^data-studio-/.test(a.name)) n.removeAttribute(a.name); });
@@ -240,10 +241,12 @@ export function penScript() {
     // Where the section is written (component identity): the studio places it in the page's code by this, not by its heading.
     var source = null;
     try { source = window.__veaveIdentity && window.__veaveIdentity.locate ? window.__veaveIdentity.locate(cur) : null; } catch (err) { source = null; }
-    window.parent.postMessage({
+    try { source = source ? JSON.parse(JSON.stringify(source)) : null; } catch (err) { source = null; }
+    var message = {
       type: 'studio-section-edit', name: name.slice(0, 120), domId: cur.id || '', index: Array.prototype.indexOf.call(all, cur), total: all.length,
       html: clone.outerHTML, head: head, htmlClass: document.documentElement.className, bodyClass: document.body.className, source: source
-    }, '*');
+    };
+    try { window.parent.postMessage(message, '*'); } catch (err) { message.source = null; window.parent.postMessage(message, '*'); }
   }
   // Clicking the pen in the preview opens the AI section editor straight away. Making the section's texts editable right in the page
   // is done with the pen in the studio's Sections list (studio-section-lift).
@@ -266,6 +269,16 @@ export function penScript() {
           if (!open && want && ((hd && norm(hd.textContent).toLowerCase() === want) || norm(sec.getAttribute('aria-label')).toLowerCase() === want)) open = sec;
         });
       }
+      var every = Array.prototype.slice.call(blocks().all());
+      if (!open && want0(d.name)) {
+        var loose = want0(d.name);
+        open = every.filter(function (sec) {
+          var hd = sec.querySelector('h1,h2,h3,h4');
+          var label = norm((hd && hd.textContent) || sec.getAttribute('aria-label') || sec.id).toLowerCase();
+          return label && (label.indexOf(loose) >= 0 || loose.indexOf(label) >= 0);
+        })[0] || null;
+      }
+      if (!open && typeof d.index === 'number' && every.length === d.total) open = every[d.index] || null;
       if (!open) return;
       unlift();
       cur = open;
@@ -428,7 +441,7 @@ export function sectionEditScript() {
       report();
     }
   });
-  function height() { window.parent.postMessage({ type: 'sec-edit-height', height: Math.ceil(root.getBoundingClientRect().height) }, '*'); }
+  function height() { window.parent.postMessage({ type: 'sec-edit-height', height: Math.ceil(window.__secNatural ? window.__secNatural(root) : root.getBoundingClientRect().height) }, '*'); }
   root.addEventListener('input', report);
   root.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
   window.addEventListener('load', function () { height(); setTimeout(height, 600); });
@@ -455,33 +468,16 @@ export function sectionVisualScript() {
   function make(id, css) { var d = document.createElement('div'); d.id = id; d.setAttribute('data-studio-ui', ''); d.style.cssText = css; document.body.appendChild(d); return d; }
   var box = make('studio-vsel', 'position:absolute;display:none;pointer-events:none;z-index:2147483002;border:2px solid ' + COLOR + ';box-sizing:border-box;border-radius:2px');
   var hoverBox = make('studio-vhov', 'position:absolute;display:none;pointer-events:none;z-index:2147482999;border:1px solid rgba(47,123,255,.4);box-sizing:border-box');
-  // The layout overlay. It draws the real layout of the container being edited (never an invented page grid): the content box of the
-  // selected element's parent and, when that parent (or the selected element itself) is a CSS grid, its actual cells, read from the
-  // container's computed grid tracks. With nothing selected it shows the cells of every grid in the section. It belongs to the editing
-  // window only (it is never part of the website's code) and never catches the mouse.
-  var gridCfg = window.__studioGrid = { show: false };
+  // The editor's grid guide is NOT drawn here: it is an overlay of the studio window (over the preview, never inside the website).
+  // This frame only reports where the section's content box is (sendGuides) and applies the snapping settings it is given.
+  // What remains on this canvas is the highlight of the grid cells a dragged item is about to take (the website's own grid).
   var gridEl = document.createElement('canvas');
   gridEl.id = 'studio-vgrid'; gridEl.setAttribute('data-studio-ui', '');
   gridEl.style.cssText = 'position:absolute;left:0;top:0;display:none;pointer-events:none;z-index:2147482990';
   document.body.appendChild(gridEl);
   var gridPulse = false;
-  // What the overlay shows: while dragging, the box the element is placed in; with an element selected, its parent (or the element
-  // itself when it is a grid); otherwise the section's main box and every grid in the section.
-  function focusContainers() {
-    if (drag) return [drag.info && drag.info.mode === 'grid' ? drag.info.parent : L.boxParent(drag.el)];
-    if (sel) return [L.gridOf(sel) ? sel : L.boxParent(sel)];
-    var grids = [];
-    Array.prototype.forEach.call(root.querySelectorAll('*'), function (n) {
-      if (grids.length >= 30 || (n.closest && n.closest('[data-studio-ui]'))) return;
-      if (/grid/.test(getComputedStyle(n).display) && !grids.some(function (o) { return o.contains(n); })) grids.push(n);
-    });
-    // The main box first, so the grids inside it are drawn over its own cells.
-    var main = L.mainContainer();
-    return (main && grids.indexOf(main) < 0 ? [main] : []).concat(grids);
-  }
-  window.__studioFocusContainers = focusContainers;
   function paintGrid() {
-    var visible = gridCfg.show || gridPulse || !!(sel && document.contains(sel) && (L.gridOf(sel) || /grid/.test(sel.parentElement ? getComputedStyle(sel.parentElement).display : '')));
+    var visible = !!(drag && drag.target);
     gridEl.style.display = visible ? 'block' : 'none';
     if (!visible) return;
     var w = Math.max(document.documentElement.scrollWidth, window.innerWidth);
@@ -490,37 +486,45 @@ export function sectionVisualScript() {
     gridEl.width = Math.round(w * dpr); gridEl.height = Math.round(h * dpr);
     gridEl.style.width = w + 'px'; gridEl.style.height = h + 'px';
     var c = gridEl.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
-    var sx = window.scrollX; var sy = window.scrollY;
-    focusContainers().forEach(function (box) {
-      if (!box || !document.contains(box)) return;
-      var b = L.contentBox(box);
-      // A box that is not a grid yet shows the grid it gets on the first drag inside it (lighter, with dashed cells).
-      var g = L.gridOf(box) || L.previewGrid(box);
-      if (g) {
-        var rows = g.rows.slice(); if (drag && drag.info && drag.info.mode === 'grid' && g.extraRow) rows.push(g.extraRow);
-        if (!rows.length) rows = [{ a: b.top, b: Math.max(b.top + 24, b.bottom) }];
-        c.fillStyle = g.preview ? 'rgba(24,24,27,0.03)' : 'rgba(24,24,27,0.045)'; c.strokeStyle = g.preview ? 'rgba(24,24,27,0.14)' : 'rgba(24,24,27,0.18)'; c.lineWidth = 1;
-        if (g.preview) c.setLineDash([3, 3]);
-        rows.forEach(function (row) { g.cols.forEach(function (col) { c.fillRect(col.a + sx, row.a + sy, col.b - col.a, row.b - row.a); c.strokeRect(col.a + sx + 0.5, row.a + sy + 0.5, col.b - col.a - 1, row.b - row.a - 1); }); });
-        c.setLineDash([]);
-      }
-      // The parent's content box: where its children may be.
-      c.strokeStyle = 'rgba(47,123,255,0.55)'; c.setLineDash([4, 4]); c.lineWidth = 1;
-      c.strokeRect(b.left + sx - 0.5, b.top + sy - 0.5, b.right - b.left + 1, b.bottom - b.top + 1); c.setLineDash([]);
-    });
-    // The cells a grid item is about to be placed in (red when a placed sibling is already there).
-    var resizeTarget = !drag && window.__studioResizeTarget ? window.__studioResizeTarget : null;
-    if ((drag && drag.target) || resizeTarget) {
-      var t = drag ? drag.target : resizeTarget.rect;
-      var bad = drag ? drag.blocked : resizeTarget.blocked;
-      c.fillStyle = bad ? 'rgba(220,38,38,0.16)' : 'rgba(47,123,255,0.16)'; c.strokeStyle = bad ? '#DC2626' : '#2F7BFF'; c.lineWidth = 2;
-      c.fillRect(t.left + sx, t.top + sy, t.width, t.height); c.strokeRect(t.left + sx + 1, t.top + sy + 1, t.width - 2, t.height - 2);
-    }
+    var t = drag.target;
+    c.fillStyle = drag.blocked ? 'rgba(220,38,38,0.16)' : 'rgba(47,123,255,0.16)'; c.strokeStyle = drag.blocked ? '#DC2626' : '#2F7BFF'; c.lineWidth = 2;
+    c.fillRect(t.left + window.scrollX, t.top + window.scrollY, t.width, t.height); c.strokeRect(t.left + window.scrollX + 1, t.top + window.scrollY + 1, t.width - 2, t.height - 2);
   }
-  window.__studioGridPulse = function (on) { gridPulse = !!on; paintGrid(); };
+  // Snapping is optional and set from the studio window: { enabled, columns, elements, edges, center, cols, gutter, margin }.
+  var snapCfg = window.__studioSnap = { enabled: false };
+  // The box the guide follows: the section's content area (its main box), in the frame document's coordinates.
+  var guideTimer = 0;
+  function guideBox() { var C = L.mainContainer() || root.firstElementChild || root; return L.contentBox(C); }
+  function sendGuides() {
+    cancelAnimationFrame(guideTimer);
+    guideTimer = requestAnimationFrame(function () {
+      var b = guideBox();
+      // What sits in front of the grid: pictures, videos and buttons (a link counts when it has a fill of its own).
+      var solids = [];
+      Array.prototype.forEach.call(root.querySelectorAll('img, video, iframe, button, a'), function (n) {
+        var cs = getComputedStyle(n);
+        if (n.tagName === 'A' && cs.backgroundImage === 'none' && /^(transparent|rgba\(0, 0, 0, 0\))$/.test(cs.backgroundColor)) return;
+        var r = n.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) solids.push({ left: r.left + window.scrollX, top: r.top + window.scrollY, width: r.width, height: r.height, radius: Math.min(parseFloat(cs.borderTopLeftRadius) || 0, r.height / 2) });
+      });
+      var rr = root.getBoundingClientRect();
+      window.parent.postMessage({ type: 'sec-guides', box: { left: b.left + window.scrollX, top: b.top + window.scrollY, width: b.right - b.left, height: b.bottom - b.top, full: document.documentElement.clientWidth, rootTop: rr.top + window.scrollY, rootHeight: rr.height, solids: solids } }, '*');
+    });
+  }
+  // The column edges of the guide (the same maths as the overlay), for "snap to columns".
+  function guideColumns() {
+    var b = snapCfg.square ? { left: -window.scrollX, right: document.documentElement.clientWidth - window.scrollX } : guideBox();
+    var n = Math.max(1, Math.min(b.right - b.left < 600 ? 8 : 24, snapCfg.cols || 12)); var gut = snapCfg.gutter === undefined ? 20 : snapCfg.gutter; var m = snapCfg.margin || (snapCfg.square ? Math.round((b.right - b.left) * 0.04) : 0);
+    var inner = (b.right - b.left) - 2 * m; if (inner <= 0) return [];
+    var cw = (inner - gut * (n - 1)) / n; var out = [];
+    for (var i = 0; i < n; i += 1) { var l = b.left + m + i * (cw + gut); out.push(l, l + cw); }
+    return out;
+  }
+  // The studio shows its grid guide only while this is on (a drag or a resize is in progress).
+  window.__studioGridPulse = function (on) { gridPulse = !!on; paintGrid(); sendGuides(); window.parent.postMessage({ type: 'sec-dragging', on: gridPulse }, '*'); };
   window.__studioPaintGrid = paintGrid;
-  window.addEventListener('resize', paintGrid);
-  window.addEventListener('load', function () { setTimeout(paintGrid, 80); });
+  window.addEventListener('resize', function () { paintGrid(); sendGuides(); });
+  window.addEventListener('load', function () { setTimeout(function () { paintGrid(); sendGuides(); }, 80); });
   var chip = document.createElement('span');
   chip.style.cssText = 'position:absolute;left:10px;top:-20px;background:' + COLOR + ';color:#fff;font:600 11px/16px system-ui,sans-serif;padding:0 6px;border-radius:3px 3px 0 0;white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis;pointer-events:auto;cursor:grab';
   box.appendChild(chip);
@@ -649,7 +653,7 @@ export function sectionVisualScript() {
     window.parent.postMessage({ type: 'visual-element-selected', element: describe(el) }, '*');
   }
   function refresh() {
-    paintGrid();
+    paintGrid(); sendGuides();
     if (!sel) return;
     place();
     var info = describe(sel);
@@ -775,7 +779,7 @@ export function sectionVisualScript() {
   }
   function contentBox(parent) { return L.contentBox(parent); }
   function boxParent(el) { return L.boxParent(el); }
-  var LIVE_PROPS = ['left', 'top', 'right', 'bottom', 'width', 'height', 'gridColumn', 'gridRow', 'justifySelf', 'alignSelf'];
+  var LIVE_PROPS = ['left', 'top', 'right', 'bottom', 'width', 'height', 'gridColumn', 'gridRow'];
   function keepInline(el) { var out = {}; LIVE_PROPS.forEach(function (p) { out[p] = el.style[p] || ''; }); return out; }
   function putInline(el, saved) { LIVE_PROPS.forEach(function (p) { el.style[p] = saved[p]; }); }
   /**
@@ -785,26 +789,43 @@ export function sectionVisualScript() {
    *  - absolute: left and top change, measured from the element's parent and kept inside its content box.
    * Nothing is ever offset with a transform: every position is a real layout property that the saved page renders the same way.
    */
+  // Frees an element for the duration of a drag without saving anything: the changes are only applied to the preview and remembered, so
+  // they can be taken back exactly (a drag that does not really move the element) or written as one step (a drag that does).
+  function freeLive(el) {
+    var plan = L.planFree(el, snapCfg.place ? L.mainContainer() : null);
+    var undo = plan.map(function (c) { return [c[0], c[1], c[0].style.getPropertyValue(kebab(c[1]))]; });
+    plan.forEach(function (c) { c[0].style.setProperty(kebab(c[1]), String(c[2])); });
+    return { plan: plan, undo: undo };
+  }
+  // `keep`: the free-up is being saved, so the marks that let Flow undo it stay; otherwise they go with the preview change.
+  function unfreeLive(freed, el, keep) {
+    freed.undo.slice().reverse().forEach(function (c) { if (c[2] === '') c[0].style.removeProperty(kebab(c[1])); else c[0].style.setProperty(kebab(c[1]), c[2]); });
+    if (keep) return;
+    el.removeAttribute('data-studio-free-was');
+    freed.plan.forEach(function (c) {
+      if (!c[0].removeAttribute) return;
+      if (c[1] === 'minHeight') c[0].removeAttribute('data-studio-free-minh');
+      if (c[1] === 'gridTemplateRows') c[0].removeAttribute('data-studio-free-rows');
+      if (c[1] === 'gridColumn' && c[0] !== el) c[0].removeAttribute('data-studio-free-pin');
+    });
+  }
+  // A drag that moved the element less than this is a click, not a placement.
+  var FREE_MIN = 8;
   function beginDrag(el, x, y) {
     var parent = el.parentElement;
     if (!parent) return;
-    var saved = keepInline(el);
     var info = L.infoOf(el);
-    // The first drag inside a box that is not a grid yet turns that box into one (shown at once, written only when the element is
-    // dropped somewhere, taken back on Esc or when it is let go where it was).
+    // With the grid on for placing, a drag takes the element out of the flow (shown by the Flow | Free control) and anchors it to the
+    // section's content area, so it can be placed anywhere on the grid. Without it, flow items are reordered as before.
+    // It is only shown while dragging: nothing is saved unless the element is really moved (a click with a shaky hand saves nothing).
+    var freed = null;
+    if (snapCfg.place && info.mode !== 'absolute' && chain(el).length > 1) { freed = freeLive(el); info = L.infoOf(el); }
+    var saved = keepInline(el);
+    // A drag never changes the parent's layout: flow items are reordered, grid items change cells, free items change left and top.
     var converted = null;
-    if (info.mode === 'flow' && L.canBecomeGrid(info.parent)) {
-      var rectsBefore = L.childRects(info.parent);
-      var gridPlan = L.planFirstGrid(info.parent);
-      converted = { plan: gridPlan, before: gridPlan.map(function (c) { return [c[0], c[1], c[0].style[c[1]] || '']; }) };
-      gridPlan.forEach(function (c) { c[0].style[c[1]] = c[2]; });
-      // Everything but the dragged element stays exactly where it was.
-      L.settle(rectsBefore, el).forEach(function (c) { converted.plan.push([c[0], c[1], c[2]]); converted.before.push([c[0], c[1], c[3]]); });
-      info = L.infoOf(el);
-    }
     var m = info.mode === 'flow' ? modeOf(el, parent) : { mode: info.mode, axis: 'y' };
     var sibs = movers(parent);
-    drag = { el: el, parent: parent, info: info, converted: converted, mode: m.mode, axis: m.axis, sibs: sibs, from: sibs.indexOf(el), start: el.getBoundingClientRect(), x: x, y: y, box: info.box, saved: saved, drop: null, align: null, abs: null, cell: null, target: null, blocked: false, moved: false };
+    drag = { el: el, freed: freed, parent: parent, info: info, converted: converted, mode: m.mode, axis: m.axis, sibs: sibs, from: sibs.indexOf(el), start: el.getBoundingClientRect(), x: x, y: y, box: info.box, saved: saved, drop: null, align: null, abs: null, cell: null, target: null, blocked: false, moved: false };
     drag.live = m.mode === 'absolute' || m.mode === 'grid';
     if (m.mode !== 'absolute') el.setAttribute('data-studio-dragging', '');
     document.body.setAttribute('data-studio-busy-drag', '');
@@ -880,14 +901,41 @@ export function sectionVisualScript() {
     var list = movers(container);
     return { container: container, anchor: hit.el, place: hit.place, toIndex: list.indexOf(hit.el) + (hit.place === 'after' ? 1 : 0), rect: hit.rect, line: hit.line };
   }
-  // Absolute mode: edges and centres of the parent's content box and of the siblings attract the dragged element (within 6px).
+  // Absolute mode: when snapping is on, the guide's columns, the edges and centres of the parent's content box and of the siblings attract
+  // the dragged element (within 6px). With snapping off the element follows the pointer exactly.
+  // The cells of the grid the studio shows while dragging, in the frame's viewport coordinates: where each column starts, and the row pitch.
+  function gridCells() {
+    var square = !!snapCfg.square;
+    var b = square ? { left: -window.scrollX, right: document.documentElement.clientWidth - window.scrollX } : guideBox();
+    var n = Math.max(1, Math.min(b.right - b.left < 600 ? 8 : 24, snapCfg.cols || 12)); var gut = snapCfg.gutter === undefined ? 20 : snapCfg.gutter;
+    var m = snapCfg.margin || (square ? Math.round((b.right - b.left) * 0.04) : 0);
+    var inner = (b.right - b.left) - 2 * m; if (inner <= 0) return null;
+    var cw = (inner - gut * (n - 1)) / n; var starts = [];
+    for (var i = 0; i < n; i += 1) starts.push(b.left + m + i * (cw + gut));
+    var row = square ? cw : Math.max(8, snapCfg.rowSize || 40); var gap = square ? gut : Math.min(16, Math.max(4, Math.round(gut / 2)));
+    var origin = square ? root.getBoundingClientRect().top : guideBox().top;
+    return { starts: starts, pitch: row + gap, origin: origin };
+  }
+  function nearest(list, v) { var best = list[0]; for (var i = 1; i < list.length; i += 1) { if (Math.abs(list[i] - v) < Math.abs(best - v)) best = list[i]; } return best; }
   function absoluteSnap(gx, gy, w, h) {
-    var xs = [drag.box.left, (drag.box.left + drag.box.right) / 2, drag.box.right];
-    var ys = [drag.box.top, (drag.box.top + drag.box.bottom) / 2, drag.box.bottom];
-    drag.sibs.forEach(function (c) { if (c === drag.el) return; var r = c.getBoundingClientRect(); xs.push(r.left, r.left + r.width / 2, r.right); ys.push(r.top, r.top + r.height / 2, r.bottom); });
+    // "Snap to grid cells" (on by default while elements are placed on the grid): the top-left corner always lands on a cell corner.
+    if (snapCfg.place && snapCfg.cell !== false) {
+      var cells = gridCells();
+      if (cells && cells.starts.length) {
+        var cx = nearest(cells.starts, gx); var cy = cells.origin + Math.round((gy - cells.origin) / cells.pitch) * cells.pitch;
+        return { x: cx, y: cy, guides: [{ v: true, pos: cx, from: drag.box.top, to: drag.box.bottom, strong: true }, { h: true, v: false, pos: cy, from: drag.box.left, to: drag.box.right, strong: true }] };
+      }
+    }
+    if (!snapCfg.enabled) return { x: gx, y: gy, guides: [] };
+    var xs = []; var ys = [];
+    if (snapCfg.edges !== false) { xs.push(drag.box.left, drag.box.right); ys.push(drag.box.top, drag.box.bottom); }
+    if (snapCfg.center !== false) { xs.push((drag.box.left + drag.box.right) / 2); ys.push((drag.box.top + drag.box.bottom) / 2); }
+    if (snapCfg.columns) guideColumns().forEach(function (v) { xs.push(v); });
+    if (snapCfg.rows) { var gb = guideBox(); var step = Math.max(8, snapCfg.rowSize || 40); for (var gy0 = gb.top; gy0 <= gb.bottom + step; gy0 += step) ys.push(gy0); }
+    if (snapCfg.elements !== false) drag.sibs.forEach(function (c) { if (c === drag.el) return; var r = c.getBoundingClientRect(); xs.push(r.left, r.left + r.width / 2, r.right); ys.push(r.top, r.top + r.height / 2, r.bottom); });
     var best = { x: null, y: null }; var out = [];
-    [0, 0.5, 1].forEach(function (f) { var edge = gx + w * f; xs.forEach(function (t) { var dd = t - edge; if (Math.abs(dd) <= 6 && (best.x === null || Math.abs(dd) < Math.abs(best.x.d))) best.x = { d: dd, at: t }; }); });
-    [0, 0.5, 1].forEach(function (f) { var edge = gy + h * f; ys.forEach(function (t) { var dd = t - edge; if (Math.abs(dd) <= 6 && (best.y === null || Math.abs(dd) < Math.abs(best.y.d))) best.y = { d: dd, at: t }; }); });
+    [0, 0.5, 1].forEach(function (f) { var edge = gx + w * f; xs.forEach(function (t) { var dd = t - edge; if (Math.abs(dd) <= (snapCfg.place ? 10 : 6) && (best.x === null || Math.abs(dd) < Math.abs(best.x.d))) best.x = { d: dd, at: t }; }); });
+    [0, 0.5, 1].forEach(function (f) { var edge = gy + h * f; ys.forEach(function (t) { var dd = t - edge; if (Math.abs(dd) <= (snapCfg.place ? 10 : 6) && (best.y === null || Math.abs(dd) < Math.abs(best.y.d))) best.y = { d: dd, at: t }; }); });
     if (best.x) { gx += best.x.d; out.push({ v: true, pos: best.x.at, from: drag.box.top, to: drag.box.bottom, strong: true }); }
     if (best.y) { gy += best.y.d; out.push({ h: true, v: false, pos: best.y.at, from: drag.box.left, to: drag.box.right, strong: true }); }
     return { x: gx, y: gy, guides: out };
@@ -914,22 +962,6 @@ export function sectionVisualScript() {
       drag.cell = p;
       var css = L.placementCss(p);
       drag.el.style.gridColumn = css.gridColumn; drag.el.style.gridRow = css.gridRow;
-    }
-    // An element smaller than its cell (a resized picture) is moved inside the cell: to its start, centre or end, on each side.
-    drag.gridAlign = null;
-    if (!drag.blocked && drag.target && samePlacement(p, p0)) {
-      var cell = drag.target; var al = {}; var any = false;
-      [['x', 'justifySelf', cell.left, cell.right, s.left, s.width, gx], ['y', 'alignSelf', cell.top, cell.bottom, s.top, s.height, gy]].forEach(function (a) {
-        var room = (a[3] - a[2]) - a[5];
-        if (room <= 6) return;
-        var stops = [0, room / 2, room];
-        var want = a[6] - a[2];
-        var k = 0; for (var q = 1; q < 3; q += 1) { if (Math.abs(want - stops[q]) < Math.abs(want - stops[k])) k = q; }
-        if (Math.abs(a[6] - a[4]) < 12 && !drag.gridAlignSeen) return;
-        al[a[0]] = k; any = true;
-        drag.el.style[a[1]] = ['start', 'center', 'end'][k];
-      });
-      if (any) { drag.gridAlign = al; drag.gridAlignSeen = true; note.push('in cell'); }
     }
     note.push(drag.blocked ? 'cell taken' : 'column ' + p.col + (p.colSpan > 1 ? '\u2013' + (p.col + p.colSpan - 1) : '') + ', row ' + p.row);
   }
@@ -987,6 +1019,7 @@ export function sectionVisualScript() {
   }
   function moveDrag(e) {
     var s = drag.start; var dx = e.clientX - drag.x; var dy = e.clientY - drag.y;
+    drag.travel = Math.abs(dx) + Math.abs(dy);   // how far the pointer is from where it was pressed (not how far snapping moved the element)
     var pos = { x: s.left + dx, y: s.top + dy }; var guides = []; var note = [];
     drag.drop = null; drag.align = null; drag.abs = null; drag.target = null; drag.blocked = false; dropLine.style.display = 'none';
     if (drag.mode === 'grid') moveGrid(e, pos.x, pos.y, s, note);
@@ -1024,6 +1057,7 @@ export function sectionVisualScript() {
   function cancelDrag() {
     if (!drag) return;
     if (drag.live) putInline(drag.el, drag.saved);
+    if (drag.freed) unfreeLive(drag.freed, drag.el);
     undoConversion(drag);
     clearDrag(); drag = null; armed = null; window.__studioGridPulse(false); refresh();
   }
@@ -1031,18 +1065,25 @@ export function sectionVisualScript() {
   // Writes a list of planned changes ([element, property, value]) as real, reported style changes of one history step.
   function writePlan(changes) {
     committing = ++commitSeq;
-    changes.forEach(function (c) { setStyle(c[0], c[1], c[2]); });
+    changes.forEach(function (c) { setStyle(c[0], c[1], c[2], false, c[3]); });
     committing = false;
   }
   function endDrag() {
     var d = drag; clearDrag(); drag = null; armed = null;
     window.__studioGridPulse(false);
+    if (d && d.freed && !(d.moved && d.abs && (d.travel || 0) >= FREE_MIN)) {
+      // Not really moved: the element goes back to exactly where it was and nothing is saved.
+      if (d.live) putInline(d.el, d.saved);
+      unfreeLive(d.freed, d.el); undoConversion(d); refresh(); return;
+    }
     if (!d || !d.moved) { if (d && d.live) putInline(d.el, d.saved); undoConversion(d); refresh(); return; }
     var el = d.el; var changed = false;
     // The live preview is taken back first, so each change is reported from the value the element really had.
     var shown = {}; LIVE_PROPS.forEach(function (p) { shown[p] = el.style[p] || ''; });
     if (d.live) putInline(el, d.saved);
     var plan = [];
+    // The element was freed for this drag: that and its final place are written together, as one step.
+    if (d.freed) { unfreeLive(d.freed, el, true); plan = d.freed.plan.filter(function (c) { return !(c[0] === el && (c[1] === 'left' || c[1] === 'top')); }); }
     // Grid: the element is placed when it lands in other cells. A box turned into a grid for this drag is written together with that
     // placement, as one step; let go in the cells it already had, the box is put back exactly as it was.
     var gridMoved = d.mode === 'grid' && !!d.cell && !samePlacement(d.cell, d.info.placement);
@@ -1057,10 +1098,6 @@ export function sectionVisualScript() {
     if (placeIt) {
       var css = L.placementCss(d.cell);
       plan.push([el, 'gridColumn', css.gridColumn], [el, 'gridRow', css.gridRow]);
-    }
-    if (d.mode === 'grid' && d.gridAlign) {
-      if (d.gridAlign.x !== undefined) plan.push([el, 'justifySelf', ['start', 'center', 'end'][d.gridAlign.x]]);
-      if (d.gridAlign.y !== undefined) plan.push([el, 'alignSelf', ['start', 'center', 'end'][d.gridAlign.y]]);
     }
     if (d.align) {
       var k = d.align.k;
@@ -1089,7 +1126,7 @@ export function sectionVisualScript() {
     var info = L.infoOf(el);
     var plan = []; var problem = '';
     var gridBox = L.gridOf(el) ? el : (info.mode === 'grid' ? info.parent : null);
-    if (d.action === 'free-on' && info.mode !== 'absolute') plan = L.planFree(el);
+    if (d.action === 'free-on' && info.mode !== 'absolute') plan = L.planFree(el, snapCfg.place ? L.mainContainer() : null);
     else if (d.action === 'free-off' && info.mode === 'absolute') plan = L.planUnfree(el);
     else if ((d.action === 'xy' || d.action === 'nudge' || d.action === 'align') && info.mode === 'absolute') {
       var r = el.getBoundingClientRect(); var box = info.box; var tx = 0; var ty = 0;
@@ -1198,7 +1235,14 @@ export function sectionVisualScript() {
   window.addEventListener('message', function (e) {
     var d = e.data || {};
     var el = d.elementId ? byVid(d.elementId) : sel;
-    if (d.type === 'apply-visual-style' && el) { if (setStyle(el, d.property, d.value, d.silent, d.breakpoint)) { if (d.reset && (d.breakpoint === 'tablet' || d.breakpoint === 'mobile')) { bpRules[d.breakpoint][vid(el)][d.property] = 'unset'; paintBp(); } refresh(); } }
+    if (d.type === 'studio-hide-element' && el) {
+      // A delete shows at once; it is written into the website's code when Save is pressed.
+      if (el === sel) select(null);
+      hoverBox.style.display = 'none';
+      el.remove();
+      window.parent.postMessage({ type: 'sec-edit-height', height: Math.ceil(window.__secNatural ? window.__secNatural(root) : root.getBoundingClientRect().height) }, '*');
+    }
+    else if (d.type === 'apply-visual-style' && el) { if (setStyle(el, d.property, d.value, d.silent, d.breakpoint)) { if (d.reset && (d.breakpoint === 'tablet' || d.breakpoint === 'mobile')) { bpRules[d.breakpoint][vid(el)][d.property] = 'unset'; paintBp(); } refresh(); } }
     else if (d.type === 'move-to-bp' && el) {
       // A change made by dragging or resizing was written inline; at tablet or mobile size it belongs to that screen size only.
       if (d.prev === '' || d.prev === null || d.prev === undefined) el.style.removeProperty(kebab(d.property)); else el.style.setProperty(kebab(d.property), String(d.prev));
@@ -1231,7 +1275,7 @@ export function sectionVisualScript() {
       window.parent.postMessage({ type: 'sec-drag-end', history: d.history, reorder: result }, '*');
     }
     else if (d.type === 'sec-layout' && el) { layoutAction(el, d); }
-    else if (d.type === 'sec-grid') { gridCfg.show = !!d.show; paintGrid(); }
+    else if (d.type === 'sec-snap') { snapCfg = window.__studioSnap = d.snap || { enabled: false }; sendGuides(); }
     else if (d.type === 'clear-selection') { select(null); }
     else if (d.type === 'refresh-selection') { refresh(); if (sel) window.parent.postMessage({ type: 'visual-element-selected', element: describe(sel) }, '*'); }
   });

@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowDown, ArrowUp, Copy, CornerLeftUp, Trash2, SquareDashedMousePointer } from 'lucide-react';
+import { ArrowDown, ArrowUp, Copy, CornerLeftUp, Trash2, SquareDashedMousePointer, Heading, MousePointerClick, Image as ImageIcon, Type } from 'lucide-react';
 import { useVisualEditorStore } from '../visual-editor/visualEditorStore';
 import SectionAlignmentTab from './SectionAlignmentTab';
 
@@ -51,24 +51,39 @@ function ScopeBlock({ caps, scope, onScope, busy }) {
   );
 }
 
+const KIND = {
+  heading: { label: 'Heading', Icon: Heading },
+  button: { label: 'Button', Icon: MousePointerClick },
+  image: { label: 'Image', Icon: ImageIcon },
+  text: { label: 'Text', Icon: Type },
+};
+const kindOf = (item) => (item.type === 'image' ? 'image' : /^h[1-6]$/.test(item.tag) ? 'heading' : item.tag === 'a' || item.tag === 'button' ? 'button' : 'text');
+
 /** All the texts and pictures of the section, in the order they appear. */
 function ContentList({ items = [] }) {
-  if (!items.length) return <p className="p-6 text-center text-xs text-zinc-500">This section has no text or pictures.</p>;
+  if (!items.length) return <p className="p-6 text-center text-xs text-[#8A8374]">This section has no text or pictures.</p>;
   return (
-    <ul className="h-full space-y-2 overflow-y-auto p-3">
-      {items.map((item, index) => (
-        <li key={index} className="rounded-md border border-zinc-200 bg-white p-2.5">
-          {item.type === 'image' ? (
-            <div className="flex items-center gap-2.5">
-              <img src={item.src} alt="" onError={(event) => { event.currentTarget.style.visibility = 'hidden'; }} className="h-14 w-14 shrink-0 rounded border border-zinc-200 bg-zinc-100 object-cover" />
-              <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Image</p><p className="truncate text-xs text-zinc-700">{item.alt || item.src}</p></div>
-            </div>
-          ) : (
-            <><p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">{/^h[1-6]$/.test(item.tag) ? 'Heading' : item.tag === 'a' || item.tag === 'button' ? 'Button' : 'Text'}</p><p className="mt-0.5 break-words text-xs leading-snug text-zinc-800">{item.text}</p></>
-          )}
-        </li>
-      ))}
-    </ul>
+    <div className="flex h-full min-h-0 flex-col">
+      <p className="shrink-0 px-4 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wider text-[#8A8374]">In this section <span className="ml-1 font-medium normal-case tracking-normal">{items.length} {items.length === 1 ? 'item' : 'items'}</span></p>
+      <ul className="min-h-0 flex-1 divide-y divide-[#EFEBE1] overflow-y-auto px-2 pb-3">
+        {items.map((item, index) => {
+          const { label, Icon } = KIND[kindOf(item)];
+          return (
+            <li key={index} className="flex items-start gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-[#F6F3EA]">
+              {item.type === 'image' ? (
+                <img src={item.src} alt="" onError={(event) => { event.currentTarget.style.visibility = 'hidden'; }} className="h-11 w-11 shrink-0 rounded-md border border-[#E2DCCF] bg-[#EFEBE1] object-cover" />
+              ) : (
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#EFEBE1] text-[#5E7B5F]"><Icon className="h-3.5 w-3.5" aria-hidden="true" /></span>
+              )}
+              <span className="min-w-0 flex-1">
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#8A8374]">{label}</span>
+                <span className={`mt-0.5 line-clamp-3 break-words text-[13px] leading-snug ${kindOf(item) === 'heading' ? 'font-semibold' : ''} text-[#2B2823]`}>{item.type === 'image' ? (item.alt || item.src) : item.text}</span>
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 
@@ -89,7 +104,7 @@ export default function SectionInspector({ tab, onTab, alignment, aiPanel, scope
             className={`flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition ${tab === key ? 'bg-zinc-100 text-zinc-900 shadow-sm' : 'text-zinc-500 hover:text-zinc-800'}`}>{label}</button>
         ))}
       </div>
-      {element ? <ScopeBlock caps={content.caps} scope={scope} onScope={onScope} busy={content.busy} /> : null}
+      {element && tab !== 'content' ? <ScopeBlock caps={content.caps} scope={scope} onScope={onScope} busy={content.busy} /> : null}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {tab === 'alignment' ? <SectionAlignmentTab element={element} busy={content.busy} {...alignment} /> : null}
         {tab === 'content' ? <ContentList items={content.items} /> : null}

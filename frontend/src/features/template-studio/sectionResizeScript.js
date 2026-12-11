@@ -232,7 +232,6 @@ export function sectionResizeScript() {
     p = L.clampPlacement(grid, p);
     g.same = p.col === p0.col && p.colSpan === p0.colSpan && p.row === p0.row && p.rowSpan === p0.rowSpan;
     g.blocked = L.conflicts(grid, u.el, p).length > 0;
-    window.__studioResizeTarget = { rect: L.cellRect(grid, p), blocked: g.blocked };
     TOUCHED.forEach(function (prop) { if (u.changed[prop]) u.el.style[prop] = u.prev[prop]; });
     u.changed = {};
     if (g.blocked) return;
@@ -246,8 +245,8 @@ export function sectionResizeScript() {
     if (g.units.length === 1 && g.units[0].info.mode === 'grid') {
       g.same = false;
       resizeGrid(g, e);
-      // A picture that still spans the same cells is resized freely inside them (width and height), instead of staying put.
-      if (!(g.units[0].picture && g.same)) return;
+      // Still the same cells (a text or picture that fills its cell): it is resized freely, instead of staying put.
+      if (!g.same || g.blocked) return;
     }
     var dir = g.dir; var box = g.box;
     var fromLeft = dir.indexOf('w') >= 0; var fromTop = dir.indexOf('n') >= 0;
@@ -262,10 +261,15 @@ export function sectionResizeScript() {
     var doX = g.wide; var doY = g.tall;
     var onlyImage = g.units.length === 1 && !!g.units[0].picture;
     g.units.forEach(function (u) { u.snap = g.units.length === 1 && !e.altKey; });
-    // A picture keeps its proportions when pulled by a corner (Alt frees it); any element keeps them with Shift.
-    if (e.shiftKey || (onlyImage && dir.length === 2 && !e.altKey)) { // the side pulled furthest decides
+    // A picture is scaled as a whole by every handle, so it is never cut off or squashed (Alt frees it); any element keeps its proportions with Shift.
+    var locked = e.shiftKey || (onlyImage && !e.altKey);
+    if (locked) { // the side pulled furthest decides
       var s = !g.tall ? sx : !g.wide ? sy : (Math.abs(sx - 1) > Math.abs(sy - 1) ? sx : sy);
       sx = s; sy = s; doX = true; doY = true;
+      // The picture's own shape, so one that was cut off before shows whole again. A round one keeps the shape it has.
+      var pic = g.units[0].el;
+      var ratio = onlyImage && !e.altKey && !/%/.test(getComputedStyle(pic).borderTopLeftRadius) ? (pic.naturalWidth || pic.videoWidth) / (pic.naturalHeight || pic.videoHeight) : 0;
+      if (ratio > 0 && isFinite(ratio)) sy = box.width * sx / ratio / box.height;
     }
     if (g.units.length === 1) {
       // The element cannot grow past its parent's content box (with its proportions kept, both sides shrink together).
@@ -274,9 +278,8 @@ export function sectionResizeScript() {
         var maxW = Math.max(8, fromLeft ? box.right - room.left : room.right - box.left);
         // A parent whose height follows its content grows with the element; only a fixed height is a limit.
         var maxH = g.units[0].growsY ? Infinity : Math.max(8, fromTop ? box.bottom - room.top : room.bottom - box.top);
-        var same = sx === sy && doX && doY;
         var fitX = maxW / box.width; var fitY = maxH / box.height;
-        if (same) { var fit = Math.min(sx, fitX, fitY); sx = fit; sy = fit; }
+        if (locked) { var fit = Math.min(1, fitX / sx, fitY / sy); sx *= fit; sy *= fit; }
         else { if (doX && sx > fitX) sx = fitX; if (doY && sy > fitY) sy = fitY; }
       }
     }
@@ -323,7 +326,7 @@ export function sectionResizeScript() {
       });
     });
     if (!wrote) return;
-    send({ type: 'sec-edit-height', height: Math.ceil(root.getBoundingClientRect().height) });
+    send({ type: 'sec-edit-height', height: Math.ceil(window.__secNatural ? window.__secNatural(root) : root.getBoundingClientRect().height) });
     send({ type: 'sec-drag-end', reorder: null });
   }
 
@@ -335,7 +338,7 @@ export function sectionResizeScript() {
     if (!t) return;
     var handle = t.closest('[data-studio-handle]');
     if (handle) {
-      var els = group.length > 1 ? group : (single() ? [L.imageBlock(single())] : []);
+      var els = group.length > 1 ? group : (single() ? [single()] : []);
       if (!els.length) return;
       own(e);
       var units = els.map(unit);
@@ -378,7 +381,6 @@ export function sectionResizeScript() {
     var dx = e.clientX - gesture.x; var dy = e.clientY - gesture.y;
     if (gesture.kind === 'resize') {
       resize(gesture, e);
-      if (window.__studioPaintGrid) window.__studioPaintGrid();
       if (group.length > 1) draw(); else self({ type: 'refresh-selection' });
       return;
     }
@@ -391,7 +393,6 @@ export function sectionResizeScript() {
 
   function finish() {
     var g = gesture; gesture = null; marquee.style.display = 'none';
-    window.__studioResizeTarget = null;
     if (window.__studioGridPulse) window.__studioGridPulse(false);
     if (!g) return;
     if (g.kind === 'resize') {

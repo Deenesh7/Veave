@@ -171,7 +171,7 @@ function itemIndexByKey(records, binding, itemKey) {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // The resolver.
 
-const OPERATIONS = new Set(['style', 'attr', 'text', 'duplicate', 'delete', 'move', 'reorder', 'moveTo', 'insert']);
+const OPERATIONS = new Set(['style', 'attr', 'text', 'duplicate', 'delete', 'move', 'reorder', 'moveTo', 'insert', 'extract']);
 
 /**
  * @param ctx   the editor's file context (createContext)
@@ -238,7 +238,7 @@ function resolveTarget(ctx, { ref, operation, scope, page, attrs = null }) {
   } else if (info.kind === 'record') {
     target.change = 'record';
     if (mode === 'all-instances') return unclear('Copying, moving or deleting works on one item at a time.', { target });
-  } else if (repeated && mode === 'single-instance' && op !== 'moveTo' && !info.reason) {
+  } else if (repeated && mode === 'single-instance' && op !== 'moveTo' && op !== 'extract' && !info.reason) {
     // Removing, copying or adding an element for one instance is written as a condition on the instance (see guardEdit): nothing is shared.
     if (op === 'delete' || op === 'duplicate' || op === 'insert') target.change = 'instance-guard';
     else return unclear('The order of the elements inside a shared component is the same for every place that uses it, so moving one for this instance alone is not possible. Position it with margins or alignment instead, or choose All instances to reorder the shared component.', { target, canApplyToAll: true });

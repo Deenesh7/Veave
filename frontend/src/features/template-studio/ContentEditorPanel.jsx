@@ -143,7 +143,7 @@ export default function ContentEditorPanel({ className = '' }) {
   useEffect(() => { setLiftedSec(null); }, [activePageId, resetKey]);
   const isLifted = (sec) => Boolean(liftedSec && ((liftedSec.domId && sec.domId === liftedSec.domId) || (liftedSec.name && String(sec.name || '').replace(/\s+/g, ' ').trim().toLowerCase() === liftedSec.name.toLowerCase())));
   const editSectionTexts = (sec, idx) => {
-    sectionAction('studio-section-open', sec);
+    sectionAction('studio-section-open', sec, { index: idx, total: sections.length });
     if (!isLifted(sec)) window.dispatchEvent(new CustomEvent('studio-scroll-section', { detail: { id: sec.id, name: sec.name, domId: sec.domId || null, order: sec.order, index: idx, total: sections.length } }));
   };
   const deleteSection = (section) => { if (!running && activePageId) setRemoving(section); };
@@ -179,7 +179,7 @@ export default function ContentEditorPanel({ className = '' }) {
   }, []);
 
   // Touching anything in the Content column folds the app's menu sidebar and the Pages column (Content / Preview then share 30 / 70), so the work area gets the room.
-  const foldMenu = () => { const store = useTemplateStudioStore.getState(); if (!store.appSidebarHidden) store.setAppSidebarHidden(true); if (!store.pagesCollapsed) store.setPagesCollapsed(true); };
+  const foldMenu = () => { const store = useTemplateStudioStore.getState(); if (!store.appSidebarHidden) store.setAppSidebarHidden(true); };
 
   const selectedText = useTemplateStudioStore((state) => state.selectedText);
   const textSaveFailure = useTemplateStudioStore((state) => state.textSaveFailure);

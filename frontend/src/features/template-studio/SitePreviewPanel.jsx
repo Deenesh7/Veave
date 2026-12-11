@@ -43,6 +43,8 @@ export default function SitePreviewPanel({ className = '' }) {
   const [imageRemove, setImageRemove] = useState(null); // the picture whose delete button was pressed: { src, alt }
   const [removeBusy, setRemoveBusy] = useState(false);
   const [sectionEdit, setSectionEdit] = useState(null); // the section opened with its pen: { name, domId, html, head, ... }
+  const sectionEditRef = useRef(null);
+  sectionEditRef.current = sectionEdit;
   const scrollRef = useRef(0); // where the visitor was in the page, kept across reloads (a saved change reloads the preview)
   const focusRef = useRef([]);
   const busyRef = useRef([]); // the section the AI is writing right now (blurred in the page)
@@ -240,6 +242,15 @@ export default function SitePreviewPanel({ className = '' }) {
         if (picked && picked.id === event.data.id) useTemplateStudioStore.getState().setSelectedPart(String(event.data.part || ''));
       }
       if (event.data?.type === 'studio-text-deselected') useTemplateStudioStore.getState().setSelectedText(null);
+      if (event.data?.type === 'studio-section-edit' && window.__sectionEditDirty && sectionEditRef.current && window.__sectionEditFlush) {
+        // Another section's pen was clicked while this one has unsaved changes: they are saved, then the other section opens.
+        const data = event.data;
+        window.__sectionEditFlush().then((saved) => {
+          if (!saved) return;
+          setSectionEdit({ name: String(data.name || ''), domId: String(data.domId || ''), index: data.index, total: Number(data.total) || 0, html: String(data.html || ''), head: String(data.head || ''), htmlClass: String(data.htmlClass || ''), bodyClass: String(data.bodyClass || ''), source: cleanSource(data.source) });
+        });
+        return;
+      }
       if (event.data?.type === 'studio-section-edit' && revisionPreview?.status !== 'ready') setSectionEdit({ name: String(event.data.name || ''), domId: String(event.data.domId || ''), index: event.data.index, total: Number(event.data.total) || 0, html: String(event.data.html || ''), head: String(event.data.head || ''), htmlClass: String(event.data.htmlClass || ''), bodyClass: String(event.data.bodyClass || ''), source: cleanSource(event.data.source) });
       if (event.data?.type === 'studio-text-selected' && revisionPreview?.status !== 'ready') useTemplateStudioStore.getState().setSelectedText({ id: event.data.id, text: String(event.data.text || ''), tag: String(event.data.tag || ''), href: String(event.data.href || ''), isLink: Boolean(event.data.isLink), source: cleanSource(event.data.source) });
       if (event.data?.type === 'veave-component-registry' && !revisionPreview) useTemplateStudioStore.getState().setComponentRegistry(event.data.registry);
@@ -403,7 +414,7 @@ export default function SitePreviewPanel({ className = '' }) {
             store.flash('error', apiMessage(failure, 'The image could not be deleted.'));
           } finally { setRemoveBusy(false); }
         }} />
-      {sectionEdit ? <SectionEditModal key={`${sectionEdit.domId}:${sectionEdit.index}:${sectionEdit.name}`} payload={sectionEdit} onClose={() => setSectionEdit(null)} /> : null}
+      {sectionEdit ? <SectionEditModal key={`${sectionEdit.domId}:${sectionEdit.index}:${sectionEdit.name}`} payload={sectionEdit} onClose={() => setSectionEdit(null)} onSwitch={setSectionEdit} /> : null}
     </section>
   );
 }
