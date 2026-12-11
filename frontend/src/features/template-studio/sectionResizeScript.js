@@ -88,7 +88,11 @@ export function sectionResizeScript() {
     if (kept.length > 1) {
       group = kept;
       choose(null);
-      send({ type: 'sec-group', count: kept.length });
+      send({ type: 'sec-group', count: kept.length, items: kept.slice(0, 12).map(function (el) {
+        var tag = el.tagName.toLowerCase(); var img = tag === 'img' ? el : el.querySelector('img');
+        var what = img ? (img.getAttribute('alt') || String(img.getAttribute('src') || '').split('/').pop()) : String(el.textContent || '').replace(/\s+/g, ' ').trim();
+        return { id: vid(el), tag: tag, label: String(what || '').slice(0, 60) };
+      }) });
     } else {
       group = [];
       if (was) send({ type: 'sec-group', count: 0 });

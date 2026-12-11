@@ -626,7 +626,7 @@ export function sectionVisualScript() {
     var leaf = !el.children.length || !!el.querySelector(':scope > [data-studio-edit]');
     var path = chain(el).map(function (n) { return n.tagName.toLowerCase(); });
     return {
-      tagName: tag, text: norm(el.textContent).slice(0, 600), className: cls, id: el.id || '', elementId: vid(el),
+      additive: !!window.__studioAdd, tagName: tag, text: norm(el.textContent).slice(0, 600), className: cls, id: el.id || '', elementId: vid(el),
       selector: tag + (el.id ? '#' + el.id : (cls ? '.' + cls.split(' ')[0] : '')), elementPath: path,
       size: { width: Math.round(r.width), height: Math.round(r.height) }, rect: r,
       isImage: tag === 'img' || !!(img && tag === 'img'), isLink: !!anchor, leafText: leaf && !!norm(el.textContent),
@@ -1186,6 +1186,7 @@ export function sectionVisualScript() {
   document.addEventListener('mousedown', function (e) {
     if (e.button !== 0) return;
     var t = e.target;
+    window.__studioAdd = e.shiftKey || e.metaKey || e.ctrlKey;
     if (t && t.closest && t.closest('#studio-img-btn')) return;
     if (t && t.closest && t.closest('[data-studio-typing]')) return;
     var typing = document.querySelector('[data-studio-typing]');

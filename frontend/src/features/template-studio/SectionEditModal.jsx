@@ -62,6 +62,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const anchorLine = pageAnchorLine(payload.source, pagePath);
   const [edits, setEdits] = useState([]);
   const [prompt, setPrompt] = useState('');
+  const [aiTargets, setAiTargets] = useState([]);
   const [showPanel, setShowPanel] = useState(false);
   // The grid guide and snapping: editor-only settings, remembered between sessions. The guide is drawn by GridGuide over the preview.
   const GUIDES_KEY = 'veave_section_guides_v8';
@@ -172,7 +173,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
           ? { selectedElement: { ...state.selectedElement, rect: data.rect, size: data.size, computedStyles: { ...state.selectedElement.computedStyles, ...data.computedStyles }, position: data.position || state.selectedElement.position, layoutInfo: data.layoutInfo || state.selectedElement.layoutInfo } } : {}));
       }
       if (data.type === 'sec-drag-end') setDragEnd({ n: Date.now(), reorder: data.reorder || null, history: data.history || null });
-      if (data.type === 'sec-group') setGroupCount(Number(data.count) || 0);
+      if (data.type === 'sec-group') { setGroupCount(Number(data.count) || 0); if (Array.isArray(data.items) && data.items.length) setAiTargets(data.items); }
       if (data.type === 'sec-layout-problem' && data.text) flashRef.current?.('error', String(data.text).slice(0, 200));
       if (data.type === 'sec-key') keyActions.current[data.key]?.();
       if (data.type === 'sec-op') {
@@ -823,7 +824,8 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     if (text) {
       const lead = match ? `In section ${pad(match.number)} ("${String(title).replace(/"/g, "'")}"): ` : `In the section "${String(title).replace(/"/g, "'")}": `;
       const notes = saved.length ? `\n\n(The owner already typed these changes into this section by hand. Keep them exactly as written (a deleted text stays deleted): ${saved.map((item) => (item.next ? `"${item.old}" became "${item.next}"` : `"${item.old}" was deleted`)).join('; ')}.)` : '';
-      const head = `${lead}${text}${notes}`.slice(0, MAX_TEXT - 300);
+      const focus = aiTargets.length ? ` (about ${aiTargets.length === 1 ? 'this element' : 'these elements'} the owner selected in this section: ${aiTargets.map((item) => `<${item.tag}>${item.label ? ` "${item.label.replace(/"/g, "'")}"` : ''}`).join(', ')}; change only ${aiTargets.length === 1 ? 'it' : 'them'} unless told otherwise)` : '';
+      const head = `${lead}${text}${focus}${notes}`.slice(0, MAX_TEXT - 300);
       // What the section shows NOW: after an earlier AI change in this pop-up that is the new markup, not the one it opened with.
       const outline = sectionOutline(current.html, saved, Math.max(0, Math.min(1800, MAX_TEXT - head.length - 200)));
       const context = outline ? `\n\nSECTION CONTENT (what the visitor sees in this section right now, with the typed changes applied; for reference, change only what the instruction asks):\n${outline}` : '';
@@ -846,6 +848,15 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     }
     if (started && !text) { if (saved.length || opsSaved) flash('success', opsSaved ? 'Your changes were saved.' : saved.length === 1 ? 'The text was saved.' : `${saved.length} texts were saved.`); onClose(); }
   };
+
+  // The element clicked in the preview is shown in the instruction box and named in the instruction sent to the AI.
+  useEffect(() => {
+    if (!selected?.elementId) return;
+    const tag = selected.tagName || 'element';
+    const what = (selected.isImage ? selected.attributes?.alt || String(selected.attributes?.src || '').split('/').pop() : selected.text) || '';
+    const entry = { id: selected.elementId, tag, label: String(what).replace(/\s+/g, ' ').trim().slice(0, 60) };
+    setAiTargets((list) => (selected.additive ? [...list.filter((item) => item.id !== entry.id), entry].slice(-12) : [entry]));
+  }, [selected?.elementId]);
 
   const items = useMemo(() => sectionItems(current.html, changed), [current.html, changed]);
 
@@ -884,6 +895,18 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
                     {item.status === 'error' ? <button type="button" onClick={() => useTemplateStudioStore.getState().dismissUpload(item.id)} aria-label="Dismiss" className="shrink-0"><X className="h-3 w-3" /></button> : null}
                   </span>
                 ))}
+              </div>
+            ) : null}
+            {aiTargets.length ? (
+              <div className={`flex flex-wrap items-center gap-1.5 border-b ${line} px-2.5 py-2`} aria-label="Selected elements">
+                {aiTargets.map((item) => (
+                  <span key={item.id} className={`inline-flex max-w-full items-center gap-1.5 rounded-md border ${line} bg-[#FBF9F4] px-2 py-1 text-[11px] ${ink}`} title={item.label}>
+                    <span className="font-semibold">&lt;{item.tag}&gt;</span>
+                    {item.label ? <span className={`max-w-[10rem] truncate ${muted}`}>{item.label}</span> : null}
+                    <button type="button" onClick={() => setAiTargets((list) => list.filter((x) => x.id !== item.id))} aria-label="Remove selected element" className="shrink-0"><X className="h-3 w-3" /></button>
+                  </span>
+                ))}
+                <span className={`text-[11px] ${muted}`}>Shift-click adds more</span>
               </div>
             ) : null}
             <textarea ref={promptBox} value={prompt} onChange={(event) => changePrompt(event.target.value)} onPaste={(event) => { const pasted = event.clipboardData?.getData('text') || ''; if (youtubeIn(pasted)) { event.preventDefault(); changePrompt(`${prompt}${prompt && !/\s$/.test(prompt) ? ' ' : ''}${pasted}`); } }} maxLength={TYPED_MAX} rows={4} disabled={saving || applying || running} aria-label="AI instruction for this section" placeholder="Describe what you want to change in this section..."

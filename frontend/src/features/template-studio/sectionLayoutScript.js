@@ -412,6 +412,8 @@ export function sectionLayoutScript() {
     var ph = holder.getBoundingClientRect().height - (hcs.boxSizing === 'border-box' ? 0 : num(hcs.paddingTop) + num(hcs.paddingBottom) + num(hcs.borderTopWidth) + num(hcs.borderBottomWidth));
     if (ph > 0 && !holder.style.minHeight && holder !== root) { changes.push([holder, 'minHeight', Math.round(ph) + 'px']); holder.setAttribute('data-studio-free-minh', ''); }
     changes.push([el, 'position', 'absolute'], [el, 'left', Math.round((r.left - pb.left) / pw * 10000) / 100 + '%'], [el, 'top', Math.round(r.top - pb.top) + 'px'], [el, 'width', Math.round(r.width) + 'px'], [el, 'margin', '0px']);
+    // A picture styled "height: 100%" (filling its card) would, once absolute, fill the whole section instead: it keeps its own size.
+    if (/^(IMG|PICTURE|VIDEO|CANVAS|SVG|IFRAME)$/i.test(el.tagName) && r.height > 0) changes.push([el, 'height', Math.round(r.height) + 'px']);
     return changes;
   }
   // Back into the flow: what Free position and dragging wrote is taken off again (what the element had before, when that is known).
