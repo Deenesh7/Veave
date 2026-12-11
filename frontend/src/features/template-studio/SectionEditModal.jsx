@@ -127,6 +127,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const [working, setWorking] = useState(false);          // a copy, move, delete or save of element changes is running
   const [sharedAsk, setSharedAsk] = useState(null);       // { files, retry }: the change reaches shared code and needs a yes
   const [deleteAsk, setDeleteAsk] = useState(null);
+  const [inserts, setInserts] = useState([]);                // texts and pictures added on the canvas, waiting for Save: [{ ref, kind, src, alt, text, placement }]
   const [deletes, setDeletes] = useState([]);                // elements deleted on the canvas, waiting for Save: [{ ref, elementId }]
   const selected = useVisualEditorStore((state) => state.selectedElement);
   const swapPaths = useRef(new Map());                     // a picture chosen with Replace: the address shown in the preview -> the address written to the code
@@ -263,7 +264,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
 
   // Closing with changes that were not saved asks first, so nothing typed or styled is lost by accident.
   const [discardAsk, setDiscardAsk] = useState(false);
-  const dirty = edits.some((item) => item.next !== item.old) || log.at !== log.savedAt || deletes.length > 0;
+  const dirty = edits.some((item) => item.next !== item.old) || log.at !== log.savedAt || deletes.length > 0 || inserts.length > 0;
   // Opens another section of the page in this same window (the page behind is covered, so it cannot be clicked).
   const [switching, setSwitching] = useState(false);
   const switchTo = (at) => {
@@ -420,8 +421,10 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     });
     // Deleted elements go last, the later ones of a repeated list first, so each one still points at the right item.
     [...deletes].sort((x, y) => (y.ref.repeatIndex ?? 0) - (x.ref.repeatIndex ?? 0)).forEach((item) => ops.push({ op: 'delete', ref: item.ref }));
+    // Added texts and pictures are written last, in the order they were added.
+    inserts.forEach((item) => ops.push({ op: 'insert', ref: item.ref, kind: item.kind, text: item.text, src: item.src, alt: item.alt, placement: item.placement }));
     return ops;
-  }, [log, deletes]);
+  }, [log, deletes, inserts]);
   const busyAny = saving || applying || running || working || refreshing;
   const canSave = !saving && !applying && !running && !working && !refreshing && !busy.regenerate && !uploading && (changed.length > 0 || elementOps.length > 0 || prompt.trim().length > 0 || chosenPhotos.length > 0);
 
@@ -566,7 +569,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     refs.current = new Map();
     setGroupCount(0);
     setLog({ items: [], at: 0, savedAt: 0 });
-    setDeletes([]);
+    setDeletes([]); setInserts([]);
     useVisualEditorStore.setState({ selectedElement: null });
   }, [doc]);
   useEffect(() => {
@@ -613,7 +616,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
         opsSaved = elementOps.length;
         const upTo = log.at;
         setLog((current) => ({ ...current, savedAt: Math.min(upTo, current.items.length) }));
-        setDeletes([]);
+        setDeletes([]); setInserts([]);
         useTemplateStudioStore.setState((state) => ({ previewKey: state.previewKey + 1 }));
         useTemplateStudioStore.getState().loadRevisions?.(activePageId);
       } catch (error) {
@@ -647,7 +650,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
           : { past: [...current.past, action.entry], future: [] }));
       }
       setLog({ items: [], at: 0, savedAt: 0 });
-      setDeletes([]);
+      setDeletes([]); setInserts([]);
       useVisualEditorStore.setState({ selectedElement: null });
       startKey.current = useTemplateStudioStore.getState().previewKey;
       useTemplateStudioStore.setState((state) => ({ previewKey: state.previewKey + 1 }));
@@ -743,17 +746,24 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
 
   const CONTAINER_TAGS = new Set(['div', 'section', 'main', 'article', 'aside', 'header', 'footer', 'nav', 'ul', 'ol', 'form', 'figure', 'li']);
   // Text and Image buttons: a new element is written into the source next to the selected one (or inside a selected container).
+  const queueInsert = (target, kind, src, alt) => {
+    const placement = CONTAINER_TAGS.has(target.tagName) ? 'inside' : 'after';
+    const text = kind === 'text' ? 'New text' : undefined;
+    setInserts((list) => [...list, { ref: target.ref, kind, src, alt, text, placement }]);
+    post({ type: 'studio-insert-element', elementId: target.elementId, kind, src, alt, text, placement });
+  };
+  // The new element shows in the section at once; it is written into the code when Save is pressed.
   const insertNew = (kind, src = '', alt = '') => {
     if (busyAny) return;
     const target = useVisualEditorStore.getState().selectedElement;
     if (!target?.ref) { pendingInsert.current = { kind, src, alt }; post({ type: 'select-section-root' }); return; }
-    runStructural({ op: 'insert', ref: target.ref, kind, src, alt, text: kind === 'text' ? 'New text' : undefined, placement: CONTAINER_TAGS.has(target.tagName) ? 'inside' : 'after' });
+    queueInsert(target, kind, src, alt);
   };
   const insertPending = (element) => {
     const wanted = pendingInsert.current;
     if (!wanted || !element?.ref) return;
     pendingInsert.current = null;
-    runStructural({ op: 'insert', ref: element.ref, kind: wanted.kind, src: wanted.src, alt: wanted.alt, text: wanted.kind === 'text' ? 'New text' : undefined, placement: 'inside' });
+    queueInsert({ ...element, tagName: 'div' }, wanted.kind, wanted.src, wanted.alt);
   };
 
   // Section-level controls change the section's own outermost element, nothing inside it.
@@ -784,7 +794,8 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   useEffect(() => {
     if (avail <= 0 || height <= 0 || room <= 0) return;
     const byWidth = device === 'desktop' && cw > 0 ? cw / DESKTOP_WIDTH : 1;
-    setFit(Math.max(0.3, Math.min(1, byWidth, room / height)));
+    // Only the width decides the scale, so a tall section uses the whole width and the window scrolls down instead of shrinking it.
+    setFit(Math.max(0.3, Math.min(1, byWidth)));
   }, [height, avail, room, cw, device, doc]);
   const fitScale = fit;
   // The white page fills the whole height of the window area; the section itself keeps its own height at the top.
@@ -967,7 +978,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
         </div>
 
         <div className="relative flex min-h-0 flex-1 flex-col md:flex-row">
-        <div ref={viewport} className={`min-h-0 min-w-0 flex-1 overflow-hidden bg-[#F4F4F2] px-4 py-4`}>
+        <div ref={viewport} className={`min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[#F4F4F2] px-4 py-4`}>
           <div ref={outerBox} style={{ height: fitScale < 1 ? Math.ceil(frameHeight * fitScale) : undefined, maxWidth: device === 'desktop' ? 1180 : undefined, margin: '0 auto' }}>
           <div className="mx-auto rounded-lg bg-white shadow-[0_8px_30px_rgba(0,0,0,0.10)] ring-1 ring-black/5 transition-[max-width]" style={{ maxWidth: device === 'tablet' ? 768 : device === 'mobile' ? 390 : undefined, width: device === 'desktop' ? DESKTOP_WIDTH : undefined, marginLeft: device === 'desktop' && cw > 0 ? Math.max(0, (cw - DESKTOP_WIDTH * fitScale) / 2) : undefined, transform: fitScale < 1 || device === 'desktop' ? `scale(${fitScale})` : undefined, transformOrigin: device === 'desktop' ? 'top left' : 'top center' }}>
             <div className="relative">

@@ -1242,6 +1242,17 @@ export function sectionVisualScript() {
       el.remove();
       window.parent.postMessage({ type: 'sec-edit-height', height: Math.ceil(window.__secNatural ? window.__secNatural(root) : root.getBoundingClientRect().height) }, '*');
     }
+    else if (d.type === 'studio-insert-element' && el) {
+      // A new text or picture shows at once; it is written into the website's code when Save is pressed.
+      var made;
+      if (d.kind === 'image') { made = document.createElement('img'); made.src = String(d.src || ''); made.alt = String(d.alt || ''); made.style.maxWidth = '100%'; made.style.height = 'auto'; }
+      else { made = document.createElement('p'); made.textContent = String(d.text || 'New text'); }
+      made.setAttribute('data-studio-pending-new', '');
+      made.style.outline = '1px dashed #5E7B5F'; made.style.outlineOffset = '2px';
+      if (d.placement === 'inside') el.appendChild(made); else el.parentNode.insertBefore(made, el.nextSibling);
+      try { made.scrollIntoView({ block: 'nearest' }); } catch (err) { /* ignore */ }
+      window.parent.postMessage({ type: 'sec-edit-height', height: Math.ceil(window.__secNatural ? window.__secNatural(root) : root.getBoundingClientRect().height) }, '*');
+    }
     else if (d.type === 'apply-visual-style' && el) { if (setStyle(el, d.property, d.value, d.silent, d.breakpoint)) { if (d.reset && (d.breakpoint === 'tablet' || d.breakpoint === 'mobile')) { bpRules[d.breakpoint][vid(el)][d.property] = 'unset'; paintBp(); } refresh(); } }
     else if (d.type === 'move-to-bp' && el) {
       // A change made by dragging or resizing was written inline; at tablet or mobile size it belongs to that screen size only.
