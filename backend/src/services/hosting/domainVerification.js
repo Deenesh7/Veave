@@ -78,7 +78,7 @@ async function authoritativeResolvers(apex) {
   const lookup = makeResolver(resolverList()[0]);
   const found = [];
   try {
-    for (const name of (await lookup.resolveNs(apex)).slice(0, 2)) {
+    for (const name of (await lookup.resolveNs(apex)).slice(0, 4)) {
       const address = (await lookup.resolve4(name).catch(() => [])).find(isPublicAddress);
       if (address) found.push({ server: name, resolver: makeResolver(address) });
     }
@@ -90,21 +90,31 @@ async function authoritativeResolvers(apex) {
  * What the zone's own nameservers say about a hostname, following a CNAME out of the zone through a public resolver.
  * Used only when public resolvers show nothing, which may be a cached "no such record". Returns null when they cannot be asked.
  */
-async function authoritativeLookup(hostname, depth = 0) {
+async function authoritativeLookup(hostname, depth = 0, { servers = null, lookup = null } = {}) {
   const { classifyHostname } = require('./domainValidation');
-  const servers = await authoritativeResolvers(classifyHostname(hostname).apex);
+  const list = servers || await authoritativeResolvers(classifyHostname(hostname).apex);
+  const follow = lookup || makeResolver(resolverList()[0]);
   const none = (error) => { if (['ENOTFOUND', 'ENODATA'].includes(error.code)) return []; throw error; };
-  for (const { resolver } of servers) {
-    try {
-      const cname = (await resolver.resolveCname(hostname).catch(none)).map(lower);
-      if (!cname.length) return { a: await resolver.resolve4(hostname).catch(none), aaaa: await resolver.resolve6(hostname).catch(none), cname: [] };
-      const lookup = makeResolver(resolverList()[0]);
-      let a = await lookup.resolve4(cname[0]).catch(none);
-      if (!a.length && depth < 3) a = (await authoritativeLookup(cname[0], depth + 1))?.a || [];
-      return { a, aaaa: await lookup.resolve6(cname[0]).catch(none), cname };
-    } catch { /* try the next nameserver */ }
+  let answered = false;
+  // Some providers' nameservers disagree with each other for hours ("no such name" from one query, the record from the next), so
+  // "nothing" counts only after every nameserver has been asked several times. The first record found ends the search.
+  for (let round = 0; round < 3; round += 1) {
+    for (const { resolver } of list) {
+      try {
+        const cname = (await resolver.resolveCname(hostname).catch(none)).map(lower);
+        if (cname.length) {
+          let a = await follow.resolve4(cname[0]).catch(none);
+          if (!a.length && depth < 3) a = (await authoritativeLookup(cname[0], depth + 1))?.a || [];
+          return { a, aaaa: await follow.resolve6(cname[0]).catch(none), cname };
+        }
+        const a = await resolver.resolve4(hostname).catch(none);
+        const aaaa = await resolver.resolve6(hostname).catch(none);
+        if (a.length || aaaa.length) return { a, aaaa, cname: [] };
+        answered = true;
+      } catch { /* try the next nameserver */ }
+    }
   }
-  return null;
+  return answered ? { a: [], aaaa: [], cname: [] } : null;
 }
 
 /** Looks the TXT record up on public resolvers and the zone's nameservers; the proof counts if any of them shows the exact value. */
@@ -177,8 +187,9 @@ async function checkARecord(hostname, expected, { resolvers = null, minResolvers
   const v6 = sorted(responders.flatMap((item) => item.aaaa)).filter((address) => !expectedV6 || lower(address) !== lower(expectedV6));
   const right = responders.filter((item) => sameSet(item.a, want));
   const extras = sorted(responders.flatMap((item) => item.a)).filter((address) => !want.includes(address));
-  // Nobody shows anything wrong, only nothing: the zone itself decides, so a remembered "not found" does not hold the owner up for hours.
-  if (lookupAuthoritative && right.length < responders.length && responders.every((item) => sameSet(item.a, want) || (!item.a.length && !item.aaaa.length && !item.cname.length))) {
+  // Nobody shows anything wrong, only nothing or part of it: the zone itself decides, so a remembered "not found" does not hold the owner up.
+  const wrong = (item) => item.a.some((address) => !want.includes(address)) || cnameOf(item).length || item.aaaa.some((address) => !expectedV6 || lower(address) !== lower(expectedV6));
+  if (lookupAuthoritative && right.length < responders.length && !responders.some(wrong)) {
     const source = await lookupAuthoritative(hostname).catch(() => null);
     if (source && sameSet(sorted(source.a.map(lower)), want) && !cnameOf({ cname: source.cname.map(lower) }).length
       && !source.aaaa.some((address) => !expectedV6 || lower(address) !== lower(expectedV6))) {

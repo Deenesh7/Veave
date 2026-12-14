@@ -39,6 +39,7 @@ const domainConnectionSchema = new mongoose.Schema({
     attempts: { type: Number, default: 0 },
     lastCheckedAt: { type: Date, default: null },
     verifiedAt: { type: Date, default: null },
+    ownershipVerifiedAt: { type: Date, default: null }, // the claim's TXT record was seen; kept apart from whether the name routes yet
     proofMethod: { type: String, default: null }   // why the A record counted: provider (own DNS account), dns-transition (it changed after the claim started), prior-claim
   },
   dns: {

@@ -264,7 +264,7 @@ async function proveControl(c, deps, { expected, options, adapterAccess, target 
   }
 
   // The TXT record is unique to this account, project and host: it proves control in either order, with no further step.
-  const challenge = await deps.verification.checkChallenge(c, { resolvers: deps.resolvers });
+  const challenge = c.verification.ownershipVerifiedAt ? { verified: true } : await deps.verification.checkChallenge(c, { resolvers: deps.resolvers });
   if (challenge.verified) return { method: 'dns-txt-proof', label: 'the ownership TXT record' };
 
   if (await priorClaim(c, deps)) return { method: 'prior-claim', label: 'an earlier verified connection of this account' };
@@ -294,6 +294,7 @@ function waitForRecords(c, deps, target, routing, notReady) {
   const problems = notReady.map((host) => host.problem).filter(Boolean);
   const blocking = notReady.some((host) => ['conflict', 'cname', 'stale-aaaa', 'wrong-ip'].includes(host.state));
   if (c.dns.authorized) { waitFor(c, backoff(deps, c.retries, 15000, 5 * 60 * 1000), deps, { message: problems.join(' ') || 'Waiting for the A record to appear in public DNS.' }); return; }
+  if (c.verification.ownershipVerifiedAt && !blocking) { waitFor(c, backoff(deps, c.retries, 20000, 2 * 60 * 1000), deps, { message: `Ownership is confirmed. ${problems.join(' ')} Veave keeps checking.` }); return; }
   const where = c.dns.provider && c.dns.provider !== 'unknown' ? c.dns.provider : 'your DNS provider';
   waitFor(c, 20000, deps, { status: 'action_required', message: problems.join(' ') || 'The DNS record was not found yet.', action: {
     type: blocking ? 'dns-conflict' : 'add-dns-records',
@@ -401,10 +402,25 @@ const handlers = {
       adapterAccess = synced.access;
     }
 
+    // Ownership is its own question, answered by the TXT record whether or not the name routes yet. Once seen it stays proven.
+    if (!c.dns.authorized && !c.verification.ownershipVerifiedAt) {
+      const challenge = await deps.verification.checkChallenge(c, { resolvers: deps.resolvers });
+      if (challenge.verified) { c.verification.ownershipVerifiedAt = deps.now(); note(c, `Ownership of ${c.hostname} confirmed by its TXT record.`); }
+    }
+    const owned = Boolean(c.verification.ownershipVerifiedAt);
+
     // 3. Look at the A record on every public resolver.
     c.verification.attempts += 1;
     c.verification.lastCheckedAt = deps.now();
     const routing = await deps.verification.checkRouting(c.hostnames, expected, options);
+    // With ownership proven, one correct answer is enough when no server gives a different one: "no such name" elsewhere is a cache or a
+    // nameserver that has not caught up. A wrong address, another CNAME or a stray AAAA still blocks.
+    if (owned) {
+      for (const host of routing.hosts.filter((item) => ['not-found', 'propagating'].includes(item.state))) {
+        const addresses = host.perResolver.flatMap((item) => item.a);
+        if (addresses.length && addresses.every((address) => expected.includes(address))) Object.assign(host, { ok: true, state: 'verified', problem: null });
+      }
+    }
     c.dns.checks = routing.hosts.map(summarizeHost);
     c.markModified('dns');
     for (const host of routing.hosts) setHost(c, host.hostname, { dns: { ok: host.ok, problem: host.problem || null, checkedAt: deps.now() } });
@@ -422,7 +438,7 @@ const handlers = {
     const notReady = routing.hosts.filter((host) => !host.ok);
     if (notReady.length) { waitForRecords(c, deps, target, routing, notReady); return; }
     const stableFor = (name) => (proof.hosts[name]?.firstConsistentAt ? deps.now() - new Date(proof.hosts[name].firstConsistentAt) : 0);
-    if (c.hostnames.some((name) => stableFor(name) < cfg.stableMs)) {
+    if (!owned && c.hostnames.some((name) => stableFor(name) < cfg.stableMs)) {
       waitFor(c, Math.min(20000, Math.max(1000, cfg.stableMs)), deps, { message: 'The A record is visible. Confirming that every public DNS server keeps giving the same answer.' });
       return;
     }
