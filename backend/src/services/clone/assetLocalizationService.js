@@ -15,7 +15,11 @@ const MIME_TYPES = {
   'application/font-woff': { extension: 'woff', signature: (body) => body.subarray(0, 4).toString('ascii') === 'wOFF' },
   'font/ttf': { extension: 'ttf', signature: (body) => body.subarray(0, 4).equals(Buffer.from([0x00, 0x01, 0x00, 0x00])) || body.subarray(0, 4).toString('ascii') === 'true' },
   'application/x-font-ttf': { extension: 'ttf', signature: (body) => body.subarray(0, 4).equals(Buffer.from([0x00, 0x01, 0x00, 0x00])) || body.subarray(0, 4).toString('ascii') === 'true' },
-  'font/otf': { extension: 'otf', signature: (body) => body.subarray(0, 4).toString('ascii') === 'OTTO' }
+  'font/otf': { extension: 'otf', signature: (body) => body.subarray(0, 4).toString('ascii') === 'OTTO' },
+  // Moving media of the source page: background / hero videos and Lottie animations (a Lottie file is JSON with layers and a frame rate).
+  'video/mp4': { extension: 'mp4', signature: (body) => body.length > 12 && body.subarray(4, 12).toString('ascii').includes('ftyp') },
+  'video/webm': { extension: 'webm', signature: (body) => body.length > 4 && body[0] === 0x1a && body[1] === 0x45 && body[2] === 0xdf && body[3] === 0xa3 },
+  'application/json': { extension: 'json', signature: (body) => { const head = body.toString('utf8', 0, Math.min(body.length, 8192)); return /^\s*\{/.test(head) && /"layers"\s*:/.test(body.toString('utf8')) && /"(?:fr|ip|op|assets)"\s*:/.test(head); } }
 };
 
 function decodeDataUrl(value, mimeType) {
@@ -34,6 +38,8 @@ function slug(value) {
 }
 
 function assetCategory(asset) {
+  if (/^video\//.test(asset.mimeType || '')) return 'media';
+  if (asset.mimeType === 'application/json') return 'animations';
   if (/^(?:font|application\/(?:font-woff|x-font-ttf))/.test(asset.mimeType || '')) return 'fonts';
   const description = `${asset.url || ''} ${asset.alt || ''}`.toLowerCase();
   if (/favicon/.test(description)) return 'icons';

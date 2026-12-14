@@ -66,7 +66,53 @@ function expectedFromPage(page) {
     images.add(canonicalIdentity(image.src));
   }
   const colours = uniqueColours([...(page?.design?.palette || []), page?.design?.color, page?.design?.background]);
-  return { words, images, colours };
+  return { words, images, colours, layout: expectedLayout(page) };
+}
+
+const px = (value) => { const n = Number.parseFloat(value); return Number.isFinite(n) ? n : null; };
+const firstFont = (value) => String(value || '').split(',')[0].replace(/["']/g, '').trim().toLowerCase();
+
+/** The measurable layout of the original page (desktop): its height, header, section heights, main heading size and font. */
+function expectedLayout(page) {
+  const sections = page?.sections || [];
+  const header = sections.find((item) => item.tag === 'header' && item.rect && item.rect.y <= 20) || null;
+  // Only the outermost sections count (a wrapper section around all the others, or a section inside another, would shift the order).
+  const all = sections.filter((item) => item.tag === 'section' && item.rect && item.rect.height >= 80);
+  const contains = (outer, inner) => outer !== inner && outer.rect.documentY <= inner.rect.documentY + 1 && outer.rect.documentY + outer.rect.height >= inner.rect.documentY + inner.rect.height - 1 && outer.rect.x <= inner.rect.x + 1 && outer.rect.x + outer.rect.width >= inner.rect.x + inner.rect.width - 1 && (outer.rect.height > inner.rect.height || outer.rect.width > inner.rect.width);
+  const bodySections = all.filter((item) => !all.some((other) => contains(other, item))).sort((a, b) => a.rect.documentY - b.rect.documentY).slice(0, 12);
+  const h1 = (page?.headings || []).find((item) => item.level === 'H1');
+  const layout = {
+    documentHeight: page?.document?.height || null,
+    headerHeight: header ? header.rect.height : null,
+    sectionHeights: bodySections.map((item) => item.rect.height),
+    h1Size: h1 ? px(h1.style?.fontSize) : null,
+    font: firstFont(h1?.style?.fontFamily || page?.design?.fontFamily)
+  };
+  return layout.documentHeight ? layout : null;
+}
+
+const closeness = (a, b) => (a > 0 && b > 0 ? Math.min(a, b) / Math.max(a, b) : null);
+
+/** How close the clone's layout is to the original's: 0..1, with the figures that differ (so a repair knows where to look). */
+function scoreLayout(expected, rendered) {
+  if (!expected || !rendered) return null;
+  const parts = [];
+  const problems = [];
+  const add = (name, value, weight, a, b) => {
+    if (value === null || value === undefined) return;
+    parts.push({ value, weight });
+    if (value < 0.85) problems.push({ part: name, expected: a, rendered: b, closeness: Math.round(value * 100) / 100 });
+  };
+  add('page height', closeness(expected.documentHeight, rendered.documentHeight), 2, expected.documentHeight, rendered.documentHeight);
+  add('header height', closeness(expected.headerHeight, rendered.headerHeight), 1, expected.headerHeight, rendered.headerHeight);
+  add('main heading size', closeness(expected.h1Size, rendered.h1Size), 1, expected.h1Size, rendered.h1Size);
+  if (expected.font) add('font', expected.font === rendered.font ? 1 : 0.4, 1, expected.font, rendered.font);
+  const n = Math.min(expected.sectionHeights.length, rendered.sectionHeights?.length || 0);
+  for (let i = 0; i < Math.min(n, 8); i += 1) add(`section ${i + 1} height`, closeness(expected.sectionHeights[i], rendered.sectionHeights[i]), 0.5, expected.sectionHeights[i], rendered.sectionHeights[i]);
+  if (expected.sectionHeights.length >= 2) add('section count', closeness(expected.sectionHeights.length, rendered.sectionHeights?.length || 0), 1, expected.sectionHeights.length, rendered.sectionHeights?.length || 0);
+  const weight = parts.reduce((total, item) => total + item.weight, 0);
+  if (!weight) return null;
+  return { score: parts.reduce((total, item) => total + item.value * item.weight, 0) / weight, problems };
 }
 
 /** Maps the local path of each downloaded asset back to the canonical identity(ies) of the original URL(s). */
@@ -83,6 +129,23 @@ function identitiesByLocalPath(assets = []) {
 
 /** Runs inside the rendered page: its visible text and the local files its pictures come from. */
 function inspectRenderedPage() {
+  // The same layout figures as expectedLayout.
+  function measureRenderedLayout() {
+    const visible = (element) => { const r = element.getBoundingClientRect(); const s = getComputedStyle(element); return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden'; };
+    const header = [...document.querySelectorAll('header')].find((element) => visible(element) && element.getBoundingClientRect().top + scrollY <= 20) || null;
+    const boxOf = (element) => { const r = element.getBoundingClientRect(); return { element, x: r.x, documentY: r.y + scrollY, width: r.width, height: r.height }; };
+    const all = [...document.querySelectorAll('section')].filter((element) => visible(element) && !element.classList.contains('veave-fallback') && element.getBoundingClientRect().height >= 80).map(boxOf);
+    const contains = (outer, inner) => outer !== inner && outer.documentY <= inner.documentY + 1 && outer.documentY + outer.height >= inner.documentY + inner.height - 1 && outer.x <= inner.x + 1 && outer.x + outer.width >= inner.x + inner.width - 1 && (outer.height > inner.height || outer.width > inner.width);
+    const sections = all.filter((item) => !all.some((other) => contains(other, item))).sort((x, y) => x.documentY - y.documentY).slice(0, 12).map((item) => item.element);
+    const h1 = [...document.querySelectorAll('h1')].find(visible) || null;
+    return {
+      documentHeight: document.documentElement.scrollHeight,
+      headerHeight: header ? Math.round(header.getBoundingClientRect().height) : null,
+      sectionHeights: sections.map((element) => Math.round(element.getBoundingClientRect().height)),
+      h1Size: h1 ? Number.parseFloat(getComputedStyle(h1).fontSize) : null,
+      font: String(getComputedStyle(h1 || document.body).fontFamily || '').split(',')[0].replace(/["']/g, '').trim().toLowerCase()
+    };
+  }
   const local = new Set();
   const toPath = (value) => {
     try { const url = new URL(value, location.href); return url.hostname === location.hostname ? decodeURIComponent(url.pathname) : null; } catch { return null; }
@@ -114,7 +177,7 @@ function inspectRenderedPage() {
     colours.add(style.color); colours.add(style.backgroundColor); colours.add(style.borderTopColor);
   }
   // textContent (like the capture's fullText) also holds text of menus that are closed, so both sides are measured alike.
-  return { text: document.body ? `${document.body.innerText}\n${document.body.textContent}` : '', images: [...local], colours: [...colours] };
+  return { text: document.body ? `${document.body.innerText}\n${document.body.textContent}` : '', images: [...local], colours: [...colours], layout: measureRenderedLayout() };
 }
 
 /** Pure scoring from what was expected and what was rendered. */
@@ -130,7 +193,10 @@ function scorePage(expected, rendered, localToIdentity) {
   const expectedColours = expected.colours || [];
   const colourHit = expectedColours.filter((rgb) => colourPresent(rgb, renderedColours)).length;
   const ratio = (hit, total) => (total ? hit / total : 1);
+  const layout = scoreLayout(expected.layout, rendered.layout);
   return {
+    layout: layout ? layout.score : null,
+    layoutProblems: layout ? layout.problems : [],
     text: ratio(textHit, expected.words.size),
     images: ratio(imageHit, expected.images.size),
     colors: ratio(colourHit, expectedColours.length),
@@ -160,8 +226,9 @@ function summarize(perPage) {
  * @param {Array} files project files of the clone
  * @param {{ pages: Array, assets: Array }} capture the capture result
  */
-async function measureCloneFidelity(files, capture, { signal, routes = null } = {}) {
+async function measureCloneFidelity(files, capture, { signal, routes = null, responsive = false, sections = process.env.CLONE_SECTION_FIDELITY !== '0' } = {}) {
   const { inspectRenderedPreview } = require('../ai/targetRenderVerifier');
+  const visualDiff = require('./cloneVisualDiff');
   const localToIdentity = identitiesByLocalPath(capture.assets || []);
   const perPage = [];
   for (const page of (capture.pages || []).filter((item) => item.captureStatus === 'captured')) {
@@ -169,15 +236,31 @@ async function measureCloneFidelity(files, capture, { signal, routes = null } = 
     const expected = expectedFromPage(page);
     let rendered = { text: '', images: [], colours: [] };
     let error = null;
+    let cloneShots = [];
+    let cloneResponsive = null;
     try {
-      rendered = await inspectRenderedPreview(files, { signal, routePath: page.path, inspect: inspectRenderedPage });
+      rendered = await inspectRenderedPreview(files, {
+        signal, routePath: page.path, inspect: inspectRenderedPage,
+        onPage: async (renderedPage) => {
+          if (sections && page.sectionShots?.length) cloneShots = await visualDiff.captureSectionShots(renderedPage);
+          if (responsive && page.responsiveLayouts) cloneResponsive = await visualDiff.measureResponsive(renderedPage);
+        }
+      });
     } catch (renderError) {
       if (renderError.name === 'AbortError') throw renderError;
       error = renderError.message;
     }
-    perPage.push({ path: page.path, ...scorePage(expected, rendered, localToIdentity), ...(error ? { error } : {}) });
+    const sectionScores = sections && page.sectionShots?.length && !error ? await visualDiff.compareSections(page.sectionShots, cloneShots) : [];
+    const sectionAverage = sectionScores.length ? sectionScores.reduce((total, item) => total + item.score, 0) / sectionScores.length : null;
+    const responsiveScores = responsive && cloneResponsive ? visualDiff.compareResponsive(page.responsiveLayouts, cloneResponsive) : null;
+    perPage.push({
+      path: page.path, ...scorePage(expected, rendered, localToIdentity),
+      sectionScores, sectionAverage, weakSections: sectionScores.filter((item) => item.weak),
+      ...(responsiveScores ? { responsive: responsiveScores } : {}),
+      ...(error ? { error } : {})
+    });
   }
   return { ...summarize(perPage), perPage };
 }
 
-module.exports = { measureCloneFidelity, expectedFromPage, scorePage, summarize, identitiesByLocalPath, inspectRenderedPage, canonicalIdentity, wordsOf };
+module.exports = { scoreLayout, expectedLayout, measureCloneFidelity, expectedFromPage, scorePage, summarize, identitiesByLocalPath, inspectRenderedPage, canonicalIdentity, wordsOf };

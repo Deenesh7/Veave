@@ -1,5 +1,13 @@
-// Domain-control proof. The user adds a TXT record whose value only this platform could have produced for exactly this
-// hostname, user and project. Nothing secret is stored: the expected value is recomputed from an HMAC.
+// Domain connection checks.
+//
+// NEW connections are verified through the website's A record (see checkRouting below): the domain must resolve to Veave's publishing
+// server on several independent public resolvers. An A record alone is NOT proof of ownership (anyone can point their own hostname at
+// Veave, and a record that already existed proves nothing about who is claiming it now), so the orchestrator only accepts it together
+// with the safeguards in domainOrchestrator.pending_verification: the record must CHANGE after the claim started, or be written through
+// the owner's own DNS account, and a contested claim is never decided by DNS alone.
+//
+// The TXT challenge below is kept only for connections that were started before this change and are still waiting for their TXT record
+// (method 'dns-txt'); new connections never ask for it. Nothing secret is stored: the expected value is recomputed from an HMAC.
 const crypto = require('node:crypto');
 const dns = require('node:dns');
 const { AppError } = require('../../utils/errors');
@@ -76,4 +84,80 @@ async function checkChallenge(connection, { resolvers = null } = {}) {
   return { verified: false, record: expected, reason: wrong.length ? 'A verification record exists but its value is wrong or belongs to a different request.' : 'The verification TXT record was not found yet.' };
 }
 
-module.exports = { challengeValue, challengeRecord, checkChallenge, newNonce, PREFIX, RECORD_LABEL, resolverList, makeResolver };
+// ---- A-record routing verification (multi-resolver) -------------------------------------------------------------------------
+
+const MISSING = ['ENOTFOUND', 'ENODATA'];
+const TRANSIENT = ['ETIMEOUT', 'ETIMEDOUT', 'ESERVFAIL', 'ECONNREFUSED', 'EAI_AGAIN', 'ECANCELLED'];
+const sorted = (list) => [...new Set(list)].sort();
+const sameSet = (a, b) => a.length === b.length && a.every((value, index) => value === b[index]);
+const lower = (value) => String(value).replace(/\.$/, '').toLowerCase();
+
+/** What ONE public resolver says about a hostname. A resolver that could not answer at all is reported as such, never as "empty". */
+async function queryResolver({ server, resolver }, hostname) {
+  const out = { server, a: [], aaaa: [], cname: [], status: 'ok', code: null };
+  let answered = 0;
+  let transient = null;
+  for (const [key, fn] of [['a', 'resolve4'], ['aaaa', 'resolve6'], ['cname', 'resolveCname']]) {
+    try { out[key] = sorted((await resolver[fn](hostname)).map(lower)); answered += 1; }
+    catch (error) {
+      if (MISSING.includes(error.code)) { answered += 1; continue; }
+      if (TRANSIENT.includes(error.code)) { transient = error.code; continue; }
+      throw error;
+    }
+  }
+  if (!answered) { out.status = 'timeout'; out.code = transient; }
+  return out;
+}
+
+/**
+ * Looks one hostname up on every public resolver and judges it against the addresses Veave serves from.
+ *   verified     every responding resolver (at least `minResolvers` of them) returns exactly the expected addresses, with no stale AAAA and no CNAME
+ *   propagating  resolvers disagree: some already show the expected address, others still show nothing or the old one
+ *   wrong-ip     the domain resolves, but to somewhere else
+ *   conflict     the expected address is there next to other A records (visitors would be sent to the other host too)
+ *   stale-aaaa   the A record is right but an IPv6 (AAAA) record still sends visitors elsewhere
+ *   cname        a CNAME sits at the name (it overrides any A record there)
+ *   not-found    nothing resolves yet
+ *   timeout      too few resolvers answered to say anything (neither right nor wrong)
+ */
+async function checkARecord(hostname, expected, { resolvers = null, minResolvers = 2, expectedV6 = null, allowCname = null } = {}) {
+  const want = sorted(expected.map(lower));
+  const list = resolvers || resolverList().map((server) => ({ server, resolver: makeResolver(server) }));
+  const perResolver = await Promise.all(list.map((entry) => queryResolver(entry, hostname).catch((error) => ({ server: entry.server, a: [], aaaa: [], cname: [], status: 'timeout', code: error.code || 'ERROR' }))));
+  const responders = perResolver.filter((item) => item.status === 'ok');
+  const base = { hostname, expected: want, perResolver, responded: responders.length, asked: perResolver.length };
+  const result = (state, problem, extra = {}) => ({ ...base, state, ok: state === 'verified', problem, ...extra });
+  if (responders.length < Math.min(minResolvers, perResolver.length)) {
+    return result('timeout', `Only ${responders.length} of ${perResolver.length} public DNS servers answered for ${hostname}, which is not enough to judge it. Veave will check again.`);
+  }
+  const cnameOf = (item) => item.cname.filter((target) => !allowCname || target !== lower(allowCname));
+  const cnames = sorted(responders.flatMap(cnameOf));
+  if (cnames.length) return result('cname', `${hostname} is a CNAME to ${cnames.join(', ')}. A CNAME overrides the A record, so remove it and add the A record below.`, { conflicting: cnames });
+  const v6 = sorted(responders.flatMap((item) => item.aaaa)).filter((address) => !expectedV6 || lower(address) !== lower(expectedV6));
+  const right = responders.filter((item) => sameSet(item.a, want));
+  const extras = sorted(responders.flatMap((item) => item.a)).filter((address) => !want.includes(address));
+  if (right.length === responders.length) {
+    if (v6.length) return result('stale-aaaa', `${hostname} still has an IPv6 (AAAA) record (${v6.join(', ')}) that sends some visitors to another host. Remove it.`, { conflicting: v6 });
+    return result('verified', null);
+  }
+  const hasExpected = (item) => item.a.some((address) => want.includes(address));
+  const anyExpected = responders.some(hasExpected);
+  if (responders.every(hasExpected) && extras.length) {
+    return result('conflict', `${hostname} has the Veave address and also ${extras.join(', ')}. Remove the other A record(s) so every visitor reaches Veave.`, { conflicting: extras });
+  }
+  if (!responders.some((item) => item.a.length)) return result('not-found', `${hostname} does not resolve yet.`);
+  if (!anyExpected) return result('wrong-ip', `${hostname} points to ${extras.join(', ')} instead of ${want.join(', ')}.`, { conflicting: extras });
+  return result('propagating', `${hostname} is not consistent yet: ${right.length} of ${responders.length} public DNS servers show ${want.join(', ')}. DNS changes can take from minutes to a few hours.`, { conflicting: extras });
+}
+
+/** Judges every hostname of a connection (or the given list). Returns { hosts, ok }. */
+async function checkRouting(hostnames, expected, options = {}) {
+  const list = options.resolvers || resolverList().map((server) => ({ server, resolver: makeResolver(server) }));
+  const hosts = await Promise.all((Array.isArray(hostnames) ? hostnames : [hostnames]).map((hostname) => checkARecord(hostname, expected, { ...options, resolvers: list })));
+  return { hosts, ok: hosts.length > 0 && hosts.every((host) => host.ok) };
+}
+
+/** True when any public resolver already returns one of the expected addresses (used for the claim-time snapshot). */
+const pointsAtExpected = (host) => host.perResolver.some((item) => item.a.some((address) => host.expected.includes(address)));
+
+module.exports = { challengeValue, challengeRecord, checkChallenge, newNonce, checkARecord, checkRouting, pointsAtExpected, PREFIX, RECORD_LABEL, resolverList, makeResolver };

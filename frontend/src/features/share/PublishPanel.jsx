@@ -16,6 +16,8 @@ import { useAuthStore } from '../../store/authStore';
 import { usePublishing } from './usePublishing';
 import DomainSection from './DomainSection';
 import DnsSetupPicker from './DnsSetupPicker';
+import DomainSetupFields from './DomainSetupFields';
+import { cleanHost, guessSplit, typeOfKind } from './domainSetup';
 
 const STAGES = [
   { id: 'preparing', label: 'Preparing' },
@@ -51,6 +53,9 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
   const [connectError, setConnectError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
   const [ownWww, setOwnWww] = useState(true);
+  const [ownType, setOwnType] = useState('root');            // Root Domain | Subdomain: sent with the request and checked against the server's classification
+  const [dnsTargets, setDnsTargets] = useState({ ipv4: null, ipv6: null, cnameTarget: null });
+  const [typedCheck, setTypedCheck] = useState({ info: null, problem: '', checking: false, mismatch: null, targetsMissing: false });
   // A domain typed into the box means "publish on my domain too"; an empty box means the Veave address only.
   const customOn = ownDomain.trim().length > 0;
   const [dnsMode, setDnsMode] = useState('manual');
@@ -74,11 +79,13 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
       }
       if (connection?.domain) {
         setOwnDomain(connection.apex && connection.kind === 'apex' ? connection.apex : connection.domain);
+        setOwnType(typeOfKind(connection.kind));
         setOwnWww(connection.includeWww !== false);
         const preference = connection.dns?.preference;
         setDnsMode(preference && preference !== 'auto' ? preference : (connection.dns?.mode === 'automatic' && connection.dns?.provider ? connection.dns.provider : 'manual'));
       } else if (!site && draft) {
         setOwnDomain(draft.ownDomain || ''); setOwnWww(draft.ownWww !== false); if (draft.dnsMode) setDnsMode(draft.dnsMode);
+        setOwnType(draft.ownType || typeOfKind(guessSplit(cleanHost(draft.ownDomain || '')).kind));
       }
       setHydrated(true);
     })();
@@ -88,14 +95,15 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
   // Remember the choices as they are made.
   useEffect(() => {
     if (!projectId || !hydrated) return;
-    writePrefs(projectId, { ownDomain, ownWww, dnsMode });
-  }, [projectId, hydrated, ownDomain, ownWww, dnsMode]);
+    writePrefs(projectId, { ownDomain, ownWww, dnsMode, ownType });
+  }, [projectId, hydrated, ownDomain, ownWww, dnsMode, ownType]);
 
   useEffect(() => {
     if (!canUseHosting) return;
     hostingService.getConfig().then((res) => {
-      const { customDomains } = res.data?.data || {};
+      const { customDomains, dns } = res.data?.data || {};
       if (customDomains) setDomainSupport({ available: Boolean(customDomains.available), reason: customDomains.reason || '' });
+      if (dns) setDnsTargets({ ipv4: dns.ipv4 || null, ipv6: dns.ipv6 || null, cnameTarget: dns.cnameTarget || null });
     }).catch(() => {});
   }, [canUseHosting]);
 
@@ -140,13 +148,13 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
   const handleConnect = async () => {
     setConnecting(true); setConnectError('');
     try {
-      await hostingService.connectDomain(projectId, typedHost, { includeWww: ownWww, dnsMode });
+      await hostingService.connectDomain(projectId, typedHost, { includeWww: ownType === 'root' && ownWww, dnsMode, domainType: ownType });
       setReloadKey((key) => key + 1);
     } catch (error) {
       setConnectError(error?.response?.data?.message || error?.response?.data?.error?.message || error?.message || 'Could not connect the domain.');
     } finally { setConnecting(false); }
   };
-  const customValid = !customOn || (ownDomain.trim().length >= 4 && domainSupport.available && autoReady);
+  const customValid = !customOn || (ownDomain.trim().length >= 4 && domainSupport.available && autoReady && !typedCheck.mismatch && !typedCheck.problem && !typedCheck.targetsMissing);
   const canPublish = Boolean(projectId) && !busy && !isPublishing && !loading && customValid && (!customOn || domainVerified);
   // "Published" means a visitor can open it: the Veave address answers, or the custom domain passed DNS and HTTPS. Never earlier.
   const domainActive = domainState?.stage === 'active';
@@ -214,29 +222,29 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
 
       {/* The two ways to publish: independent switches */}
       <div className="space-y-3" aria-label="Custom domain">
-        <section className="rounded-xl border border-[#DDE2E5] bg-zinc-50/70 p-3 space-y-2">
+        <section className="rounded-xl border border-[#DDE2E5] bg-zinc-50/70 p-3 space-y-3">
           <div className="min-w-0">
-            <h3 className="text-xs font-semibold text-zinc-800 flex items-center gap-1.5"><Globe className="w-3.5 h-3.5 text-zinc-600" /> Custom domain</h3>
-            <p className="text-[11px] text-zinc-500">Type your own domain, for example smc.saveetha.com. Veave verifies it, sets up DNS and turns on HTTPS. Leave it empty to publish without one.</p>
+            <h3 className="text-xs font-semibold text-zinc-800 flex items-center gap-1.5"><Globe className="w-3.5 h-3.5 text-zinc-600" /> Connect your own domain</h3>
+            <p className="mt-0.5 text-[11px] text-zinc-500">Add the DNS record below at your domain provider, then enter the domain. Veave checks public DNS, turns on HTTPS and publishes your site. Leave the box empty to publish without one.</p>
           </div>
           {!domainSupport.available && <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900" role="status">{domainSupport.reason}</p>}
-          <input value={ownDomain} onChange={(event) => setOwnDomain(event.target.value)} disabled={isPublishing || !domainSupport.available} spellCheck={false} autoComplete="off" placeholder="smc.saveetha.com"
-            className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-mono outline-none focus:border-zinc-900 disabled:opacity-60 disabled:cursor-not-allowed" aria-label="Your domain" />
-          {customOn && domainSupport.available && (
-            <div className="space-y-2">
-              <label className="flex items-center gap-2 text-[11px] text-zinc-600 cursor-pointer"><input type="checkbox" checked={ownWww} onChange={(event) => setOwnWww(event.target.checked)} disabled={isPublishing} /> Also connect www (root domains only)</label>
-              <DnsSetupPicker value={dnsMode} onChange={setDnsMode} onAccounts={setDnsAccounts} disabled={isPublishing} />
-              <div className="flex items-center gap-2">
-                <button type="button" onClick={handleConnect} disabled={connecting || isPublishing || !customValid || connectedHere}
-                  className="px-3.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-black text-white text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1.5">
-                  {connecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}{connectedHere ? 'Connected' : 'Connect'}
-                </button>
-                <span className="text-[11px] text-zinc-500">{domainVerified ? 'Ownership verified. You can publish now.' : connectedHere ? 'Add the DNS record shown below. Publish unlocks once Veave verifies it.' : 'Step 1: connect the domain. Step 2: publish.'}</span>
+          <DomainSetupFields type={ownType} onType={setOwnType} value={ownDomain} onValue={setOwnDomain} includeWww={ownWww} onIncludeWww={setOwnWww}
+            targets={dnsTargets} disabled={isPublishing || !domainSupport.available} onInfo={setTypedCheck}>
+            {customOn && domainSupport.available && (
+              <div className="space-y-2">
+                <DnsSetupPicker value={dnsMode} onChange={setDnsMode} onAccounts={setDnsAccounts} disabled={isPublishing} />
+                <div className="flex flex-wrap items-center gap-2">
+                  <button type="button" onClick={handleConnect} disabled={connecting || isPublishing || !customValid || connectedHere}
+                    className="px-3.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-black text-white text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1.5">
+                    {connecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}{connectedHere ? 'Connected' : dnsMode === 'manual' ? "I've added the DNS records" : 'Connect'}
+                  </button>
+                  <span className="text-[11px] text-zinc-500">{domainVerified ? 'Verified. You can publish now.' : connectedHere ? 'Veave is checking public DNS for the record above. Publish unlocks once it is verified.' : 'Step 1: connect the domain. Step 2: publish.'}</span>
+                </div>
+                {connectError && <p className="text-[11px] text-rose-700" role="alert">{connectError}</p>}
+                <p className="text-[11px] text-zinc-500">You never enter server addresses. Veave shows each step as it is confirmed; the domain counts as published only after DNS and HTTPS both work.</p>
               </div>
-              {connectError && <p className="text-[11px] text-rose-700" role="alert">{connectError}</p>}
-              <p className="text-[11px] text-zinc-500">You never enter server addresses. Veave shows each step as it is confirmed; the domain counts as published only after DNS and HTTPS both work.</p>
-            </div>
-          )}
+            )}
+          </DomainSetupFields>
         </section>
       </div>
 
@@ -352,7 +360,7 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
 
         <button
           type="button"
-          onClick={() => publish('', { subdomainEnabled: true, customDomainEnabled: customOn, ...(customOn ? { domain: ownDomain.trim(), includeWww: ownWww, dnsMode } : {}) })}
+          onClick={() => publish('', { subdomainEnabled: true, customDomainEnabled: customOn, ...(customOn ? { domain: ownDomain.trim(), includeWww: ownType === 'root' && ownWww, dnsMode, domainType: ownType } : {}) })}
           disabled={!canPublish}
           className="px-4 py-2 rounded-xl bg-zinc-900 hover:bg-black text-white text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >

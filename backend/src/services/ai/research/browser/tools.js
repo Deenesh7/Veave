@@ -93,12 +93,18 @@ function createToolbox(ctx) {
       if (session.searches.some((item) => item.query.toLowerCase() === String(query || '').trim().toLowerCase())) return { error: 'You already ran this exact search. Use a different query.' };
       session.counters.searches += 1;
       emit({ type: 'searching', query });
+      const startedAt = Date.now();
       try {
         const found = await searchWeb(session, query, { orgTokens: ctx.orgTokens });
-        session.searches.push({ query: found.query, engine: found.engine, results: found.results });
-        emit({ type: 'searched', query, results: found.results.length });
+        const ms = Date.now() - startedAt;
+        session.searches.push({ query: found.query, engine: found.engine, results: found.results, ms, tried: found.tried });
+        session.timings.searches.push({ query: found.query, engine: found.engine, ms, results: found.results.length, tried: found.tried });
+        emit({ type: 'searched', query, results: found.results.length, engine: found.engine, ms, tried: found.tried });
         return { engine: found.engine, results: found.results, searches_left: limits.maxSearches - session.counters.searches };
-      } catch (error) { return { ...fail(error), searches_left: limits.maxSearches - session.counters.searches }; }
+      } catch (error) {
+        session.timings.searches.push({ query, engine: null, ms: Date.now() - startedAt, results: 0, tried: error.tried || [], error: String(error.message).slice(0, 200) });
+        return { ...fail(error), searches_left: limits.maxSearches - session.counters.searches };
+      }
     },
 
     async open_page({ url }) {

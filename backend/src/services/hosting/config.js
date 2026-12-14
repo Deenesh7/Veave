@@ -59,6 +59,11 @@ function domainConfig() {
     // at the site's own Veave address, which only exists while the Veave subdomain is switched on.
     cnameTarget: String(process.env.PUBLISH_CNAME_TARGET || '').trim().toLowerCase() || null,
     verifyTtlMs: hours('DOMAIN_VERIFY_TTL_HOURS', 168) * 3600 * 1000,         // how long a challenge stays valid
+    // A-record routing verification: how many public resolvers must answer, how long the right answer must stay the same, and how long an
+    // earlier verified claim by the same account still counts as proof (see domainOrchestrator.pending_verification).
+    minResolvers: Math.max(1, Number.parseInt(process.env.DOMAIN_MIN_RESOLVERS, 10) || 2),
+    stableMs: Number.isFinite(Number.parseInt(process.env.DOMAIN_STABLE_MS, 10)) ? Math.max(0, Number.parseInt(process.env.DOMAIN_STABLE_MS, 10)) : 60 * 1000,
+    reverifyMs: (Math.max(0.0001, Number.parseFloat(process.env.DOMAIN_REVERIFY_DAYS)) || 30) * 24 * 3600 * 1000,
     dnsWaitMs: hours('DOMAIN_DNS_WAIT_HOURS', 72) * 3600 * 1000,              // propagation allowance
     healthIntervalMs: hours('DOMAIN_HEALTH_INTERVAL_HOURS', 6) * 3600 * 1000, // re-check of live domains
     tickMs: ms('DOMAIN_ORCHESTRATOR_INTERVAL_MS', 10000),

@@ -31,6 +31,7 @@ const KNOWN_PACKAGES = {
   'framer-motion': '^11.5.4',
   'lucide-react': '^0.400.0',
   'gsap': '^3.12.5',
+  'lottie-web': '^5.12.2',
   'clsx': '^2.1.1',
   'axios': '^1.7.7',
   'recharts': '^2.12.7',

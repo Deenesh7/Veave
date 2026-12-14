@@ -29,6 +29,8 @@ function normalizeAssetType(contentType, url = '') {
 // successfully, or the site has no more. Whatever was discovered but not captured is reported, never dropped silently.
 const ROUTE_HARD_CAP = Math.max(1, Math.min(500, Number.parseInt(process.env.CLONE_ROUTE_HARD_CAP, 10) || 150));
 const CLONE_ROUTE_LIMIT = Math.max(1, Math.min(ROUTE_HARD_CAP, Number.parseInt(process.env.CLONE_ROUTE_LIMIT, 10) || 40));
+const cloneAnimations = require('./cloneAnimations');
+const cloneVisualDiff = require('./cloneVisualDiff');
 const DEFAULT_MAX_ROUTES = CLONE_ROUTE_LIMIT;
 // Extra candidates queued beyond the limit so pages that fail (404, timeout, redirect off-site) can be replaced.
 const RESERVE_ROUTES = Math.max(0, Number.parseInt(process.env.CLONE_ROUTE_RESERVE, 10) || 20);
@@ -434,6 +436,96 @@ async function navigateForCapture(page, url, { navigationTimeout = 30000, conten
     await page.waitForTimeout(250).catch(() => {});
   }
   return { url: page.url(), status: response?.status?.() ?? null, domContentLoaded };
+}
+
+/**
+ * Readiness that does not depend on the network ever going idle (analytics and sockets keep it busy): fonts loaded, the images in or
+ * near the view decoded, and the page's height and layout unchanged over several samples. Always ends within `maxMs`.
+ */
+async function waitForStablePage(page, { maxMs = 6000, samples = 3, intervalMs = 200 } = {}) {
+  const started = Date.now();
+  await page.evaluate(() => document.fonts && document.fonts.ready).catch(() => {});
+  let last = null;
+  let stable = 0;
+  while (Date.now() - started < maxMs) {
+    const state = await page.evaluate(() => {
+      const near = [...document.images].filter((image) => { const r = image.getBoundingClientRect(); return r.bottom > -400 && r.top < innerHeight + 400 && (image.currentSrc || image.src); });
+      return { height: document.documentElement.scrollHeight, nodes: document.getElementsByTagName('*').length, pending: near.filter((image) => !image.complete).length, fonts: document.fonts ? document.fonts.status : 'loaded' };
+    }).catch(() => null);
+    if (!state) break;
+    const same = last && last.height === state.height && last.nodes === state.nodes;
+    stable = same && state.pending === 0 && state.fonts !== 'loading' ? stable + 1 : 0;
+    last = state;
+    if (stable >= samples) return { stable: true, waitedMs: Date.now() - started };
+    await page.waitForTimeout(intervalMs);
+  }
+  return { stable: false, waitedMs: Date.now() - started };
+}
+
+/**
+ * The same page measured at the tablet and phone sizes, without reloading it (the browser re-lays the page out): the sections, headings and
+ * the navigation as they look there. A page that swaps its menu for a hamburger, or goes from three columns to one, is recorded as it really does.
+ * The viewport is always put back to the desktop size. Never throws.
+ */
+async function captureResponsiveLayouts(page, desktop = { width: 1440, height: 900 }) {
+  const sizes = [['tablet', { width: 768, height: 1024 }], ['mobile', { width: 390, height: 844 }]];
+  const layouts = {};
+  try {
+    for (const [name, size] of sizes) {
+      await page.setViewportSize(size);
+      await waitForStablePage(page, { maxMs: 2500, samples: 2, intervalMs: 150 });
+      const measured = await analyzeRenderedPage(page, { maxVisualElements: 90 }).catch(() => null);
+      if (!measured) continue;
+      const menu = await page.evaluate(() => {
+        const visible = (element) => { const r = element.getBoundingClientRect(); const s = getComputedStyle(element); return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden'; };
+        const toggles = [...document.querySelectorAll('button[aria-label*="menu" i],button[class*="burger" i],button[class*="toggle" i],button[class*="menu" i],[class*="hamburger" i],[aria-controls*="menu" i],[aria-expanded]')].filter(visible).slice(0, 4);
+        const navLinks = [...document.querySelectorAll('header a[href],nav a[href]')].filter(visible).length;
+        return { menuToggleVisible: toggles.length > 0, visibleNavLinks: navLinks, horizontalOverflow: document.documentElement.scrollWidth > innerWidth + 2 };
+      }).catch(() => ({}));
+      layouts[name] = { viewport: measured.viewport, document: measured.document, sections: (measured.sections || []).slice(0, 60), headings: (measured.headings || []).slice(0, 30), visualElements: (measured.visualElements || []).slice(0, 90), ...menu };
+    }
+  } catch { /* the desktop capture stands on its own */ } finally {
+    await page.setViewportSize(desktop).catch(() => {});
+    await page.waitForTimeout(150).catch(() => {});
+  }
+  return Object.keys(layouts).length ? layouts : null;
+}
+
+/**
+ * Links that only show when a menu is opened: dropdowns and mega menus. Anchors that sit in the header/nav markup but are hidden are read
+ * directly; menus that build their links when the pointer is over them are hovered one item at a time (nothing is clicked), and the anchors
+ * that appear are collected. Never throws.
+ */
+async function discoverMenuLinks(page, { maxItems = 14, budgetMs = 8000 } = {}) {
+  const started = Date.now();
+  const found = new Map();
+  const collect = async () => {
+    const links = await page.evaluate(() => [...document.querySelectorAll('header a[href],nav a[href],[role="navigation"] a[href],[class*="menu" i] a[href],[class*="dropdown" i] a[href]')]
+      .map((a) => ({ href: a.href, text: (a.innerText || a.textContent || a.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 120) }))
+      .filter((link) => /^https?:/i.test(link.href)).slice(0, 600)).catch(() => []);
+    for (const link of links) if (!found.has(link.href)) found.set(link.href, { ...link, fromMenu: true });
+  };
+  try {
+    await collect();
+    const count = await page.evaluate(() => {
+      const items = [...document.querySelectorAll('header nav > ul > li, header nav li, nav > ul > li, [role="navigation"] > ul > li, header [aria-haspopup], nav [aria-haspopup], header [aria-expanded], nav [aria-expanded]')]
+        .filter((element) => { const r = element.getBoundingClientRect(); const s = getComputedStyle(element); return r.width > 10 && r.height > 8 && r.top < 260 && s.display !== 'none' && s.visibility !== 'hidden'; });
+      items.slice(0, 40).forEach((element, index) => element.setAttribute('data-veave-menu', String(index)));
+      return Math.min(items.length, 40);
+    }).catch(() => 0);
+    for (let index = 0; index < count && index < maxItems; index += 1) {
+      if (Date.now() - started > budgetMs) break;
+      try {
+        await page.locator(`[data-veave-menu="${index}"]`).first().hover({ timeout: 700 });
+        await page.waitForTimeout(280);
+        await collect();
+      } catch { /* an item that cannot be hovered is skipped */ }
+    }
+  } catch { /* menu discovery is optional */ } finally {
+    await page.mouse.move(0, 0).catch(() => {});
+    await page.evaluate(() => document.querySelectorAll('[data-veave-menu]').forEach((element) => element.removeAttribute('data-veave-menu'))).catch(() => {});
+  }
+  return [...found.values()];
 }
 
 async function captureViewportScreenshot(page, { quality = 82, optional = false } = {}) {
@@ -1065,7 +1157,48 @@ const TYPE_BY_EXTENSION = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jp
  * Downloads referenced images the page itself never requested (off-screen carousel slides, JS-swapped sources, hidden
  * tabs). Every hop is validated as a public address first. Returns assets in the same shape as the response listener.
  */
-async function fetchReferencedAssets(requester, urls, { validate, referer, maxBytes = 25 * 1024 * 1024, concurrency = 12, budgetMs = 120000, signal } = {}) {
+/**
+ * Downloads the videos and Lottie files the pages' animation capture found (hero and background videos, Lottie animations), within their own
+ * size limits (CLONE_MAX_VIDEO_BYTES per file, CLONE_MEDIA_BUDGET_BYTES in all) so they never use up the image and font budget.
+ * Returns assets shaped like the other captured assets; whatever does not fit is simply not shipped (the page keeps the original address).
+ */
+async function captureAnimationMedia(requester, pages, { validate, referer, signal } = {}) {
+  const number = (name, fallback) => { const value = Number.parseInt(process.env[name], 10); return Number.isFinite(value) && value > 0 ? value : fallback; };
+  const perFile = number('CLONE_MAX_VIDEO_BYTES', 8 * 1024 * 1024);
+  const total = number('CLONE_MEDIA_BUDGET_BYTES', 24 * 1024 * 1024);
+  const wanted = new Map();
+  for (const page of pages) {
+    if (page.captureStatus !== 'captured') continue;
+    for (const item of page.animations?.media || []) {
+      if (!['video', 'lottie'].includes(item.type) || !/^https?:\/\//i.test(item.src || '') || isTrackingAssetUrl(item.src)) continue;
+      const entry = wanted.get(item.src) || { pages: new Set(), items: [] };
+      entry.pages.add(page.path);
+      entry.items.push({ page: page.path, selector: item.selector, type: item.type });
+      wanted.set(item.src, entry);
+    }
+  }
+  if (!wanted.size) return [];
+  const fetched = await fetchReferencedAssets(requester, [...wanted.keys()], { validate, referer, signal, media: true, maxBytes: perFile, concurrency: 3, budgetMs: 90000 }).catch(() => []);
+  const kept = [];
+  let used = 0;
+  for (const asset of fetched.sort((a, b) => a.byteLength - b.byteLength)) {
+    if (used + asset.byteLength > total) continue;
+    used += asset.byteLength;
+    const where = wanted.get(asset.url);
+    kept.push({
+      ...asset,
+      sourceUrls: [asset.url],
+      alt: '',
+      width: null,
+      height: null,
+      pages: [...where.pages],
+      associations: where.items.map((item) => ({ page: item.page, section: null, element: null, selector: item.selector, source: item.type === 'lottie' ? 'lottie' : 'video', alt: '', title: '', srcset: '', rect: null, style: null }))
+    });
+  }
+  return kept;
+}
+
+async function fetchReferencedAssets(requester, urls, { validate, referer, maxBytes = 25 * 1024 * 1024, concurrency = 12, budgetMs = 120000, signal, media = false } = {}) {
   const found = [];
   const deadline = Date.now() + budgetMs;
   let next = 0;
@@ -1081,7 +1214,14 @@ async function fetchReferencedAssets(requester, urls, { validate, referer, maxBy
       if (!body.length || body.length > maxBytes) return;
       const declared = normalizeAssetType(response.headers()['content-type'], current);
       const extension = (new URL(current).pathname.match(/\.(\w{2,5})$/) || [])[1]?.toLowerCase();
-      const mimeType = FETCHABLE_ASSET_TYPE.test(declared) ? declared : (TYPE_BY_EXTENSION[extension] || null);
+      let mimeType = FETCHABLE_ASSET_TYPE.test(declared) ? declared : (TYPE_BY_EXTENSION[extension] || null);
+      if (!mimeType && media) {
+        // Moving media: a video file, or a Lottie animation (JSON that has layers).
+        if (/^video\/(?:mp4|webm)$/.test(declared)) mimeType = declared;
+        else if (extension === 'mp4') mimeType = 'video/mp4';
+        else if (extension === 'webm') mimeType = 'video/webm';
+        else if ((/json/.test(declared) || extension === 'json') && /"layers"\s*:/.test(body.toString('utf8', 0, Math.min(body.length, 400000)))) mimeType = 'application/json';
+      }
       if (!mimeType) return;
       found.push({ url, mimeType, byteLength: body.length, bodyBase64: body.toString('base64') });
       return;
@@ -1198,6 +1338,7 @@ async function captureWebsite(sourceUrl, { signal, maxRoutes, onlyRoutes = null,
     ignoreHTTPSErrors: true,
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
   });
+  await context.addInitScript(cloneAnimations.OBSERVER_COUNTER_SCRIPT).catch(() => {});
   const validatedHosts = new Map();
   const capturedAssets = [];
   const capturedAssetUrls = new Set();
@@ -1529,10 +1670,16 @@ async function captureWebsite(sourceUrl, { signal, maxRoutes, onlyRoutes = null,
         if (toggles.length) window.scrollTo(0, 0);
       }).catch(() => {});
       if (workerPage.url() !== urlBeforeExpansion) await workerPage.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+      await waitForStablePage(workerPage);
       const [analysis, sourceExtraction, structuredData] = await Promise.all([analyzeRenderedPage(workerPage), extractSourcePage(workerPage), extractStructuredData(workerPage)]);
       await prefetchDiscoveredAssets(workerPage, sourceExtraction.assetReferences);
       analysis.extraction = sourceExtraction.extraction;
       analysis.styles = sourceExtraction.styles;
+      // How the page moves (running animations with their keyframes, transitions, hover changes, carousels, media), measured after the scroll pass.
+      analysis.animations = await cloneAnimations.captureAnimations(workerPage);
+      if (process.env.CLONE_RESPONSIVE_CAPTURE !== '0') analysis.responsiveLayouts = await captureResponsiveLayouts(workerPage);
+      // A small picture of every outermost section, so the clone can be compared with the source section by section.
+      if (process.env.CLONE_SECTION_SHOTS !== '0') analysis.sectionShots = await cloneVisualDiff.captureSectionShots(workerPage);
       analysis.images = [...(analysis.images || []), ...(sourceExtraction.assetReferences || [])];
       const routePath = `${new URL(workerPage.url()).pathname}${new URL(workerPage.url()).search}`;
       const pageType = classifyPage({ path: routePath, title: analysis.title, headings: analysis.headings });
@@ -1554,7 +1701,8 @@ async function captureWebsite(sourceUrl, { signal, maxRoutes, onlyRoutes = null,
         document.querySelectorAll('link[rel~="next"],link[rel~="prev"],link[rel~="alternate"][hreflang]').forEach((element) => add(element.getAttribute('href'), 'Pagination', { inPagination: true }));
         return found.slice(0, 1000);
       }).catch(() => []);
-      const newlyDiscovered = [...analysis.links, ...scriptedLinks].map((link, index) => ({ ...link, _index: index }))
+      const menuLinks = process.env.CLONE_MENU_DISCOVERY === '0' ? [] : await discoverMenuLinks(workerPage);
+      const newlyDiscovered = [...analysis.links, ...scriptedLinks, ...menuLinks].map((link, index) => ({ ...link, _index: index }))
         .sort((a, b) => linkPriority(a) - linkPriority(b) || a._index - b._index);
       for (const link of newlyDiscovered) {
         const normalized = normalizeRoute(link.href, origin);
@@ -1807,7 +1955,15 @@ async function captureWebsite(sourceUrl, { signal, maxRoutes, onlyRoutes = null,
     const selectedAssets = selectCapturedAssets(capturedAssets, visibleImages);
     // Shrink and budget the assets (priority order is already the capture's ranking) before they become project files.
     const budgeted = await require('./assetBudget').budgetAssets(selectedAssets, { pageOrder: pages.filter((item) => item.captureStatus === 'captured').map((item) => item.path) });
-    const assets = prepareLocalizedAssets(budgeted.assets);
+    const mediaAssets = process.env.CLONE_CAPTURE_MEDIA === '0' ? [] : await captureAnimationMedia(context.request, pages, { validate: validateRequestUrl, referer: `${origin}/`, signal }).catch(() => []);
+    const assets = prepareLocalizedAssets([...budgeted.assets, ...mediaAssets]);
+    // Each recorded video / Lottie says where its local copy is, so the reconstruction uses it instead of the original address.
+    for (const page of pages) {
+      for (const item of page.animations?.media || []) {
+        const local = assets.find((asset) => asset.sourceUrls?.includes(item.src));
+        if (local) item.localPath = local.publicPath;
+      }
+    }
     const documentAssets = await captureLinkedDocuments(context, pages, { startIndex: assets.length, validateUrl: validatePublicUrl, signal }).catch(() => []);
     assets.push(...documentAssets);
     const missingReferences = visibleImages.filter((image) => !isFragmentArtifact(image.src || '') && !assets.some((asset) => asset.sourceUrls?.includes(image.src)));
@@ -1981,4 +2137,4 @@ async function inspectLivePage(sourceUrl, { signal, timeoutMs = 60000, inspect, 
   }
 }
 
-module.exports = { inspectLivePage, parseRobots, isRobotsDisallowed, normalizeAssetType, markDuplicatePages, dedupePlacements, fetchReferencedAssets, isFragmentArtifact, crawlUntilCaptured, CLONE_ROUTE_LIMIT, snapshotLivePage, captureLinkedDocuments, extractStructuredData, resolveRouteLimit, captureWebsite, captureViewportScreenshot, analyzeRenderedPage, extractSourcePage, prefetchDiscoveredAssets, validatePublicUrl, isPrivateAddress, normalizeRoute, prioritizeDiscoveredRoutes, selectCapturedAssets, navigateForCapture, classifyPage, linkPriority, canonicalAssetIdentity, isTrackingAssetUrl, buildSiteMap, discoverSitemapLinks };
+module.exports = { discoverMenuLinks, captureAnimationMedia, captureResponsiveLayouts, waitForStablePage, inspectLivePage, parseRobots, isRobotsDisallowed, normalizeAssetType, markDuplicatePages, dedupePlacements, fetchReferencedAssets, isFragmentArtifact, crawlUntilCaptured, CLONE_ROUTE_LIMIT, snapshotLivePage, captureLinkedDocuments, extractStructuredData, resolveRouteLimit, captureWebsite, captureViewportScreenshot, analyzeRenderedPage, extractSourcePage, prefetchDiscoveredAssets, validatePublicUrl, isPrivateAddress, normalizeRoute, prioritizeDiscoveredRoutes, selectCapturedAssets, navigateForCapture, classifyPage, linkPriority, canonicalAssetIdentity, isTrackingAssetUrl, buildSiteMap, discoverSitemapLinks };

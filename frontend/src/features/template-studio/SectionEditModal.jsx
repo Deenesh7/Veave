@@ -61,6 +61,8 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const pagePath = (store.pages || []).find((item) => item.id === activePageId)?.componentPath || '';
   const anchorLine = pageAnchorLine(payload.source, pagePath);
   const [edits, setEdits] = useState([]);
+  const [linkSel, setLinkSel] = useState(null);
+  const linkOpen = useRef(false);
   const [prompt, setPrompt] = useState('');
   const [aiTargets, setAiTargets] = useState([]);
   const [showPanel, setShowPanel] = useState(false);
@@ -161,6 +163,10 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       if (!frame.current || event.source !== frame.current.contentWindow) return;
       const data = event.data || {};
       if (data.type === 'sec-edit-change') setEdits(Array.isArray(data.edits) ? data.edits.map((item) => ({ id: Number.isInteger(item.id) ? item.id : undefined, old: String(item.old || ''), next: String(item.next || ''), source: cleanSource(item.source) })) : []);
+      if (data.type === 'sec-selection') {
+        if (data.part || data.inLink) setLinkSel({ id: data.id, part: String(data.part || '').slice(0, 500), href: String(data.href || ''), inLink: Boolean(data.inLink), old: String(data.old || ''), source: cleanSource(data.source) });
+        else if (!linkOpen.current) setLinkSel(null);
+      }
       if (data.type === 'sec-guides' && data.box) setGuideBox(data.box);
       if (data.type === 'sec-dragging') setDragging(Boolean(data.on));
       if (data.type === 'sec-edit-height') setHeight(Math.max(120, Math.min(Number(data.height) || 160, 4000)));
@@ -482,6 +488,52 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const onText = (text) => post({ type: 'apply-visual-text', text });
   const onAttr = (attr, value) => { useVisualEditorStore.getState().updateElementAttribute(attr, value); post({ type: 'apply-visual-attribute', attr, value }); };
   const onSelect = (message) => post(message);
+  // Words highlighted in a text being typed can be turned into a link (the address is saved into the page's code at once).
+  const linkAddress = (raw) => {
+    const value = String(raw || '').trim().replace(/\s+/g, '');
+    if (!value) return '';
+    if (/^[^\s@/:]+@[^\s@/:]+\.[^\s@/:]+$/.test(value)) return `mailto:${value}`;
+    if (/^\+?[\d()-]{7,}$/.test(value)) return `tel:${value}`;
+    if (/^www\./i.test(value)) return `https://${value}`;
+    return value;
+  };
+  const applyTextLink = async (rawUrl) => {
+    const target = linkSel;
+    const remove = !String(rawUrl || '').trim();
+    if (!target || (!target.part && !target.inLink) || (remove && !target.inLink) || busyAny) return false;
+    const url = linkAddress(rawUrl);
+    if (/^(?:javascript|data|vbscript):/i.test(url)) { flash('error', 'That kind of link is not allowed.'); return false; }
+    setWorking(true);
+    setProblems([]);
+    try {
+      let text = target.old;
+      if (changed.length || elementOps.length) {
+        const done = await persistManual();
+        if (done.failed.length) { setProblems(done.failed); return false; }
+        if (done.shared) { setSharedAsk({ files: done.shared, retry: () => applyTextLink(rawUrl) }); return false; }
+        text = changed.find((item) => item.id === target.id)?.next ?? text;
+      }
+      const saved = await templateSiteService.setTextLink(activeSiteId, activePageId, { text, part: target.part, url, ...(target.source ? { source: target.source } : {}) });
+      const wholeOnly = Boolean(saved?.data?.data?.wholeOnly || saved?.data?.wholeOnly);
+      setLog({ items: [], at: 0, savedAt: 0 });
+      useVisualEditorStore.setState({ selectedElement: null });
+      linkOpen.current = false;
+      setLinkSel(null);
+      startKey.current = useTemplateStudioStore.getState().previewKey;
+      useTemplateStudioStore.setState((state) => ({ previewKey: state.previewKey + 1 }));
+      useTemplateStudioStore.getState().loadRevisions?.(activePageId);
+      setRefreshing(true);
+      setReloading((n) => n + 1);
+      setUpdated(true);
+      flash('success', remove ? 'The link was removed.' : wholeOnly ? `Link saved. This text belongs to a list, so the whole item (not only the selected words) now goes to ${url}.` : `Link saved: “${(target.part || text).slice(0, 40)}” now goes to ${url}.`);
+      return true;
+    } catch (error) {
+      setProblems([{ text: 'Link', ...reason(error, 'The link could not be saved.') }]);
+      return false;
+    } finally {
+      setWorking(false);
+    }
+  };
   const reason = (error, fallback) => ({ ...formatProblemError(error), reason: serverReason(error, fallback) });
 
   // Undo / redo of a saved structural edit: the server puts back (or re-applies) exactly the files that edit changed, and refuses when
@@ -1024,7 +1076,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
               {selected?.rect && !applying && !refreshing ? (
                 isTextElement(selected) ? (
                   <div className="pointer-events-none absolute z-20" style={{ top: selected.rect.top >= 60 ? selected.rect.top - 56 : selected.rect.top + selected.rect.height + 14, left: Math.max(4, Math.min(selected.rect.left, 400)) }}>
-                    <div className="pointer-events-auto"><TextToolbar element={selected} onStyle={onStyle} onDelete={actions.onDelete} canDelete={Boolean(caps?.canDelete) && !capsLoading} disabled={busyAny} /></div>
+                    <div className="pointer-events-auto"><TextToolbar element={selected} onStyle={onStyle} onDelete={actions.onDelete} canDelete={Boolean(caps?.canDelete) && !capsLoading} disabled={busyAny} linkPart={linkSel?.part || ''} linkHref={linkSel?.inLink ? linkSel.href : null} onLinkOpen={(open) => { linkOpen.current = open; if (!open && !linkSel?.part) setLinkSel(null); }} onLink={applyTextLink} /></div>
                   </div>
                 ) : selected.tagName === 'img' ? (
                   <div className="pointer-events-none absolute z-20" style={{ top: selected.rect.top >= 60 ? selected.rect.top - 56 : selected.rect.top + 14, left: Math.max(4, selected.rect.left) }}>

@@ -33,12 +33,13 @@ const domainConnectionSchema = new mongoose.Schema({
   actionRequired: { type: mongoose.Schema.Types.Mixed, default: null },        // { type, message, records[] }
 
   verification: {
-    method: { type: String, enum: ['dns-txt', null], default: null },
+    method: { type: String, enum: ['dns-a', 'dns-txt', null], default: null }, // dns-a: the website's A record (new connections); dns-txt: connections started before that change
     nonce: { type: String, default: '' },        // bound into the challenge value together with host, user and project
     expiresAt: { type: Date, default: null },
     attempts: { type: Number, default: 0 },
     lastCheckedAt: { type: Date, default: null },
-    verifiedAt: { type: Date, default: null }
+    verifiedAt: { type: Date, default: null },
+    proofMethod: { type: String, default: null }   // why the A record counted: provider (own DNS account), dns-transition (it changed after the claim started), prior-claim
   },
   dns: {
     provider: { type: String, default: null },          // detected from the NS records, e.g. cloudflare, unknown
@@ -49,7 +50,8 @@ const domainConnectionSchema = new mongoose.Schema({
     confirmReplace: { type: Boolean, default: false },  // the user agreed to replace conflicting A/AAAA/CNAME records
     plan: { type: mongoose.Schema.Types.Mixed, default: null },
     conflicts: { type: mongoose.Schema.Types.Mixed, default: null },
-    txtWritten: { type: Boolean, default: false },       // Veave itself published the ownership TXT record
+    txtWritten: { type: Boolean, default: false },       // legacy: Veave itself published the ownership TXT record
+    proof: { type: mongoose.Schema.Types.Mixed, default: null }, // claim-time DNS snapshot and what was seen since, per hostname (see domainOrchestrator)
     checks: { type: mongoose.Schema.Types.Mixed, default: null },
     appliedAt: { type: Date, default: null },
     resolvedAt: { type: Date, default: null }

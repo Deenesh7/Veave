@@ -159,7 +159,8 @@ function buildScopedCss(sheets, { scope = '.veave-fallback', localize = (value) 
     if (seen.has(sheet.key)) continue;
     seen.add(sheet.key);
     let root;
-    try { root = postcss.parse(localize(sheet.text)); } catch { continue; }
+    // A byte-order mark at the start of a sheet is harmless alone, but once sheets are joined it sits in the middle and breaks the next rule (the icon font).
+    try { root = postcss.parse(localize(sheet.text).replace(/\uFEFF/g, '')); } catch { continue; }
     root.walkAtRules('import', (rule) => rule.remove());
     root.walkAtRules('charset', (rule) => rule.remove());
     root.walkAtRules('font-face', (rule) => {
@@ -171,13 +172,17 @@ function buildScopedCss(sheets, { scope = '.veave-fallback', localize = (value) 
           return urls.length > 0 && urls.every(isLocalUrl);
         });
         kept += sources.length;
-        decl.value = sources.join(', ');
+        // A src line with nothing left (the legacy .eot line) is removed: an empty `src:;` made the browser drop the whole @font-face.
+        if (sources.length) decl.value = sources.join(', ');
+        else decl.remove();
       });
       if (!kept) rule.remove();
     });
     root.walkDecls((decl) => {
       // A font that is not shipped (typekit, Google, custom) must fall back to something readable, not to a serif default.
-      if (/^font-family$/i.test(decl.prop) && !/\b(?:sans-serif|serif|monospace|system-ui|cursive|fantasy|inherit|initial|unset)\b|var\(/i.test(decl.value)) {
+      const insideFontFace = decl.parent?.type === 'atrule' && /^font-face$/i.test(decl.parent.name);
+      // (Never inside @font-face: its font-family is the NAME the font is registered under; adding a fallback list there made the font unusable.)
+      if (!insideFontFace && /^font-family$/i.test(decl.prop) && !/\b(?:sans-serif|serif|monospace|system-ui|cursive|fantasy|inherit|initial|unset)\b|var\(/i.test(decl.value)) {
         decl.value = `${decl.value}, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif`;
       }
       if (!/url\(/i.test(decl.value)) return;
@@ -188,6 +193,13 @@ function buildScopedCss(sheets, { scope = '.veave-fallback', localize = (value) 
       const parent = rule.parent;
       if (parent?.type === 'atrule' && /keyframes$/i.test(parent.name)) return;
       if (parent?.type === 'atrule' && /^font-face$/i.test(parent.name)) return;
+      // The page's root font size (html { font-size }) also has to stay on the real <html>: every rem in the sheet is measured from it.
+      if (!rule.__veaveRoot && /^(?:html|:root)$/i.test(rule.selector.trim())) {
+        const sizes = [];
+        rule.walkDecls(/^font-size$/i, (decl) => { sizes.push(decl.clone()); });
+        if (sizes.length) { const added = postcss.rule({ selector: 'html', nodes: sizes }); added.__veaveRoot = true; rule.after(added); }
+      }
+      if (rule.__veaveRoot) return;
       rule.selector = splitSelectors(rule.selector).map((selector) => scopeSelector(classPrefix ? prefixSelectorClasses(selector, classPrefix) : selector, scope)).join(', ');
     });
     const css = root.toString();
@@ -206,7 +218,7 @@ function revealOverrides(scope = '.veave-fallback') {
   return `
 ${scope} [data-aos], ${scope} .${CLASS_PREFIX}aos-init, ${scope} .${CLASS_PREFIX}elementor-invisible, ${scope} .${CLASS_PREFIX}wow { opacity: 1 !important; visibility: visible !important; transform: none !important; }
 ${scope} [class*="preloader"], ${scope} [class*="page-loader"], ${scope} [class*="loading-overlay"] { display: none !important; }
-${scope} *, ${scope} *::before, ${scope} *::after { animation: none !important; transition: none !important; }
+${process.env.CLONE_FREEZE_ANIMATIONS === '1' ? `${scope} *, ${scope} *::before, ${scope} *::after { animation: none !important; transition: none !important; }` : ''}
 `;
 }
 

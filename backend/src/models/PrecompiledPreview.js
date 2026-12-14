@@ -10,6 +10,7 @@ const precompiledPreviewSchema = new mongoose.Schema({
   // Fingerprint of the preview compiler that produced `html`; a stored document from an older compiler is rebuilt.
   compilerVersion: { type: String, default: '' },
   sourceUpdatedAt: { type: Date, default: null },
+  sourceRevision: { type: Number, default: null },
   status: { type: String, enum: ['ready', 'skipped', 'failed'], default: 'ready' },
   // The compiled page (1-4 MB) lives in S3 when it is configured: `htmlBlob` is its reference and `html` stays empty. Without S3 it is kept here.
   html: { type: String, default: '' },

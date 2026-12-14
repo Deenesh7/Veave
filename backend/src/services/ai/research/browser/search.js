@@ -23,12 +23,15 @@ const termsOf = (value) => String(value || '').toLowerCase().split(/[^a-z0-9]+/)
  * Search engines sometimes answer an automated, cold session with junk (unrelated or adult results). A result is kept only when it is
  * safe and mentions the organisation (or, with no organisation words, a word of the query) in its title, snippet or address.
  */
-function relevantResults(results, { query, orgTokens = [] }) {
-  const wanted = (orgTokens.length ? orgTokens : termsOf(query)).map((token) => token.toLowerCase());
+function relevantResults(results, { query, orgTokens = [], includeQueryTerms = false }) {
+  const tokens = includeQueryTerms
+    ? [...new Set([...orgTokens, ...termsOf(query)])]
+    : (orgTokens.length ? orgTokens : termsOf(query));
+  const wanted = tokens.map((token) => token.toLowerCase());
   return results.filter((item) => {
     const text = `${item.title} ${item.snippet} ${item.url}`.toLowerCase();
     if (ADULT.test(text) || ADULT.test(item.host)) return false;
-    return wanted.some((token) => text.includes(token));
+    return wanted.length ? wanted.some((token) => text.includes(token)) : true;
   });
 }
 
@@ -118,14 +121,88 @@ function normalizeQuery(query) {
   return { text: [text, ...sites.map((host) => host.replace(/\.(com|in|org|edu|net|co|ac|gov)\b/g, ' ').trim())].join(' ').replace(/\s+/g, ' ').trim(), sites };
 }
 
-async function searchWeb(session, query, { orgTokens = [], limit = 10 } = {}) {
+/** Deduplicate, classify, relevance-filter, and prioritize `site:` matches across API and browser results. */
+function finalizeResults(rawItems, { query, sites = [], orgTokens = [], limit = 10, decode = (href) => href, includeQueryTerms = false }) {
+  const seen = new Set();
+  const mapped = [];
+  for (const item of rawItems) {
+    const target = decode(item.href || item.url || '');
+    if (!target || !/^https?:\/\//i.test(target)) continue;
+    const host = hostOf(target);
+    let pathname = '/';
+    try { pathname = new URL(target).pathname; } catch { continue; }
+    const key = `${host}${pathname}`;
+    if (!host || seen.has(key)) continue;
+    seen.add(key);
+    mapped.push({
+      title: String(item.title || '').slice(0, 160),
+      url: target,
+      host,
+      tier: classifyHost(host, orgTokens),
+      snippet: String(item.snippet || '').replace(/\s+/g, ' ').slice(0, 280)
+    });
+  }
+  let relevant = relevantResults(mapped, { query, orgTokens, includeQueryTerms });
+  const primary = relevant.filter((item) => !['social', 'stock'].includes(item.tier));
+  relevant = [...primary, ...relevant.filter((item) => ['social', 'stock'].includes(item.tier))];
+  // A site: request asks for that site's pages: they come first (the rest stays, so a wrong guess of the address still gives results).
+  if (sites.length) {
+    const onSite = relevant.filter((item) => sites.some((host) => item.host === host || item.host.endsWith(`.${host}`)));
+    relevant = [...onSite, ...relevant.filter((item) => !onSite.includes(item))];
+  }
+  return { mappedCount: mapped.length, results: relevant.slice(0, limit).map((item, index) => ({ rank: index + 1, ...item })) };
+}
+
+async function searchWeb(session, query, { orgTokens = [], limit = 10, apiProviders = null } = {}) {
+  const env = session?.env ?? process.env;
+  const rawQuery = String(query || '').replace(/\s+/g, ' ').trim().slice(0, 300);
   const normalized = normalizeQuery(query);
   const q = normalized.text.slice(0, 300);
   if (!q) throw new Error('A search query is required.');
   const tried = [];
+  // Every attempt records how long it took (ms since the previous attempt), so a job shows which engine answered and where the time went.
+  let lap = Date.now();
+  const pushTried = tried.push.bind(tried);
+  tried.push = (entry) => { const now = Date.now(); const out = pushTried({ ...entry, ms: now - lap }); lap = now; return out; };
+  const allowApi = !env.RESEARCH_SEARCH_ENGINES || /\b(api|geekflare|serper|brave-api|google-cse|serpapi)\b/i.test(env.RESEARCH_SEARCH_ENGINES);
+  if (allowApi) {
+    const providers = apiProviders || require('../webResearch').API_PROVIDERS;
+    for (const provider of providers) {
+      if (!provider.enabled(env)) continue;
+      const queries = rawQuery !== q ? [rawQuery, q] : [q];
+      let bestWeak = null;
+      for (const apiQuery of queries) {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            const raw = await provider.run(apiQuery, { env, signal: session.signal });
+            const { mappedCount, results: kept } = finalizeResults(raw, {
+              query: q,
+              sites: normalized.sites,
+              orgTokens,
+              limit,
+              includeQueryTerms: true
+            });
+            const usable = kept.filter((item) => !['social', 'stock'].includes(item.tier));
+            if (usable.length >= 1) {
+              tried.push({ engine: provider.id, outcome: `${kept.length} results` });
+              return { engine: provider.id, query: q, results: kept, tried };
+            }
+            if (kept.length >= 1 && !bestWeak) bestWeak = kept;
+            tried.push({ engine: provider.id, outcome: mappedCount ? `${mappedCount} results, ${kept.length} relevant` : 'no results' });
+            if (attempt === 0) { await new Promise((resolve) => setTimeout(resolve, 600)); continue; }
+          } catch (error) {
+            if (session.signal?.aborted) throw error;
+            tried.push({ engine: provider.id, outcome: `failed: ${String(error.message).split('\n')[0].slice(0, 100)}` });
+            break;
+          }
+        }
+      }
+      if (bestWeak) return { engine: provider.id, query: q, results: bestWeak, tried };
+    }
+  }
   session.warmedEngines = session.warmedEngines || new Set();
   session.blockedEngines = session.blockedEngines || new Set();
-  for (const name of engineOrder(session.env)) {
+  for (const name of engineOrder(env)) {
     const engine = ENGINES[name];
     if (session.blockedEngines.has(name)) { tried.push({ engine: name, outcome: 'skipped (showed a CAPTCHA earlier in this job)' }); continue; }
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -148,26 +225,16 @@ async function searchWeb(session, query, { orgTokens = [], limit = 10 } = {}) {
           if (!raw.length && blocked.blocked) { const error = new Error(blocked.reason); error.blocked = true; throw error; }
           return raw;
         });
-        const seen = new Set();
-        const mapped = [];
-        for (const item of results) {
-          const target = engine.decode(item.href);
-          if (!target || !/^https?:\/\//i.test(target)) continue;
-          const host = hostOf(target);
-          const key = `${host}${new URL(target).pathname}`;
-          if (!host || seen.has(key)) continue;
-          seen.add(key);
-          mapped.push({ title: String(item.title).slice(0, 160), url: target, host, tier: classifyHost(host, orgTokens), snippet: String(item.snippet).replace(/\s+/g, ' ').slice(0, 280) });
-        }
-        let relevant = relevantResults(mapped, { query: q, orgTokens });
-        // A site: request asks for that site's pages: they come first (the rest stays, so a wrong guess of the address still gives results).
-        if (normalized.sites.length) {
-          const onSite = relevant.filter((item) => normalized.sites.some((host) => item.host === host || item.host.endsWith(`.${host}`)));
-          relevant = [...onSite, ...relevant.filter((item) => !onSite.includes(item))];
-        }
-        const kept = relevant.slice(0, limit).map((item, index) => ({ rank: index + 1, ...item }));
-        if (kept.length < 2) {
-          tried.push({ engine: name, outcome: mapped.length ? `${mapped.length} results, ${kept.length} relevant (the engine answered with unrelated results)` : 'no results' });
+        const { mappedCount, results: kept } = finalizeResults(results, {
+          query: q,
+          sites: normalized.sites,
+          orgTokens,
+          limit,
+          decode: engine.decode
+        });
+        const minKeep = normalized.sites.length ? 1 : 2;
+        if (kept.length < minKeep) {
+          tried.push({ engine: name, outcome: mappedCount ? `${mappedCount} results, ${kept.length} relevant (the engine answered with unrelated results)` : 'no results' });
           if (attempt === 0) { await new Promise((resolve) => setTimeout(resolve, 1200)); continue; }
           break;
         }

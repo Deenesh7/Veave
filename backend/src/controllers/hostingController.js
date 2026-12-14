@@ -1,14 +1,16 @@
 const hosting = require('../services/hosting/deploymentService');
 const domains = require('../services/hosting/domainService');
 const connections = require('../services/hosting/domainConnectionService');
-const { hostingConfig, customDomainSupport } = require('../services/hosting/config');
+const { hostingConfig, domainConfig, customDomainSupport } = require('../services/hosting/config');
 const { ValidationError } = require('../utils/errors');
 
 const userIdOf = (req) => String(req.user._id || req.user.id);
 
 exports.getConfig = (req, res) => {
   const { baseDomain, scheme, publicPort } = hostingConfig();
-  res.json({ success: true, data: { baseDomain, scheme, publicPort, customDomains: customDomainSupport() } });
+  // What a customer's DNS must point at (shown in the domain setup): the server address for A records and, when the operator set one, the neutral CNAME target for subdomains.
+  const dns = domainConfig();
+  res.json({ success: true, data: { baseDomain, scheme, publicPort, customDomains: customDomainSupport(), dns: { ipv4: dns.ipv4, ipv6: dns.ipv6, cnameTarget: dns.cnameTarget } } });
 };
 
 exports.checkSlug = async (req, res, next) => {
@@ -39,13 +41,13 @@ exports.publish = async (req, res, next) => {
     if (!subdomainEnabled && !customEnabled) throw new ValidationError('Turn on at least one way to publish: the Veave address or your own domain.');
     if (customEnabled && !String(body.domain || '').trim()) throw new ValidationError('Enter the domain you want to publish on.');
     // Reject a bad or already-claimed domain before any build starts.
-    if (customEnabled) await connections.assertConnectable({ projectId, userId, hostname: body.domain, move: body.move === true });
+    if (customEnabled) await connections.assertConnectable({ projectId, userId, hostname: body.domain, move: body.move === true, domainType: body.domainType });
     const deployment = await hosting.startPublish({ projectId, userId, slug: body.slug, subdomainEnabled });
     let domain = null;
     if (customEnabled) {
       // The domain workflow waits for the deployment to be live, so connecting can start right away.
       domain = await connections.connect({ projectId, userId, hostname: body.domain,
-        includeWww: body.includeWww !== false, canonical: body.canonical || 'none', confirmReplace: body.confirmReplace === true, move: body.move === true, dnsMode: body.dnsMode });
+        includeWww: body.includeWww !== false, canonical: body.canonical || 'none', confirmReplace: body.confirmReplace === true, move: body.move === true, dnsMode: body.dnsMode, domainType: body.domainType });
     } else if (body.customDomainEnabled === false) {
       // The owner switched the custom domain off: stop serving it (DNS records Veave wrote are taken back; the owner's others stay).
       await connections.disconnect({ projectId, userId }).catch(() => {});
@@ -78,7 +80,7 @@ const wrap = (fn) => async (req, res, next) => {
 
 exports.getDomain = wrap((req) => domains.getDomain(req.params.projectId, userIdOf(req)));
 exports.connectDomain = wrap((req) => connections.connect({ projectId: req.params.projectId, userId: userIdOf(req), hostname: req.body?.domain,
-  includeWww: req.body?.includeWww !== false, canonical: req.body?.canonical || 'none', confirmReplace: req.body?.confirmReplace === true, move: req.body?.move === true, dnsMode: req.body?.dnsMode }));
+  includeWww: req.body?.includeWww !== false, canonical: req.body?.canonical || 'none', confirmReplace: req.body?.confirmReplace === true, move: req.body?.move === true, dnsMode: req.body?.dnsMode, domainType: req.body?.domainType }));
 exports.checkDomain = wrap((req) => connections.check(userIdOf(req), req.query.hostname));
 exports.retryDomain = wrap((req) => connections.retry({ projectId: req.params.projectId, userId: userIdOf(req) }));
 exports.confirmDomainReplace = wrap((req) => connections.confirmReplace({ projectId: req.params.projectId, userId: userIdOf(req) }));

@@ -11,6 +11,7 @@ const clonePromptBudget = require('./clonePromptBudget');
 const { autoFix } = require('../ai/autoFix');
 const { repairStrayIdentifiers } = require('../ai/strayIdentifiers');
 const assetManifestLib = require('./assetManifest');
+const { summarizeAnimations } = require('./cloneAnimations');
 const { resolveRouteLimit } = require('./websiteCaptureService');
 const logger = require('../../utils/logger');
 const { AIResponseValidationError } = require('../../utils/errors');
@@ -37,6 +38,8 @@ const CLONE_VISUAL_FIDELITY_RULES = `SOURCE-FIRST RECONSTRUCTION RULES:
 - Preserve image rendered rectangles, aspect ratios, object-fit, object-position, and crop.
 - Preserve click behavior. When a captured image or element has link, wrap it in a real anchor using link.resolvedHref (an asset token for a downloaded document such as a PDF, a cloned route path, or the original URL), with target="_blank" rel="noopener noreferrer" for documents and external links. Never replace such a link with href="#", preventDefault, or a dead handler. Documents in the asset catalog (isDocument) are local files under /assets/documents/ and must be linked, never rendered as images.
 - Apply available assets in placement-queue order. Never reference an entry marked unavailable; remove unsupported decorative references rather than fabricating files or substituting unrelated assets.
+- ANIMATIONS (page.animations is measured from the real page): rebuild only the motion listed there, with the same duration, delay, easing, iteration count, direction and fill. Write each listed @keyframes (animations.keyframes) into src/index.css under the same name and apply it to the element named by its selector. Reproduce every listed transition (property, duration, easing) and every hover change (animations.hover: from -> to) with transition and hover: utilities. Recreate carousels with their measured speed, autoplay delay, effect and loop (animations.carousels), and play video backgrounds (animations.media) muted, looping and inline when autoplay and loop are set, using the media item's localPath (a downloaded copy) as the video src whenever it has one, and the poster as the poster image. A Lottie item with a localPath is played with the lottie-web package (add "lottie-web" to package.json dependencies) from that local .json file. Scroll reveals (animations.scrollReveal) use IntersectionObserver with the listed type, duration and delay. Script-driven motion: when animations.gsap is present, recreate its tweens with gsap (and its scrollTriggers with gsap/ScrollTrigger, same trigger, start, end and scrub) using the listed selector, duration, delay, easing and values; when animations.libraries lists Framer Motion, use framer-motion for the same motion; a parallax or pinned section is a scrollTrigger with scrub. Do NOT add any animation, fade-in or hover effect that is not listed; if animations is empty or missing, add no motion.
+- RESPONSIVE LAYOUTS (page.responsiveLayouts): the page was measured at 768px (tablet) and 390px (mobile). Match those section sizes, column counts and the menu behavior (menuToggleVisible, visibleNavLinks) with md:/max-md: variants; do not just shrink the desktop layout.
 - Reconstruct responsive behavior from extracted media queries and mobile computed styles. Never invent a generic mobile stack.
 - Screenshots, when available, are optional verification evidence only and must never replace or contradict extracted source information.
 - Before finishing, compare typography, colors, hierarchy, section count, dimensions, spacing, wrapping, navigation, and footer against the extracted source package.
@@ -215,6 +218,8 @@ function compactClonePageAnalysis(page = {}) {
     } : null,
     styles: page.styles ? trimCloneStyles(page.styles) : null,
     responsive: page.responsive,
+    animations: summarizeAnimations(page.animations),
+    responsiveLayouts: page.responsiveLayouts ? Object.fromEntries(Object.entries(page.responsiveLayouts).map(([name, layout]) => [name, { viewport: layout.viewport, document: layout.document, menuToggleVisible: layout.menuToggleVisible, visibleNavLinks: layout.visibleNavLinks, sections: (layout.sections || []).slice(0, 30), headings: (layout.headings || []).slice(0, 12) }])) : undefined,
     images: (page.images || []).filter((image) => image.localPath || String(image.src || '').startsWith('__VEAVE_CLONE_ASSET_')).slice(0, 150),
     assetQueue: (page.assetQueue || []).slice(0, 300),
     repairDiagnostics: page.repairDiagnostics

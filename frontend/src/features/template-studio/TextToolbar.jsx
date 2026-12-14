@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ImagePlus, Maximize2, Minimize2, Square, Circle, AlignCenter, AlignLeft, AlignRight, Bold, ChevronDown, Italic, Minus, PenLine, Plus, Trash2 } from 'lucide-react';
+import { ImagePlus, Maximize2, Minimize2, Square, Circle, AlignCenter, AlignLeft, AlignRight, Bold, ChevronDown, Italic, Link2, Minus, PenLine, Plus, Trash2, X } from 'lucide-react';
 import { useTemplateStudioStore } from '../../store/templateStudioStore';
 import { Thumb, pathInCode } from './ImageChangeModal';
 import { useVisualEditorStore } from '../visual-editor/visualEditorStore';
@@ -17,9 +17,18 @@ const btn = 'inline-flex h-8 w-8 items-center justify-center rounded-md text-zin
 const on = 'bg-white !text-zinc-900 hover:!bg-white';
 
 /** The floating bar over a selected text on the canvas: font, size, bold, italic, alignment, colour and delete. */
-export default function TextToolbar({ element, onStyle, onDelete, canDelete, disabled }) {
+export default function TextToolbar({ element, onStyle, onDelete, canDelete, disabled, linkPart = '', linkHref = null, onLink, onLinkOpen }) {
   const { updateElementStyle } = useVisualEditorStore();
   const [palette, setPalette] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const [url, setUrl] = useState('');
+  const [sending, setSending] = useState(false);
+  const toggleLink = (open) => { setLinking(open); onLinkOpen?.(open); setUrl(open && linkHref ? linkHref : ''); };
+  const submitLink = async (remove = false) => {
+    if ((!remove && !url.trim()) || sending || !onLink) return;
+    setSending(true);
+    try { if (await onLink(remove ? '' : url)) toggleLink(false); } finally { setSending(false); }
+  };
   const styles = element.computedStyles || {};
   const set = (prop, value) => { updateElementStyle(prop, value); onStyle(prop, value); };
   const size = Math.round(parseFloat(styles.fontSize) || 16);
@@ -56,8 +65,19 @@ export default function TextToolbar({ element, onStyle, onDelete, canDelete, dis
           <input type="color" value={color} disabled={disabled} onChange={(event) => set('color', event.target.value)} aria-label="Pick any colour" className="sr-only" />
         </label>
         <span className="mx-1 h-5 w-px bg-white/15" />
+        <button type="button" title={linkHref ? 'Edit or remove this link' : linkPart || linking ? 'Add a link to the selected words' : 'Double-click the text and select the words to link'} aria-label="Link" aria-pressed={linking} disabled={disabled || !onLink || (!linkPart && linkHref === null && !linking)} onClick={() => toggleLink(!linking)} className={`${btn} ${linking ? on : ''}`}><Link2 className="h-4 w-4" /></button>
+        <span className="mx-1 h-5 w-px bg-white/15" />
         <button type="button" title="Delete" aria-label="Delete" disabled={disabled || !canDelete} onClick={onDelete} className={btn}><Trash2 className="h-4 w-4" /></button>
       </div>
+      {linking ? (
+        <form className="flex items-center gap-2 rounded-xl bg-[#1E1D1B] p-2 shadow-xl" onSubmit={(event) => { event.preventDefault(); submitLink(); }}>
+          <span className="max-w-[9rem] truncate rounded-md bg-white/10 px-2 py-1 text-xs text-zinc-200" title={linkPart}>{linkPart ? `“${linkPart}”` : linkHref ? 'This link' : 'Selected words'}</span>
+          <input autoFocus type="text" value={url} disabled={disabled || sending} onChange={(event) => setUrl(event.target.value)} placeholder="https://…, /page, mailto:, tel:" aria-label="Link address" className="h-8 w-56 rounded-md border border-white/20 bg-transparent px-2 text-sm text-white placeholder:text-zinc-500 focus:outline-none" />
+          <button type="submit" disabled={disabled || sending || !url.trim() || (!linkPart && linkHref === null)} className="h-8 rounded-md bg-white px-3 text-sm font-medium text-zinc-900 disabled:opacity-40">{sending ? 'Saving…' : 'Apply'}</button>
+          {linkHref !== null ? <button type="button" disabled={disabled || sending} onClick={() => submitLink(true)} className="h-8 rounded-md border border-white/30 px-3 text-sm text-white hover:bg-white/10 disabled:opacity-40">Remove link</button> : null}
+          <button type="button" aria-label="Cancel link" onClick={() => toggleLink(false)} className={btn}><X className="h-4 w-4" /></button>
+        </form>
+      ) : null}
       {palette ? (
         <div className="ml-auto flex items-center gap-2 rounded-xl bg-[#1E1D1B] p-2 shadow-xl">
           {COLORS.map((hex) => (

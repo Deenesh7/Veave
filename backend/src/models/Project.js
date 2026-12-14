@@ -149,6 +149,11 @@ projectSchema.post('findOneAndUpdate', async function syncFilesAfterUpdate(doc) 
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn('[Project] ProjectFile sync (update) failed:', err.message);
+    if (this.getOptions?.()?.syncProjectFilesStrict) {
+      err.projectFileSyncFailed = true;
+      err.updatedRevision = doc.revision;
+      throw err;
+    }
   }
 });
 

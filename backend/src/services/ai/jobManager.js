@@ -2776,12 +2776,14 @@ class JobManager {
             const target = Math.min(1, Math.max(0, Number.parseFloat(process.env.CLONE_MIN_FIDELITY) || 0.9));
             job.stepName = 'Measuring how closely the clone matches the original...';
             await saveJob();
-            let fidelity = await measureCloneFidelity(updatedFiles, cloneCapture, { signal: validationController.signal });
+            let fidelity = await measureCloneFidelity(updatedFiles, cloneCapture, { signal: validationController.signal, responsive: process.env.CLONE_RESPONSIVE_FIDELITY !== '0' });
             // When not one picture of any page is recognised, the picture measurement is not working (the pictures are shown, but not matched to the
             // originals): it must not mark every page as weak, which made the AI rebuild every page for hours without ever being able to improve it.
             const picturesMeasured = !(fidelity.images === 0 && fidelity.perPage.some((page) => page.expectedImages >= 3));
             if (!picturesMeasured) logger.warn(`Job ${jobId} fidelity: no picture of any page was recognised, so pictures are left out of the page scores.`);
-            const score = (page) => Math.min(page.expectedWords ? page.text : 1, picturesMeasured && page.expectedImages >= 3 ? page.images : 1, page.expectedColors >= 3 ? page.colors : 1);
+            const layoutGate = process.env.CLONE_LAYOUT_FIDELITY !== '0';
+            // The layout counts too (page height, header, section heights, heading size, font): right words in the wrong layout is not a match.
+            const score = (page) => Math.min(page.expectedWords ? page.text : 1, picturesMeasured && page.expectedImages >= 3 ? page.images : 1, page.expectedColors >= 3 ? page.colors : 1, layoutGate && typeof page.layout === 'number' ? page.layout : 1, layoutGate && typeof page.sectionAverage === 'number' ? Math.min(1, page.sectionAverage + 0.1) : 1);
             // The pages that match the original least are recreated first, and only so many (and for so long): the rest keep what the build made.
             const maxRecreatedPages = Math.max(0, Number.parseInt(process.env.CLONE_FIDELITY_MAX_PAGES, 10) || 6);
             const recreateBudgetMs = (Number.parseInt(process.env.CLONE_FIDELITY_MAX_MINUTES, 10) || 45) * 60 * 1000;
@@ -2803,7 +2805,10 @@ class JobManager {
                 const before = fidelity.perPage.find((page) => page.path === route);
                 if (!stage || !before) continue;
                 const pct = (value) => `${(value * 100).toFixed(0)}%`;
-                const diagnostics = `Content coverage: the rendered ${route} matches the real page only ${pct(score(before))} (words ${pct(before.text)}, pictures ${pct(before.images)}, colours ${pct(before.colors)}); at least ${pct(target)} is required. Rebuild the page from the captured source: include every heading, paragraph, list and link text exactly, every listed local image, and the captured colours and backgrounds.`;
+                const layoutNote = before.layoutProblems?.length ? ` Layout differs from the original: ${before.layoutProblems.slice(0, 6).map((item) => `${item.part} should be ${item.expected} but is ${item.rendered}`).join('; ')}. Fix exactly those parts and keep the rest.` : '';
+                const weakSectionNote = before.weakSections?.length ? ` These sections look different from the original (compared as pictures): ${before.weakSections.slice(0, 6).map((item) => `section ${item.index + 1}${item.heading ? ` ("${item.heading}")` : ''} ${item.missing ? 'is missing' : `matches only ${pct(item.score)}`}`).join('; ')}. Change ONLY these sections; every other section already matches and must stay exactly as it is.` : '';
+                const responsiveNote = before.responsive ? Object.entries(before.responsive).filter(([, item]) => item.problems?.length).map(([name, item]) => ` At ${name} size: ${item.problems.slice(0, 3).map((problem) => `${problem.part} should be ${problem.expected} but is ${problem.rendered}`).join('; ')}.`).join('') : '';
+                const diagnostics = `Content coverage: the rendered ${route} matches the real page only ${pct(score(before))} (words ${pct(before.text)}, pictures ${pct(before.images)}, colours ${pct(before.colors)}${typeof before.layout === 'number' ? `, layout ${pct(before.layout)}` : ''}); at least ${pct(target)} is required.${layoutNote}${weakSectionNote}${responsiveNote} Rebuild the page from the captured source: include every heading, paragraph, list and link text exactly, every listed local image, and the captured colours and backgrounds.`;
                 job.stepName = `Recreating ${route} to match the real page (${pct(score(before))} -> ${pct(target)})...`;
                 await saveJob();
                 const snapshot = updatedFiles;
@@ -2811,7 +2816,9 @@ class JobManager {
                   await runStageQueue([{ ...stage, page: { ...stage.page, repairDiagnostics: diagnostics }, phase: 'page' }]);
                   const after = (await measureCloneFidelity(updatedFiles, cloneCapture, { signal: validationController.signal, routes: [route] })).perPage[0];
                   logger.info(`Job ${jobId} AI recreation of ${route}: ${pct(score(before))} -> ${after ? pct(score(after)) : 'n/a'}${after?.error ? ` (${after.error})` : ''}`);
-                  if (after && !after.error && score(after) >= score(before)) {
+                  const regressed = (after?.sectionScores || []).filter((item) => { const was = (before.sectionScores || []).find((entry) => entry.index === item.index); return was && !was.weak && item.score < was.score - 0.08; });
+                  if (regressed.length) logger.info(`Job ${jobId} AI recreation of ${route} changed sections that already matched (${regressed.map((item) => item.index + 1).join(', ')}); it is not kept.`);
+                  if (after && !after.error && !regressed.length && score(after) >= score(before)) {
                     aiRecreated.push(route);
                     Object.assign(before, after);
                     if (score(after) >= target) weak.splice(weak.indexOf(route), 1);
@@ -3313,7 +3320,7 @@ class JobManager {
       // Slideshows of a captured website lose their script, so every slide shows at once, stacked. Give them one-slide-at-a-time back.
       if (process.env.CAPTURED_SLIDESHOWS !== '0') {
         try {
-          const slideshows = capturedSlideshows.ensureCapturedSlideshows(updatedFiles, { clone: Boolean(cloneCapture) || sourceRefreshService.isCloneProvenance(project?.provenance) });
+          const slideshows = capturedSlideshows.ensureCapturedSlideshows(updatedFiles, { clone: Boolean(cloneCapture) || sourceRefreshService.isCloneProvenance(project?.provenance), autoplayMs: capturedSlideshows.measuredAutoplayMs(cloneCapture?.pages || []) });
           if (slideshows.applied) { updatedFiles = slideshows.files; logger.info(`Job ${jobId} added the slideshow runtime for the captured pages.`); }
         } catch (slideError) { logger.warn(`Job ${jobId} slideshow runtime skipped: ${slideError.message}`); }
       }

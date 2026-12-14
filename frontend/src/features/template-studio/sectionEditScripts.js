@@ -443,6 +443,25 @@ export function sectionEditScript() {
   });
   function height() { window.parent.postMessage({ type: 'sec-edit-height', height: Math.ceil(window.__secNatural ? window.__secNatural(root) : root.getBoundingClientRect().height) }, '*'); }
   root.addEventListener('input', report);
+  // The words highlighted inside a text being typed, so the studio can turn just those into a link.
+  var lastPick = '';
+  document.addEventListener('selectionchange', function () {
+    var s = window.getSelection();
+    var node = s && s.anchorNode;
+    var host = node ? (node.nodeType === 1 ? node : node.parentElement) : null;
+    host = host && host.closest ? host.closest('[data-studio-edit]') : null;
+    var msg = { type: 'sec-selection', id: -1, part: '' };
+    if (host && host.hasAttribute('data-studio-typing') && items[Number(host.getAttribute('data-studio-edit'))]) {
+      var idx = Number(host.getAttribute('data-studio-edit'));
+      var part = s.isCollapsed || !host.contains(s.focusNode) ? '' : norm(s.toString());
+      var anchor = host.closest('a');
+      msg = { type: 'sec-selection', id: idx, part: part, href: anchor ? anchor.getAttribute('href') || '' : '', inLink: !!anchor, text: norm(host.textContent), old: items[idx].old, source: items[idx].source };
+    }
+    var key = msg.id + '|' + msg.part + '|' + (msg.href || '');
+    if (key === lastPick) return;
+    lastPick = key;
+    window.parent.postMessage(msg, '*');
+  });
   root.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
   window.addEventListener('load', function () { height(); setTimeout(height, 600); });
   window.addEventListener('resize', height);
@@ -508,13 +527,14 @@ export function sectionVisualScript() {
         if (r.width > 0 && r.height > 0) solids.push({ left: r.left + window.scrollX, top: r.top + window.scrollY, width: r.width, height: r.height, radius: Math.min(parseFloat(cs.borderTopLeftRadius) || 0, r.height / 2) });
       });
       var rr = root.getBoundingClientRect();
-      window.parent.postMessage({ type: 'sec-guides', box: { left: b.left + window.scrollX, top: b.top + window.scrollY, width: b.right - b.left, height: b.bottom - b.top, full: document.documentElement.clientWidth, rootTop: rr.top + window.scrollY, rootHeight: rr.height, solids: solids } }, '*');
+      var pd = L.paddingBox(L.mainContainer() || root.firstElementChild || root);
+      window.parent.postMessage({ type: 'sec-guides', box: { pad: { left: pd.left + window.scrollX, top: pd.top + window.scrollY, width: pd.right - pd.left, height: pd.bottom - pd.top }, left: b.left + window.scrollX, top: b.top + window.scrollY, width: b.right - b.left, height: b.bottom - b.top, full: document.documentElement.clientWidth, rootTop: rr.top + window.scrollY, rootHeight: rr.height, solids: solids } }, '*');
     });
   }
   // The column edges of the guide (the same maths as the overlay), for "snap to columns".
   function guideColumns() {
-    var b = snapCfg.square ? { left: -window.scrollX, right: document.documentElement.clientWidth - window.scrollX } : guideBox();
-    var n = Math.max(1, Math.min(b.right - b.left < 600 ? 8 : 24, snapCfg.cols || 12)); var gut = snapCfg.gutter === undefined ? 20 : snapCfg.gutter; var m = snapCfg.margin || (snapCfg.square ? Math.round((b.right - b.left) * 0.04) : 0);
+    var b = guideBox();
+    var n = Math.max(1, Math.min(b.right - b.left < 600 ? 8 : 24, snapCfg.cols || 12)); var gut = snapCfg.gutter === undefined ? 20 : snapCfg.gutter; var m = snapCfg.margin || 0;
     var inner = (b.right - b.left) - 2 * m; if (inner <= 0) return [];
     var cw = (inner - gut * (n - 1)) / n; var out = [];
     for (var i = 0; i < n; i += 1) { var l = b.left + m + i * (cw + gut); out.push(l, l + cw); }
@@ -906,15 +926,16 @@ export function sectionVisualScript() {
   // The cells of the grid the studio shows while dragging, in the frame's viewport coordinates: where each column starts, and the row pitch.
   function gridCells() {
     var square = !!snapCfg.square;
-    var b = square ? { left: -window.scrollX, right: document.documentElement.clientWidth - window.scrollX } : guideBox();
+    var b = guideBox();
+    var pad = L.paddingBox(L.mainContainer() || root.firstElementChild || root);
     var n = Math.max(1, Math.min(b.right - b.left < 600 ? 8 : 24, snapCfg.cols || 12)); var gut = snapCfg.gutter === undefined ? 20 : snapCfg.gutter;
-    var m = snapCfg.margin || (square ? Math.round((b.right - b.left) * 0.04) : 0);
+    var m = snapCfg.margin || 0;
     var inner = (b.right - b.left) - 2 * m; if (inner <= 0) return null;
     var cw = (inner - gut * (n - 1)) / n; var starts = [];
+    // One cell column in each side margin (the space between the section's edge and its content), when there is room for it.
     for (var i = 0; i < n; i += 1) starts.push(b.left + m + i * (cw + gut));
     var row = square ? cw : Math.max(8, snapCfg.rowSize || 40); var gap = square ? gut : Math.min(16, Math.max(4, Math.round(gut / 2)));
-    var origin = square ? root.getBoundingClientRect().top : guideBox().top;
-    return { starts: starts, pitch: row + gap, origin: origin };
+    return { starts: starts, pitch: row + gap, origin: pad.top };
   }
   function nearest(list, v) { var best = list[0]; for (var i = 1; i < list.length; i += 1) { if (Math.abs(list[i] - v) < Math.abs(best - v)) best = list[i]; } return best; }
   function absoluteSnap(gx, gy, w, h) {

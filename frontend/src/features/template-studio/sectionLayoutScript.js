@@ -437,7 +437,7 @@ export function sectionLayoutScript() {
   // The box a freely placed element is measured from and kept inside: its positioned ancestor within the section (else its parent).
   function hostOf(el) { var a = el.offsetParent; return a && a !== root && root.contains(a) ? a : boxParent(el); }
   function planAbsolute(el, start, dx, dy) {
-    var host = hostOf(el); var box = contentBox(host);
+    var host = hostOf(el); var box = paddingBox(host);
     var nx = start.left + dx; var ny = start.top + dy;
     if (box.right - box.left >= start.width) nx = Math.max(box.left, Math.min(box.right - start.width, nx));
     if (box.bottom - box.top >= start.height) ny = Math.max(box.top, Math.min(box.bottom - start.height, ny));

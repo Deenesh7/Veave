@@ -13,6 +13,22 @@ const { invalidateSite } = require('./staticServer');
 
 const conflict = (message) => new AppError(message, 409);
 
+/**
+ * The owner chose Root Domain or Subdomain in the publish screen. The server classifies the name itself (domainValidation.classifyHostname);
+ * the two must agree, so the DNS record the owner was shown is the one this connection really needs.
+ */
+function assertDomainType(target, domainType) {
+  if (domainType === undefined || domainType === null || domainType === '') return;
+  if (!['root', 'subdomain'].includes(domainType)) throw new ValidationError('Choose Root Domain or Subdomain.');
+  const kind = domainType === 'root' ? 'apex' : 'subdomain';
+  if (target.kind === kind) return;
+  throw new ValidationError(kind === 'apex'
+    ? `${target.hostname} is a subdomain of ${target.apex}. Choose Subdomain, or enter ${target.apex} to connect the root domain.`
+    : (target.typedWww
+      ? `${target.apex} with www is connected as a root domain (the root and www together). Choose Root Domain.`
+      : `${target.hostname} is a root domain. Choose Root Domain, or enter a subdomain such as blog.${target.hostname}.`));
+}
+
 // Starts a worker pass immediately so the user sees progress without waiting for the next scheduler tick. Tests (and
 // operators who want only the scheduler) can switch it off; the durable loop does the same work either way.
 const kick = (connectionId, deps) => (process.env.DOMAIN_ORCHESTRATOR_AUTORUN === 'false'
@@ -35,7 +51,7 @@ function normalizeDnsMode(value) {
 
 const STEPS = [
   { key: 'validating_request', label: 'Validating domain' },
-  { key: 'pending_verification', label: 'Verifying ownership' },
+  { key: 'pending_verification', label: 'Verifying DNS A record' },
   { key: 'configuring_dns', label: 'Configuring DNS' },
   { key: 'dns_pending', label: 'DNS propagation' },
   { key: 'deploying', label: 'Publishing website' },
@@ -54,9 +70,17 @@ function stepDetail(connection, key, state) {
   if (state === 'pending') return null;
   switch (key) {
     case 'validating_request': return state === 'done' ? 'The domain name is valid.' : null;
-    case 'pending_verification':
-      if (state === 'done') return 'The ownership TXT record was found in public DNS.';
-      return automatic ? `Veave wrote the TXT record at ${where}; waiting for it to appear in public DNS.` : 'Waiting for you to add the TXT record at your DNS provider.';
+    case 'pending_verification': {
+      if (connection.verification?.method === 'dns-txt') {
+        if (state === 'done') return 'The ownership TXT record was found in public DNS.';
+        return automatic ? `Veave wrote the TXT record at ${where}; waiting for it to appear in public DNS.` : 'Waiting for you to add the TXT record at your DNS provider.';
+      }
+      const how = { provider: `through your ${where} account`, 'dns-transition': 'because the record appeared after this request started', 'prior-claim': 'from an earlier verified connection of your account' }[connection.verification?.proofMethod] || '';
+      if (state === 'done') return `The A record points at Veave on every public DNS server checked${how ? `, and control of the domain was confirmed ${how}` : ''}.`;
+      const bad = (connection.dns?.checks || []).filter((check) => !check.ok).map((check) => check.problem).filter(Boolean);
+      if (automatic) return bad[0] || `Veave is setting the A record at ${where} and checking public DNS.`;
+      return bad[0] || 'Waiting for you to add the A record shown below at your DNS provider.';
+    }
     case 'configuring_dns':
       if (state === 'done') return automatic ? `Records were set at ${where} and read back to confirm.` : 'You added the records.';
       if (automatic) return `Veave is changing the records at ${where}.`;
@@ -84,7 +108,7 @@ function progressSteps(connection) {
   if (connection.stage === 'verified') {
     return STEPS.map((step, index) => {
       const state = index < 2 ? 'done' : index === 2 ? 'action_required' : 'pending';
-      return { key: step.key, label: step.label, state, detail: index === 2 ? 'Ownership is verified. Press Publish Project to build the site and get the DNS record for it.' : stepDetail(connection, step.key, state) };
+      return { key: step.key, label: step.label, state, detail: index === 2 ? 'The A record is verified and the domain is connected to this project. Press Publish Project to build the site and take it live.' : stepDetail(connection, step.key, state) };
     });
   }
   return STEPS.map((step, index) => {
@@ -100,7 +124,7 @@ function headline(connection) {
   if (connection.stage === 'failed') return 'Publishing failed';
   if (connection.status === 'action_required') return 'Action required';
   return {
-    validating_request: 'Validating domain', pending_verification: 'Verifying ownership', verified: 'Ownership verified. Publish to continue', configuring_dns: 'Configuring DNS',
+    validating_request: 'Validating domain', pending_verification: 'Verifying DNS A record', verified: 'Domain connected. Publish to continue', configuring_dns: 'Configuring DNS',
     dns_pending: 'Waiting for DNS to update', deploying: 'Publishing website', configuring_routing: 'Routing your domain', ssl_pending: 'Configuring HTTPS', checking_health: 'Checking website availability'
   }[connection.stage] || 'Working';
 }
@@ -114,8 +138,8 @@ function publicView(connection) {
     hostnames: doc.hostnames, stage: doc.stage, state: doc.status, headline: headline(doc), steps: progressSteps(doc),
     url: doc.stage === 'active' || doc.ssl?.status === 'active' ? `https://${(doc.canonical === 'www' && doc.includeWww ? `www.${doc.apex}` : doc.kind === 'apex' ? doc.apex : doc.hostname)}/` : null,
     action: doc.actionRequired ? { type: doc.actionRequired.type, message: doc.actionRequired.message, records: doc.actionRequired.records || [], conflicts: doc.actionRequired.conflicts || [], observed: doc.actionRequired.observed || null } : null,
-    verification: { method: doc.verification?.method, expiresAt: doc.verification?.expiresAt, verifiedAt: doc.verification?.verifiedAt, attempts: doc.verification?.attempts },
-    dns: { provider: doc.dns?.provider, mode: doc.dns?.mode, preference: doc.dns?.preference || 'auto', checks: (doc.dns?.checks || []).map(({ hostname, ok, problem }) => ({ hostname, ok, problem })), conflicts: doc.dns?.conflicts || null, appliedAt: doc.dns?.appliedAt, resolvedAt: doc.dns?.resolvedAt },
+    verification: { method: doc.verification?.method, expiresAt: doc.verification?.expiresAt, verifiedAt: doc.verification?.verifiedAt, attempts: doc.verification?.attempts, proofMethod: doc.verification?.proofMethod || null, routingVerified: Boolean(doc.verification?.verifiedAt && doc.verification?.method === 'dns-a') },
+    dns: { provider: doc.dns?.provider, mode: doc.dns?.mode, preference: doc.dns?.preference || 'auto', checks: (doc.dns?.checks || []).map(({ hostname, ok, problem, state, resolvers, responded, asked }) => ({ hostname, ok, problem, state: state || null, resolvers: resolvers || null, responded: responded ?? null, asked: asked ?? null })), conflicts: doc.dns?.conflicts || null, appliedAt: doc.dns?.appliedAt, resolvedAt: doc.dns?.resolvedAt },
     ssl: { status: doc.ssl?.status, issuer: doc.ssl?.issuer, expiresAt: doc.ssl?.expiresAt, error: doc.ssl?.error },
     // DNS and HTTPS for every address on its own. An address is "served" only when both are confirmed for that address.
     hostStatus: (doc.hostnames || []).map((hostname) => {
@@ -155,7 +179,7 @@ async function check(userId, hostnameInput, { providers = require('./dnsProvider
   const provider = await providers.detectProvider(target.apex).catch(() => ({ id: 'unknown', label: 'your DNS provider', found: false }));
   const access = await providers.resolveAdapter(target.apex, { provider }).catch(() => ({ authorized: false }));
   return {
-    hostname: target.hostname, apex: target.apex, kind: target.kind,
+    hostname: target.hostname, apex: target.apex, kind: target.kind, label: target.label, typedWww: Boolean(target.typedWww),
     available: !taken, connectedToYou: Boolean(taken && String(taken.userId) === String(userId)),
     reason: taken ? 'This domain is already connected to a project.' : null,
     dns: { provider: provider.id, providerLabel: provider.label, automatic: Boolean(access.authorized) }
@@ -167,12 +191,13 @@ async function check(userId, hostnameInput, { providers = require('./dnsProvider
  * `move` lets the same user transfer a verified domain from another of their own projects.
  */
 /** Everything that can reject a domain request, with no side effects (used to fail BEFORE a publish is started). */
-async function assertConnectable({ projectId, userId, hostname: input, move = false }) {
+async function assertConnectable({ projectId, userId, hostname: input, move = false, domainType = null }) {
   assertSupported();
   await ownedProject(projectId, userId);
   const parsed = normalizeHostname(input);
   if (!parsed.ok) throw new ValidationError(parsed.error);
   const target = classifyHostname(parsed.hostname);
+  assertDomainType(target, domainType);
   const hostnames = servedHostnames(target, { includeWww: true });
   const holder = await DomainConnection.findOne({ hostnames: { $in: hostnames }, claimed: true, live: true, projectId: { $ne: projectId } }).select('userId').lean();
   if (holder && (String(holder.userId) !== String(userId) || !move)) {
@@ -183,13 +208,14 @@ async function assertConnectable({ projectId, userId, hostname: input, move = fa
   return target;
 }
 
-async function connect({ projectId, userId, hostname: input, includeWww = true, canonical = 'none', confirmReplace = false, move = false, dnsMode = 'auto', deps = null }) {
+async function connect({ projectId, userId, hostname: input, includeWww = true, canonical = 'none', confirmReplace = false, move = false, dnsMode = 'auto', domainType = null, deps = null }) {
   assertSupported();
   await ownedProject(projectId, userId);
   const preference = normalizeDnsMode(dnsMode);
   const parsed = normalizeHostname(input);
   if (!parsed.ok) throw new ValidationError(parsed.error);
   const target = classifyHostname(parsed.hostname);
+  assertDomainType(target, domainType);
   if (!['none', 'apex', 'www'].includes(canonical)) throw new ValidationError('Invalid canonical host choice.');
   const wantWww = target.kind === 'apex' ? Boolean(includeWww || target.typedWww) : false;
   const hostnames = servedHostnames(target, { includeWww: wantWww });
@@ -222,7 +248,7 @@ async function connect({ projectId, userId, hostname: input, includeWww = true, 
   const connection = new DomainConnection({
     userId, projectId, siteId: site?._id || null, hostname: target.hostname, apex: target.apex, kind: target.kind,
     includeWww: wantWww, canonical: effectiveCanonical, hostnames,
-    verification: { method: 'dns-txt', nonce: verification.newNonce(), expiresAt: new Date(Date.now() + domainConfig().verifyTtlMs) },
+    verification: { method: 'dns-a', nonce: verification.newNonce(), expiresAt: new Date(Date.now() + domainConfig().verifyTtlMs) },
     dns: { confirmReplace: Boolean(confirmReplace), preference },
     history: [{ at: new Date(), stage: 'validating_request', level: 'info', message: `Connecting ${target.hostname}` }]
   });
@@ -260,11 +286,20 @@ async function retry({ projectId, userId, deps = null }) {
   if (connection.failure && connection.failure.recoverable === false) throw conflict(connection.failure.message || 'This connection cannot be retried. Disconnect it and start again.');
   const failedAt = connection.failure?.stage && connection.failure.stage !== 'failed' ? connection.failure.stage : 'pending_verification';
   const resumeAt = ['validating_request', 'pending_verification'].includes(failedAt) ? 'pending_verification' : failedAt;
+  const wasLegacy = connection.verification.method === 'dns-txt';
+  const expiredBefore = Boolean(connection.verification.expiresAt && connection.verification.expiresAt < new Date());
   if (resumeAt === 'pending_verification' || (connection.verification.expiresAt && connection.verification.expiresAt < new Date())) {
     connection.verification.nonce = verification.newNonce();
     connection.verification.expiresAt = new Date(Date.now() + domainConfig().verifyTtlMs);
     connection.verification.attempts = 0;
     connection.dns.txtWritten = false;
+    // A connection that was still waiting for the old TXT record moves to the A record. A new claim period also starts a new claim-time
+    // DNS snapshot (what was already there before it is not proof for it); a retry inside the same period keeps the original snapshot.
+    if (resumeAt === 'pending_verification') {
+      if (expiredBefore || wasLegacy) connection.dns.proof = null;
+      connection.verification.method = 'dns-a';
+    }
+    connection.markModified('dns');
   }
   connection.stage = resumeAt;
   connection.status = 'in_progress'; connection.retries = 0; connection.failure = null; connection.lastError = null; connection.actionRequired = null;

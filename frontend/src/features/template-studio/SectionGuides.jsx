@@ -16,31 +16,37 @@ export const snapOf = (grid) => ({ square: grid.square, enabled: grid.snap, colu
 export function GridGuide({ box, grid, active }) {
   if (!grid.show || !active || !box || box.width < 40) return null;
   const square = Boolean(grid.square);
-  // Square mode follows the whole width of the preview (like a page grid); the other mode follows the section's content area.
-  const frameWidth = square ? box.full || box.width : box.width;
-  const left = square ? 0 : box.left;
-  const top = square ? (box.rootTop ?? box.top) : box.top;
-  const height = square ? (box.rootHeight || box.height) : box.height;
-  const cols = Math.max(1, Math.min(frameWidth < 600 ? 8 : 24, Number(grid.cols) || 12));
+  // The grid covers what an element can really be moved in: the section's content area in columns, plus one column of cells in each side
+  // margin (the space between the section's edge and its content). Nothing is drawn where an element cannot go.
+  const pad = box.pad || { left: box.left, top: box.top, width: box.width, height: box.height };
+  const left = pad.left;
+  const top = pad.top;
+  const height = pad.height;
+  const frameWidth = pad.width;
+  const contentLeft = box.left - pad.left;
+  const cols = Math.max(1, Math.min(box.width < 600 ? 8 : 24, Number(grid.cols) || 12));
   const gutter = Math.max(0, Number(grid.gutter) || 0);
-  const margin = Math.max(0, Math.min(frameWidth / 3, Number(grid.margin) || (square ? Math.round(frameWidth * 0.04) : 0)));
-  const inner = frameWidth - 2 * margin;
+  const margin = Math.max(0, Math.min(box.width / 3, Number(grid.margin) || 0));
+  const inner = box.width - 2 * margin;
   const width = (inner - gutter * (cols - 1)) / cols;
-  if (!(width > 1)) return null;
-  // Square cells: as tall as they are wide, with the same gap below as between columns. Otherwise the row height setting decides.
+  if (!(width > 1) || !(height > 8)) return null;
   const row = square ? width : Math.max(8, Number(grid.rowSize) || 40);
   const rowGap = square ? gutter : Math.min(16, Math.max(4, Math.round(gutter / 2)));
+  const sideLeft = 0;
+  const sideRight = 0;
+  const cell = (w) => ['rgba(255,255,255,0.55)', 'rgba(24,24,27,0.32)'].map((stroke, i) => <rect key={i} x="0.5" y="0.5" width={Math.max(1, w - 1)} height={Math.max(1, row - 1)} rx={Math.min(6, w / 4)} fill="none" stroke={stroke} strokeWidth={i ? 1 : 2} />);
   return (
     <div aria-hidden="true" data-studio-grid-overlay className="pointer-events-none absolute left-0 top-0 z-10 h-full w-full overflow-hidden">
       <svg className="absolute" style={{ left, top }} width={frameWidth} height={height}>
         <defs>
-          <pattern id="studio-guide-cell" x={margin} y="0" width={width + gutter} height={row + rowGap} patternUnits="userSpaceOnUse">
-            <rect x="0.5" y="0.5" width={Math.max(1, width - 1)} height={Math.max(1, row - 1)} rx={Math.min(6, width / 4)} fill="none" stroke="rgba(255,255,255,0.55)" strokeWidth="2" />
-            <rect x="0.5" y="0.5" width={Math.max(1, width - 1)} height={Math.max(1, row - 1)} rx={Math.min(6, width / 4)} fill="none" stroke="rgba(24,24,27,0.32)" strokeWidth="1" />
-          </pattern>
+          <pattern id="studio-guide-cell" x={contentLeft + margin} y="0" width={width + gutter} height={row + rowGap} patternUnits="userSpaceOnUse">{cell(width)}</pattern>
+          {sideLeft >= 8 ? <pattern id="studio-guide-cell-l" x="0" y="0" width={sideLeft} height={row + rowGap} patternUnits="userSpaceOnUse">{cell(sideLeft)}</pattern> : null}
+          {sideRight >= 8 ? <pattern id="studio-guide-cell-r" x={contentLeft + box.width} y="0" width={sideRight} height={row + rowGap} patternUnits="userSpaceOnUse">{cell(sideRight)}</pattern> : null}
         </defs>
-        <rect x={margin} y="0" width={inner} height={height} fill="url(#studio-guide-cell)" />
-        <line x1={frameWidth / 2} x2={frameWidth / 2} y1="0" y2={height} stroke="#2F7BFF" strokeWidth="1" strokeDasharray="3 3" />
+        <rect x={contentLeft + margin} y="0" width={inner} height={height} fill="url(#studio-guide-cell)" />
+        {sideLeft >= 8 ? <rect x="0" y="0" width={sideLeft} height={height} fill="url(#studio-guide-cell-l)" /> : null}
+        {sideRight >= 8 ? <rect x={contentLeft + box.width} y="0" width={sideRight} height={height} fill="url(#studio-guide-cell-r)" /> : null}
+        <line x1={contentLeft + box.width / 2} x2={contentLeft + box.width / 2} y1="0" y2={height} stroke="#2F7BFF" strokeWidth="1" strokeDasharray="3 3" />
       </svg>
     </div>
   );

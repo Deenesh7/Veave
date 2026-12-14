@@ -3,6 +3,8 @@ import { Globe, Loader2, CheckCircle2, AlertTriangle, Copy, Check, RotateCw, Cir
 import { hostingService, hostingErrorMessage } from '../../services/hostingService';
 import Dropdown from '../../components/ui/Dropdown';
 import DnsSetupPicker from './DnsSetupPicker';
+import DomainSetupFields from './DomainSetupFields';
+import { cleanHost } from './domainSetup';
 
 // Unwraps either axios responses ({data:{success,data}}) or already-unwrapped api helpers.
 const payload = (response) => response?.data?.data ?? response?.data ?? response;
@@ -26,7 +28,9 @@ export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 
   const [input, setInput] = useState('');
   const [includeWww, setIncludeWww] = useState(true);
   const [canonical, setCanonical] = useState('none');
-  const [preflight, setPreflight] = useState(null);
+  const [type, setType] = useState('root');
+  const [targets, setTargets] = useState({ ipv4: null, ipv6: null, cnameTarget: null });
+  const [typedCheck, setTypedCheck] = useState({ info: null, problem: '', checking: false, mismatch: null, targetsMissing: false });
   const [dnsMode, setDnsMode] = useState('manual');
   const [accounts, setAccounts] = useState([]);
   const [support, setSupport] = useState({ available: true, reason: '' });
@@ -48,7 +52,7 @@ export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 
   useEffect(() => { alive.current = true; return () => { alive.current = false; clearTimeout(timer.current); }; }, []);
   useEffect(() => { if (projectId) load(); }, [projectId, load, reloadKey]);
   useEffect(() => {
-    hostingService.getConfig().then((res) => { const info = payload(res)?.customDomains; if (info) setSupport({ available: Boolean(info.available), reason: info.reason || '' }); }).catch(() => {});
+    hostingService.getConfig().then((res) => { const data = payload(res); const info = data?.customDomains; if (info) setSupport({ available: Boolean(info.available), reason: info.reason || '' }); if (data?.dns) setTargets({ ipv4: data.dns.ipv4 || null, ipv6: data.dns.ipv6 || null, cnameTarget: data.dns.cnameTarget || null }); }).catch(() => {});
   }, []);
 
   // Follow the workflow while it is running; check slowly once it is live.
@@ -66,12 +70,11 @@ export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 
     try { return await fn(); } catch (e) { setError(hostingErrorMessage(e, 'Domain request failed.')); return null; } finally { setBusy(''); }
   };
 
-  const preCheck = () => run('check', async () => setPreflight(payload(await hostingService.checkDomainName(input))));
-  const connect = () => run('connect', async () => { setState(payload(await hostingService.connectDomain(projectId, input, { includeWww, canonical: includeWww ? canonical : 'none', dnsMode })) || { domain: null }); setPreflight(null); });
+  const connect = () => run('connect', async () => { const www = type === 'root' && includeWww; setState(payload(await hostingService.connectDomain(projectId, cleanHost(input), { includeWww: www, canonical: www ? canonical : 'none', dnsMode, domainType: type })) || { domain: null }); });
   const checkAgain = () => run('verify', async () => setState(payload(await hostingService.verifyDomain(projectId))));
   const retry = () => run('retry', async () => setState(payload(await hostingService.retryDomain(projectId))));
   const confirm = () => run('confirm', async () => setState(payload(await hostingService.confirmDomainReplace(projectId))));
-  const remove = () => run('remove', async () => { await hostingService.removeDomain(projectId); setState({ domain: null }); setInput(''); setPreflight(null); });
+  const remove = () => run('remove', async () => { await hostingService.removeDomain(projectId); setState({ domain: null }); setInput(''); });
   const copy = (key, value) => { navigator.clipboard?.writeText(value); setCopied(key); setTimeout(() => setCopied(''), 1500); };
 
   const autoReady = dnsMode === 'manual' || accounts.some((account) => account.provider === dnsMode && account.connected);
@@ -88,37 +91,25 @@ export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 
       {!state.domain && hideConnectForm && <p className="text-[11px] text-zinc-500">Press Connect above. The ownership record to add appears here, and Publish unlocks once it is verified.</p>}
       {!state.domain && !hideConnectForm && (
         <>
-          <p className="text-[11px] text-zinc-500">Enter a domain you own. Veave verifies it, sets up DNS where it can, publishes your site and turns on HTTPS.</p>
-          <div className="flex gap-2">
-            <input value={input} onChange={(e) => { setInput(e.target.value); setPreflight(null); }} placeholder="example.com" spellCheck={false}
-              className="flex-1 min-w-0 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-mono outline-none focus:border-zinc-900" aria-label="Domain name" />
-            <button type="button" onClick={preCheck} disabled={!input || !!busy} className="px-3 py-1.5 rounded-lg border border-zinc-200 text-xs font-semibold hover:bg-zinc-50 disabled:opacity-50 cursor-pointer">
-              {busy === 'check' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Check'}
-            </button>
-            <button type="button" onClick={connect} disabled={!input || !!busy || !autoReady || !support.available} className="px-3 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-semibold hover:bg-black disabled:opacity-50 cursor-pointer">
-              {busy === 'connect' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Connect'}
-            </button>
-          </div>
+          <p className="text-[11px] text-zinc-500">Add the DNS record below at your domain provider, then enter the domain you own. Veave checks public DNS, sets up what it can, publishes your site and turns on HTTPS.</p>
           {!support.available && <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900" role="status">{support.reason}</p>}
-          <DnsSetupPicker value={dnsMode} onChange={setDnsMode} onAccounts={setAccounts} disabled={!!busy} />
-          {!autoReady && <p className="text-[11px] text-amber-700">Connect your {dnsMode === 'godaddy' ? 'GoDaddy' : 'Cloudflare'} account above first, or choose Manual.</p>}
-          <label className="flex items-center gap-2 text-[11px] text-zinc-600 cursor-pointer">
-            <input type="checkbox" checked={includeWww} onChange={(e) => setIncludeWww(e.target.checked)} /> Also connect www
-            {includeWww && (
-              <Dropdown value={canonical} onChange={(e) => setCanonical(e.target.value)} className="ml-2 rounded border border-zinc-200 px-1.5 py-0.5 text-[11px]" aria-label="Preferred address">
-                <option value="none">Serve both</option>
-                <option value="apex">Redirect www to the root</option>
-                <option value="www">Redirect the root to www</option>
-              </Dropdown>
+          <DomainSetupFields type={type} onType={setType} value={input} onValue={setInput} includeWww={includeWww} onIncludeWww={setIncludeWww} targets={targets} disabled={!!busy || !support.available} onInfo={setTypedCheck}>
+            <DnsSetupPicker value={dnsMode} onChange={setDnsMode} onAccounts={setAccounts} disabled={!!busy} />
+            {!autoReady && <p className="text-[11px] text-amber-700">Connect your {dnsMode === 'godaddy' ? 'GoDaddy' : 'Cloudflare'} account above first, or choose Manual.</p>}
+            {type === 'root' && includeWww && (
+              <label className="flex items-center gap-2 text-[11px] text-zinc-600">Preferred address
+                <Dropdown value={canonical} onChange={(e) => setCanonical(e.target.value)} className="rounded border border-zinc-200 px-1.5 py-0.5 text-[11px]" aria-label="Preferred address">
+                  <option value="none">Serve both</option>
+                  <option value="apex">Redirect www to the root</option>
+                  <option value="www">Redirect the root to www</option>
+                </Dropdown>
+              </label>
             )}
-          </label>
-          {preflight && (
-            <p className={`text-[11px] ${preflight.available ? 'text-emerald-700' : 'text-rose-700'}`}>
-              {preflight.available
-                ? `${preflight.hostname} can be connected. DNS is hosted at ${preflight.dns.providerLabel}${preflight.dns.automatic ? ' and Veave can configure it automatically.' : '; you will be shown the records to add.'}`
-                : preflight.reason}
-            </p>
-          )}
+            <button type="button" onClick={connect} disabled={!input || !!busy || !autoReady || !support.available || Boolean(typedCheck.mismatch) || Boolean(typedCheck.problem) || typedCheck.targetsMissing}
+              className="px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-semibold hover:bg-black disabled:opacity-50 cursor-pointer">
+              {busy === 'connect' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : dnsMode === 'manual' ? "I've added the DNS records" : 'Connect'}
+            </button>
+          </DomainSetupFields>
         </>
       )}
 
@@ -184,6 +175,33 @@ export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 
                     ))}
                   </tbody>
                 </table>
+              )}
+              {state.action.type === 'repoint-to-prove' && (
+                <ol className="list-decimal pl-4 text-[11px] text-amber-900 space-y-0.5">
+                  <li>At your DNS provider, change the A record to any other address (or delete it).</li>
+                  <li>Wait until the DNS answers below stop showing the Veave address (Check again refreshes them).</li>
+                  <li>Set the A record back to the value above. Veave connects the domain once every resolver returns it.</li>
+                </ol>
+              )}
+              {state.action.observed?.length > 0 && (
+                <div className="space-y-1" aria-label="What public DNS answers">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">What public DNS answers now</p>
+                  {state.action.observed.map((host) => (
+                    <div key={host.hostname} className="rounded border border-amber-200 bg-white/70 p-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-mono truncate">{host.hostname}</span>
+                        <span className={host.ok ? 'text-emerald-700 font-semibold' : 'text-amber-800 font-semibold'}>{host.ok ? 'correct' : (({ propagating: 'still updating', 'wrong-ip': 'points elsewhere', conflict: 'extra A records', 'stale-aaaa': 'old IPv6 record', cname: 'CNAME in the way', timeout: 'no answer yet', 'not-found': 'not found yet' })[host.state] || 'not ready')}</span>
+                      </div>
+                      {host.resolvers?.length > 0 && (
+                        <ul className="mt-0.5 font-mono text-[10px] text-zinc-600">
+                          {host.resolvers.map((resolver) => (
+                            <li key={resolver.server} className="flex gap-2"><span className="w-20 shrink-0 text-zinc-400">{resolver.server}</span><span className="break-all">{resolver.status === 'timeout' ? 'no answer' : [...(resolver.a || []), ...(resolver.cname || []).map((name) => `CNAME ${name}`), ...(resolver.aaaa || []).map((address) => `AAAA ${address}`)].join(', ') || 'no record'}</span></li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  ))}
+                </div>
               )}
               {state.action.conflicts?.length > 0 && (
                 <ul className="list-disc pl-4 text-[11px] text-amber-900 space-y-0.5">{state.action.conflicts.map((c) => <li key={`${c.code}-${c.name}`}>{c.message}</li>)}</ul>

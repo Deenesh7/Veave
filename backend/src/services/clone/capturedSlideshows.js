@@ -188,7 +188,7 @@ const withBlock = (css, block) => {
 const MAIN_CANDIDATES = ['src/main.jsx', 'src/main.js', 'src/main.tsx', 'src/index.jsx', 'src/index.js'];
 
 /** Adds (or refreshes) the slideshow runtime in a project that contains captured pages. Pure: no rendering, no model. */
-function ensureCapturedSlideshows(files, { clone = false } = {}) {
+function ensureCapturedSlideshows(files, { clone = false, autoplayMs = null } = {}) {
   if (!clone && !capturedVisibility.hasCapturedPages(files)) return { files, applied: false, skipped: 'no captured pages' };
   const main = MAIN_CANDIDATES.map((path) => files.find((file) => file.path === path && typeof file.content === 'string')).find(Boolean);
   if (!main) return { files, applied: false, skipped: 'no entry file to load the slideshow runtime from' };
@@ -198,7 +198,9 @@ function ensureCapturedSlideshows(files, { clone = false } = {}) {
     if (index >= 0) { if (next[index].content !== content) next[index] = { ...next[index], content }; }
     else next = [...next, { path, content, language }];
   };
-  put(RUNTIME_PATH, RUNTIME, 'javascript');
+  // The source's own autoplay delay (measured from its carousel library) replaces the default when the capture knows it.
+  const delay = Number.isFinite(autoplayMs) && autoplayMs >= 1000 && autoplayMs <= 30000 ? Math.round(autoplayMs) : null;
+  put(RUNTIME_PATH, delay ? RUNTIME.replace('const AUTOPLAY_MS = 5000;', `const AUTOPLAY_MS = ${delay};`) : RUNTIME, 'javascript');
   const css = next.find((file) => file.path === CSS_PATH);
   if (css) { const updated = withBlock(String(css.content || ''), CSS); if (updated !== css.content) next = next.map((file) => (file === css ? { ...file, content: updated } : file)); }
   if (!main.content.includes(IMPORT_LINE)) {
@@ -208,4 +210,14 @@ function ensureCapturedSlideshows(files, { clone = false } = {}) {
   return { files: next, applied: changed, runtimePath: RUNTIME_PATH };
 }
 
-module.exports = { ensureCapturedSlideshows, RUNTIME, CSS, RUNTIME_PATH };
+/** The carousel autoplay delay (ms) the source pages really use: the most common measured value, or null when none was measured. */
+function measuredAutoplayMs(pages = []) {
+  const counts = new Map();
+  for (const page of pages) for (const carousel of page?.animations?.carousels || []) {
+    const value = Number(carousel.autoplay);
+    if (Number.isFinite(value) && value >= 1000) counts.set(value, (counts.get(value) || 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+}
+
+module.exports = { measuredAutoplayMs, ensureCapturedSlideshows, RUNTIME, CSS, RUNTIME_PATH };

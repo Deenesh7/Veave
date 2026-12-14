@@ -27,10 +27,53 @@ const timeout = (signal, ms) => (signal ? AbortSignal.any([signal, AbortSignal.t
 
 /* ---------------------------------------------------------------- web search ---------------------------------------------------------------- */
 
-async function getJson(url, { headers = {}, signal, method = 'GET', body } = {}) {
-  const response = await fetch(url, { method, headers: { 'user-agent': UA, accept: 'application/json', ...headers }, ...(body ? { body: JSON.stringify(body) } : {}), signal: timeout(signal, 12000) });
+async function getJson(url, { headers = {}, signal, method = 'GET', body, timeoutMs = 12000 } = {}) {
+  const response = await fetch(url, { method, headers: { 'user-agent': UA, accept: 'application/json', ...headers }, ...(body ? { body: typeof body === 'string' ? body : JSON.stringify(body) } : {}), signal: timeout(signal, timeoutMs) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
+}
+
+function parseGeekflareResults(data) {
+  if (!data || data.apiStatus === 'failure') {
+    throw new Error(data?.details || data?.message || 'Geekflare search failed');
+  }
+  const items = Array.isArray(data.data)
+    ? data.data
+    : (Array.isArray(data.data?.organic) ? data.data.organic : []);
+  return items.map((item) => ({
+    url: item.url || item.link || '',
+    title: item.title || '',
+    snippet: strip(item.snippet || item.description || '')
+  }));
+}
+
+/** Geekflare Search API: tries SERP mode only when explicitly opted in, falling back to standard web mode if SERP fails. */
+async function runGeekflareSearch(query, { env = process.env, signal, fetchJson = getJson } = {}) {
+  const url = env.GEEKFLARE_API_URL || 'https://api.geekflare.com/search';
+  const headers = { 'x-api-key': env.GEEKFLARE_API_KEY, 'content-type': 'application/json' };
+  const location = env.GEEKFLARE_SEARCH_LOCATION || 'in';
+  const wantSerp = String(env.GEEKFLARE_SERP || 'false').toLowerCase() === 'true';
+  const post = (serp) => fetchJson(url, {
+    method: 'POST',
+    headers,
+    body: { query, ...(serp ? { serp: true } : {}), ...(location ? { location } : {}) },
+    signal,
+    timeoutMs: 15000
+  });
+  if (wantSerp) {
+    try {
+      return parseGeekflareResults(await post(true));
+    } catch (error) {
+      if (signal?.aborted) throw error;
+    }
+  }
+  try {
+    return parseGeekflareResults(await post(false));
+  } catch (error) {
+    if (signal?.aborted || !/^HTTP 5\d\d$/.test(error.message)) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    return parseGeekflareResults(await post(false));
+  }
 }
 
 /** Brave's public results page (no key needed): the result blocks carry the address, the title and the description. */
@@ -47,21 +90,28 @@ function parseBraveHtml(html) {
 }
 
 const PROVIDERS = [
-  { id: 'serper', enabled: (env) => Boolean(env.SERPER_API_KEY), async run(query, { env, signal }) {
+  { id: 'geekflare', api: true, enabled: (env) => Boolean(env.GEEKFLARE_API_KEY), run: (query, opts) => runGeekflareSearch(query, opts) },
+  { id: 'serper', api: true, enabled: (env) => Boolean(env.SERPER_API_KEY), async run(query, { env, signal }) {
     const data = await getJson('https://google.serper.dev/search', { method: 'POST', headers: { 'X-API-KEY': env.SERPER_API_KEY, 'content-type': 'application/json' }, body: { q: query, num: 10 }, signal });
     return (data.organic || []).map((item) => ({ url: item.link, title: item.title || '', snippet: item.snippet || '' }));
   } },
-  { id: 'brave-api', enabled: (env) => Boolean(env.BRAVE_SEARCH_API_KEY), async run(query, { env, signal }) {
+  { id: 'brave-api', api: true, enabled: (env) => Boolean(env.BRAVE_SEARCH_API_KEY), async run(query, { env, signal }) {
     const data = await getJson(`https://api.search.brave.com/res/v1/web/search?${new URLSearchParams({ q: query, count: '10' })}`, { headers: { 'X-Subscription-Token': env.BRAVE_SEARCH_API_KEY }, signal });
     return (data.web?.results || []).map((item) => ({ url: item.url, title: item.title || '', snippet: strip(item.description || '') }));
   } },
-  { id: 'google-cse', enabled: (env) => Boolean(env.GOOGLE_CSE_API_KEY && env.GOOGLE_CSE_CX), async run(query, { env, signal }) {
+  { id: 'google-cse', api: true, enabled: (env) => Boolean(env.GOOGLE_CSE_API_KEY && env.GOOGLE_CSE_CX), async run(query, { env, signal }) {
     const data = await getJson(`https://www.googleapis.com/customsearch/v1?${new URLSearchParams({ key: env.GOOGLE_CSE_API_KEY, cx: env.GOOGLE_CSE_CX, q: query, num: '10' })}`, { signal });
     return (data.items || []).map((item) => ({ url: item.link, title: item.title || '', snippet: item.snippet || '' }));
   } },
-  { id: 'serpapi', enabled: (env) => Boolean(env.SERPAPI_KEY), async run(query, { env, signal }) {
+  { id: 'serpapi', api: true, enabled: (env) => Boolean(env.SERPAPI_KEY), async run(query, { env, signal }) {
     const data = await getJson(`https://serpapi.com/search.json?${new URLSearchParams({ engine: 'google', q: query, api_key: env.SERPAPI_KEY })}`, { signal });
     return (data.organic_results || []).map((item) => ({ url: item.link, title: item.title || '', snippet: item.snippet || '' }));
+  } },
+  // Fallback when no API provider answered: the real search engines through an isolated headless Chromium (Playwright).
+  { id: 'chromium', enabled: (env) => String(env.RESEARCH_BROWSER_FALLBACK ?? 'true').toLowerCase() !== 'false', async run(query, { env, signal }) {
+    const session = await browserFallbackSession(env, signal);
+    const { results } = await require('./browser/search').searchWeb(session, query, { apiProviders: [] });
+    return results.map((item) => ({ url: item.url, title: item.title || '', snippet: item.snippet || '' }));
   } },
   { id: 'brave-html', enabled: (env) => String(env.RESEARCH_KEYLESS ?? 'true').toLowerCase() !== 'false', async run(query, { signal }) {
     // Public results page: polite pace (one request at a time, a pause between them) and one retry when it asks us to slow down.
@@ -83,6 +133,25 @@ const PROVIDERS = [
     return results.filter((item) => item.pageUrl && !seen.has(item.pageUrl) && seen.add(item.pageUrl)).map((item) => ({ url: item.pageUrl, title: item.title || '', snippet: item.snippet || '' }));
   } }
 ];
+
+const API_PROVIDERS = PROVIDERS.filter((provider) => provider.api);
+
+/** One shared Chromium for the fallback search, started on first use and closed after a quiet spell. */
+let fallbackSession = null;
+let fallbackIdle = null;
+async function browserFallbackSession(env, signal) {
+  clearTimeout(fallbackIdle);
+  if (!fallbackSession) {
+    const { ResearchSession } = require('./browser/session');
+    const session = new ResearchSession({ env });
+    fallbackSession = session.start().then(() => session).catch((error) => { fallbackSession = null; throw error; });
+  }
+  const session = await fallbackSession;
+  session.signal = signal || null;
+  fallbackIdle = setTimeout(() => { const closing = fallbackSession; fallbackSession = null; closing?.then((s) => s.close()).catch(() => {}); }, 20000);
+  fallbackIdle.unref?.();
+  return session;
+}
 
 let lastRequest = 0;
 let chain = Promise.resolve();
@@ -327,4 +396,4 @@ HOW TO USE THEM:
 
 const clearCache = () => cache.clear();
 
-module.exports = { searchWeb, fetchHtml, fetchPage, parsePage, parseBraveHtml, researchSubjects, buildResearchBlock, checkFact, excerptFor, carriesAffiliation, affiliationTokens, categoryOf, heuristicFacts, clearCache, PROVIDERS };
+module.exports = { searchWeb, fetchHtml, fetchPage, parsePage, parseBraveHtml, parseGeekflareResults, runGeekflareSearch, researchSubjects, buildResearchBlock, checkFact, excerptFor, carriesAffiliation, affiliationTokens, categoryOf, heuristicFacts, clearCache, PROVIDERS, API_PROVIDERS };

@@ -22,8 +22,15 @@ const COMPILER_VERSION = (() => {
 const inFlight = new Map();   // projectId -> Promise
 const scheduled = new Map();  // projectId -> Timeout
 
-// Compare revisions by exact millisecond: String(date) drops them, so two saves in one second looked identical.
+// Compare revisions by exact millisecond + numeric revision: two saves in one millisecond have different revisions.
 const sameRevision = (a, b) => Boolean(a && b) && new Date(a).getTime() === new Date(b).getTime();
+const previewIsFresh = (doc, stamp) => Boolean(
+  doc
+  && doc.status !== 'failed'
+  && doc.compilerVersion === COMPILER_VERSION
+  && sameRevision(doc.sourceUpdatedAt, stamp.updatedAt)
+  && (doc.sourceRevision === null || doc.sourceRevision === undefined || doc.sourceRevision === (stamp.revision ?? 0))
+);
 
 const base64ByteLength = (content = '') => {
   const padding = content.endsWith('==') ? 2 : content.endsWith('=') ? 1 : 0;
@@ -68,12 +75,12 @@ function runCompileWorker(files, options) {
 // Text files must carry their full content (hydrated from object storage when offloaded). Binary assets are not
 // needed to compile, only their paths, so they stay out of the worker message (tens of MB less to copy).
 async function loadSource(projectId) {
-  const project = await Project.findById(projectId).select('files updatedAt').lean();
+  const project = await Project.findById(projectId).select('files updatedAt revision').lean();
   if (!project) return null;
   const raw = project.files || [];
   const text = await hydrateFiles(raw.filter((file) => file.encoding !== 'base64'));
   const binary = raw.filter((file) => file.encoding === 'base64');
-  return { updatedAt: project.updatedAt, files: [...text, ...binary] };
+  return { updatedAt: project.updatedAt, revision: project.revision ?? 0, files: [...text, ...binary] };
 }
 
 /**
@@ -129,7 +136,9 @@ async function compileProject(projectId) {
   const existing = await PrecompiledPreview.findOne({ projectId });
   if (existing && existing.sourceHash === sourceHash && existing.status !== 'failed' && existing.compilerVersion === COMPILER_VERSION) {
     // Source unchanged (e.g. only metadata was saved): keep the compiled document, just record it is current.
-    if (!sameRevision(existing.sourceUpdatedAt, source.updatedAt)) await PrecompiledPreview.updateOne({ _id: existing._id }, { sourceUpdatedAt: source.updatedAt });
+    if (!sameRevision(existing.sourceUpdatedAt, source.updatedAt) || existing.sourceRevision !== source.revision) {
+      await PrecompiledPreview.updateOne({ _id: existing._id }, { sourceUpdatedAt: source.updatedAt, sourceRevision: source.revision });
+    }
     return PrecompiledPreview.findById(existing._id);
   }
 
@@ -156,7 +165,7 @@ async function compileProject(projectId) {
   const doc = await PrecompiledPreview.findOneAndUpdate(
     { projectId },
     {
-      $set: { ...fields, sourceHash, compilerVersion: COMPILER_VERSION, sourceUpdatedAt: source.updatedAt, compileMs: Date.now() - started, compiledAt: new Date() },
+      $set: { ...fields, sourceHash, compilerVersion: COMPILER_VERSION, sourceUpdatedAt: source.updatedAt, sourceRevision: source.revision, compileMs: Date.now() - started, compiledAt: new Date() },
       // The token is stable for the life of the project so URLs held by an open editor stay valid across saves.
       $setOnInsert: { token: randomBytes(24).toString('hex') }
     },
@@ -211,24 +220,34 @@ async function ensurePrecompiled(projectId, { light = false } = {}) {
   const key = String(projectId);
   if (light && !inFlight.has(key)) {
     // Callers that only need the token (the editor view) never load the stored HTML (1-4 MB): just check it is current.
-    const stamp = await Project.findById(key).select('updatedAt').lean();
+    const stamp = await Project.findById(key).select('updatedAt revision').lean();
     if (!stamp) return null;
-    const fresh = await PrecompiledPreview.findOne({ projectId: key }).select('token status compilerVersion sourceUpdatedAt').lean();
-    if (fresh && fresh.status !== 'failed' && fresh.compilerVersion === COMPILER_VERSION && sameRevision(fresh.sourceUpdatedAt, stamp.updatedAt)) return fresh;
+    const fresh = await PrecompiledPreview.findOne({ projectId: key }).select('token status compilerVersion sourceUpdatedAt sourceRevision').lean();
+    if (previewIsFresh(fresh, stamp)) return fresh;
   }
-  if (scheduled.has(key)) { clearTimeout(scheduled.get(key)); scheduled.delete(key); }
-  if (!inFlight.has(key)) {
-    // Fast path: the stored preview was built from the project's current revision, nothing to load or hash.
+  for (;;) {
+    if (scheduled.has(key)) { clearTimeout(scheduled.get(key)); scheduled.delete(key); }
+    if (inFlight.has(key)) {
+      const current = await inFlight.get(key);
+      const stamp = await Project.findById(key).select('updatedAt revision').lean();
+      if (!stamp) return null;
+      if (!current || current.status === 'failed' || previewIsFresh(current, stamp)) return current;
+      // Source changed while the earlier compile was in flight: loop to compile the latest revision.
+      continue;
+    }
     const run = (async () => {
-      const stamp = await Project.findById(key).select('updatedAt').lean();
+      const stamp = await Project.findById(key).select('updatedAt revision').lean();
       if (!stamp) return null;
       const existing = await PrecompiledPreview.findOne({ projectId: key });
-      if (existing && existing.status !== 'failed' && existing.compilerVersion === COMPILER_VERSION && sameRevision(existing.sourceUpdatedAt, stamp.updatedAt)) return existing;
+      if (previewIsFresh(existing, stamp)) return existing;
       return compileProject(key);
     })().finally(() => inFlight.delete(key));
     inFlight.set(key, run);
+    const result = await run;
+    const latest = await Project.findById(key).select('updatedAt revision').lean();
+    if (!latest || !result || result.status === 'failed' || previewIsFresh(result, latest)) return result;
+    // Another save landed while compileProject was running: compile again before returning.
   }
-  return inFlight.get(key);
 }
 
 /** Called after every project save: compile in the background shortly after the last change. */

@@ -148,6 +148,7 @@ function validateIntent(raw) {
     preserve_existing_content: replaces ? false : bool(raw.preserve_existing_content, !rewriteRequired),
     preserve_existing_layout: replaces ? bool(raw.preserve_existing_layout, true) : bool(raw.preserve_existing_layout, !rewriteRequired),
     replaces_existing_content: replaces,
+    text_only: bool(raw.text_only, false),
     replace_scope: replaceScope,
     preserve_functionality: bool(raw.preserve_functionality, true),
     rewrite_required: rewriteRequired,
@@ -292,6 +293,11 @@ function asksForWebResearch(text) {
   return verbs.some((verb) => web.some((index) => index > verb && index - verb <= 4));
 }
 
+/** The owner said only the words change ("change the text only", "just the wording", "no pictures"): no pictures are made or searched, no web research runs. */
+function asksTextOnly(text) {
+  return /\b(?:text|wording|words|content|copy)\s+only\b|\bonly\s+(?:the\s+)?(?:text|wording|words|content|copy)\b|\bjust\s+(?:the\s+)?(?:text|wording|words|copy)\b|\b(?:no|without)\s+(?:new\s+)?(?:pictures?|images?|photos?)\b/i.test(ownerPart(text));
+}
+
 /** "...for Saveetha Medical College": the new subject, when the instruction names one. */
 function namedSubject(text) {
   const match = String(text || '').replace(/\s+/g, ' ').replace(/\b(?:for|about|on)\s+(?:the\s+)?(?:real\s+|actual\s+)?(?:information|info|details|facts)\s+(?:about|on|of)\s+/gi, 'for ').match(/\b(?:for|about|into|as)\s+(?:the\s+|a\s+|an\s+|my\s+|our\s+)?([^,.;:!?]{3,90})/i);
@@ -322,6 +328,7 @@ function heuristicIntent(instruction, ctx = {}) {
     preserve_functionality: true, rewrite_required: read.some((c) => c.intent === 'full_rewrite'), confidence,
     subject: !['element', 'section', 'multiple_sections'].includes(main.scope) && (SUBJECT_INTENTS.has(main.intent) || read.some((c) => c.replaces)) ? namedSubject(text) : null,
     replaces_existing_content: read.some((c) => c.replaces),
+    text_only: asksTextOnly(text),
     replace_scope: read.find((c) => c.replaces)?.replaceScope || undefined,
     web_research: asksForWebResearch(text),
     reasoning_summary: `Read from the wording${read.length > 1 ? ` (${read.length} parts)` : ''}.`
@@ -362,6 +369,7 @@ Answer ONE JSON object, nothing else:
  "wants_pictures": true when the owner asks for new or different pictures: to add, replace, swap, change or generate them (in any spelling or language); false when pictures are only removed, kept, resized or restyled,
  "picture_action": "replace" when the owner wants pictures the page already shows to be changed or swapped ("change this image", "better photos"), "add" when new pictures go where there is none now, "remove" when pictures are taken away, "" when pictures are not concerned,
  "pictures_only": true when new pictures are the WHOLE request (nothing else on the page should change),
+ "text_only": true when the owner says only the words/text/wording change (no pictures, no layout or design change, no web search),
  "web_research": true only when the owner asks to find real information online,
  "subject": "" or what the page or website should now be ABOUT, only when the instruction names it (for example "Riverside Dental Clinic"); never a style, a device or a part of the page,
  "language": the language(s) used, for example "en" or "ta-en",
@@ -375,7 +383,8 @@ Answer ONE JSON object, nothing else:
 Meanings: full_rewrite = new content AND new layout for the whole page. full_redesign = new look and layout, content kept. partial_redesign = redesign of named parts. content_replacement = new wording, layout kept. content_expansion = more content added. targeted_edit = a small change of named things. style_change = colours, fonts, sizes, spacing, look of named things. website_wide_change = the change applies to every page. Scope is how far the change REACHES: one element, one section, the whole page, several or all pages. A vague wish about the whole look ("make it look more professional", "I don't like this design") is a redesign of the current page, not of the website, unless the owner says every page or the whole site. A request with several parts gets one operation per part; intent is the widest part. COMBINED requests: "ADD a section" only adds (section_addition, replaces_existing_content false). When the owner also says the existing content must be replaced or transformed into a subject ("replace the existing website content with the real information about Riverside Dental Clinic and add its case studies as cards in a new section on About"), set replaces_existing_content true, subject = the organisation or topic, operations = [replace_content for the whole website or page, add_section for the new section, ...], intent = website_wide_change (or full_rewrite when limited to the page), never section_addition: the new section is only one part of it. A section named only to say WHERE something goes ("below X") is not a target of the change. The replacement keeps the design (layout, components, theme): preserve_existing_layout true, preserve_existing_content false. "subject" is also set for a combined request. Keep every restriction the owner gives ("don't touch the layout", "only the header"). Do not ask when one reasonable reading exists.
 
 Never ask the owner a question: decide yourself, act, and write your decision in normalized_instruction. requires_clarification is always false and clarification is always "". When the instruction leaves something open:
-- Which part: the SELECTED ELEMENT or SELECTED SECTIONS; otherwise the target of the LAST TURNS; otherwise the part of the page that fits best. "This picture" / "the image" with none selected or named means the page's pictures: every picture that does not yet show what the owner names (for example the college), or the main picture when nothing is named.
+- Which part: the SELECTED ELEMENT or SELECTED SECTIONS; otherwise the target of the LAST TURNS; otherwise, ONLY when the instruction points at a kind of part ("the button", "the heading"), the part that fits best. An instruction that names no part is about the whole page (or the whole website when it says site/website): never pick a section only because the page lists sections.
+- A NEW SUBJECT: when the instruction names an organisation, person or topic that is not what THE WEBSITE NOW is about ("change the site to the X", "make this the Y website", "switch this page to Z"), it REPLACES the existing content: replaces_existing_content true, subject = that name, replace_scope "website" when it says site/website and "page" otherwise, scope entire_website / entire_page. Its name, tagline, menu and footer change with it. This holds even when the sections of the page are listed. "This picture" / "the image" with none selected or named means the page's pictures: every picture that does not yet show what the owner names (for example the college), or the main picture when nothing is named.
 - What exactly: choose the change that best fits the website and the words (a wish such as "better" or "premium" is a fitting improvement of that part; a new subject means pictures and wording about that subject).
 - Details (wording, colour shades, sizes, contact details): decide them well yourself.
 Use ambiguity "low_confidence" and a lower confidence when you had to decide a lot, so the editor stays careful, but still give one complete reading.`;
@@ -453,6 +462,7 @@ function contextBlock(instruction, ctx) {
   const lines = [];
   if (ctx.page) lines.push(`CURRENT PAGE: ${ctx.page.name || ''} (route ${ctx.page.route || '/'})`);
   if (ctx.category) lines.push(`WEBSITE: ${ctx.category}`);
+  if (ctx.identity && (ctx.identity.name || ctx.identity.tagline)) lines.push(`THE WEBSITE NOW (what its content is about today): ${[ctx.identity.name && `name "${str(ctx.identity.name, 80)}"`, ctx.identity.tagline && `tagline "${str(ctx.identity.tagline, 120)}"`, ctx.identity.headline && `this page's headline "${str(ctx.identity.headline, 120)}"`].filter(Boolean).join(', ')}`);
   if (ctx.sections?.length) lines.push(`SECTIONS OF THIS PAGE, in order: ${ctx.sections.slice(0, 24).map((name, i) => `${String(i + 1).padStart(2, '0')} ${name}`).join('; ')}`);
   if (ctx.components?.length) lines.push(`COMPONENTS (shared building blocks of the site; the header, menu and footer are usually here): ${ctx.components.slice(0, 30).join(', ')}`);
   lines.push(`SELECTED SECTIONS: ${ctx.selectedSections?.length ? ctx.selectedSections.join('; ') : '(none)'}`);
@@ -486,6 +496,51 @@ function clarificationFor(result, { attachments = 0, selectedSections = 0, selec
   if (asked && (attachments || selectedSections || selectedElement) && intent.target?.length) return '';
   if (asked && intent.confidence < CONFIDENT + 0.2) return intent.clarification || (intent.alternatives?.length ? `Did you mean: ${intent.alternatives.slice(0, 3).join(' / ')}?` : 'Could you say a little more about what you want changed?');
   return '';
+}
+
+/* ------------------------------------------------ audit of a reading ------------------------------------------------ */
+
+const words4 = (text) => new Set((String(text || '').toLowerCase().match(/[a-z0-9]{4,}/g) || []));
+
+/**
+ * A reading is checked against what the editor knows, because a model that is told "decide, never ask" sometimes picks a part of the page
+ * only because the page lists sections. Two facts that do not depend on the model's wording:
+ *   1. it named a part (scope element/section) but nothing was selected, ticked or opened, and no word of the part is in the instruction:
+ *      the part was a guess, so the request is about the whole page;
+ *   2. the instruction names a subject (an organisation, a topic) that the website is not about today, and the reading did not make it a
+ *      replacement: it is one (the website when it says site/website, otherwise the page).
+ * An audited reading says so in its reasoning, and its confidence is lowered so the validators stay careful.
+ */
+function auditReading(intent, instruction, ctx = {}) {
+  if (!intent) return intent;
+  const own = ownerPart(instruction).replace(SECTION_LEAD, '');
+  const pointed = Boolean(ctx.selectedSections?.length || ctx.selectedElement);
+  const ownWords = words4(own);
+  const notes = [];
+  let next = { ...intent };
+  if (['element', 'section', 'multiple_sections'].includes(next.scope) && !pointed && !/\b(?:button|heading|title|image|picture|photo|logo|link|menu|header|footer|navbar|text|paragraph|hero|banner|card|form|icon)s?\b/i.test(own)) {
+    const claimed = [...(next.target || []), ...next.operations.map((op) => op.target).filter((item) => item && !['entire_page', 'entire_website', 'section', 'element'].includes(item))];
+    const named = claimed.some((name) => [...words4(name)].some((word) => ownWords.has(word)));
+    if (claimed.length && !named) { next = { ...next, scope: 'entire_page', target: [], operations: next.operations.map((op) => ({ ...op, target: 'entire_page' })) }; notes.push('the part it named is not in the instruction and nothing was selected, so the request is read as about the whole page'); }
+  }
+  // "change the video test site TO the Engineering school": the new subject follows "to" when the thing being changed is the site or page itself
+  const toSubject = (/\b(?:change|turn|convert|make|switch|update|rebuild|redo)\b[^.\n]{0,50}?\b(?:site|website|web site|page|home ?page)\b[^.\n]{0,30}?\b(?:to|into)\s+(?:be\s+)?(?:the\s+|a\s+|an\s+|my\s+|our\s+)?([^,.;:!?\n]{3,90})/i.exec(own) || [])[1];
+  const cleanTo = toSubject ? toSubject.split(/\s+(?:and|then|but|also|with|without|please|plz|pls|so|because)\b/i)[0].replace(/\s+(?:website|web site|site|page)$/i, '').trim() : null;
+  const subject = namedSubject(own) || (cleanTo && cleanTo.split(/\s+/).length <= 8 && !NOT_A_SUBJECT.test(cleanTo) ? cleanTo : null) || (next.subject || null);
+  const now = words4(`${ctx.identity?.name || ''} ${ctx.identity?.tagline || ''} ${ctx.identity?.headline || ''}`);
+  // A subject that shares a word with today's ("Saveetha School of Engineering" next to "Saveetha School of Management") is still another subject:
+  // it differs when any of its distinguishing words (not a generic word such as school, college, university) is not about the website today.
+  const GENERIC = new Set(['school', 'college', 'university', 'institute', 'institution', 'academy', 'centre', 'center', 'department', 'faculty', 'group', 'company', 'website', 'page', 'site', 'this', 'that', 'with', 'from', 'test', 'video']);
+  const subjectWords = [...words4(subject)].filter((word) => !GENERIC.has(word));
+  const differs = subject && now.size && subjectWords.length && subjectWords.some((word) => !now.has(word));
+  if (differs && !pointed && !next.replaces_existing_content && !/\b(?:add|remove|delete|fix|colou?r|font|bigger|smaller|button|picture|image)\b/i.test(own)) {
+    const website = /\b(?:site|website|web site)\b/i.test(own);
+    next = { ...next, subject, replaces_existing_content: true, replace_scope: website ? 'website' : 'page', content_change: true, preserve_existing_content: false, rewrite_required: true, intent: website ? 'website_wide_change' : 'full_rewrite', scope: website ? 'entire_website' : 'entire_page', target: [], operations: [{ type: 'replace_content', target: website ? 'entire_website' : 'entire_page' }] };
+    notes.push(`it names "${subject}", which is not what the website is about today (${str(ctx.identity?.name || ctx.identity?.tagline, 60)}), so the content is replaced`);
+  }
+  if (asksTextOnly(own) && !next.text_only) { next = { ...next, text_only: true }; notes.push('the owner asked for the text only: no pictures, layout or web research'); }
+  if (!notes.length) return intent;
+  return { ...next, confidence: Math.min(next.confidence, 0.8), reasoning_summary: str(`Audited: ${notes.join('; ')}. ${next.reasoning_summary || ''}`, 300) };
 }
 
 /* ------------------------------------------------ calibration ------------------------------------------------ */
@@ -526,7 +581,7 @@ const cache = new Map();
 const CACHE_MAX = 300;
 const CACHE_MS = 30 * 60 * 1000;
 // The whole context is part of the key: the same words on another page, with another selection or after other turns are another request.
-const cacheKey = (instruction, ctx) => crypto.createHash('sha1').update(JSON.stringify([ownerPart(instruction), ctx.page?.route, ctx.sections, ctx.components, ctx.selectedSections, describeSelection(ctx.selectedElement), (ctx.history || []).slice(0, 4).map((item) => item.instruction), ctx.attachments || 0])).digest('hex');
+const cacheKey = (instruction, ctx) => crypto.createHash('sha1').update(JSON.stringify([ownerPart(instruction), ctx.page?.route, ctx.identity, ctx.sections, ctx.components, ctx.selectedSections, describeSelection(ctx.selectedElement), (ctx.history || []).slice(0, 4).map((item) => item.instruction), ctx.attachments || 0])).digest('hex');
 
 /**
  * @returns {Promise<{ intent: object, source: 'model'|'cache'|'rules-fallback', usage: object|null, error?: string, raw_confidence?: number }>}
@@ -545,8 +600,9 @@ async function understand({ instruction, context = {}, deps = {}, signal } = {})
   const startedAt = Date.now();
   try {
     const answer = await ask([{ role: 'system', content: SYSTEM }, { role: 'user', content: contextBlock(instruction, context) }], { signal });
-    const modelIntent = validateIntent(parseJson(answer.content));
-    if (!modelIntent) throw new Error('The answer was not a valid intent.');
+    const read = validateIntent(parseJson(answer.content));
+    if (!read) throw new Error('The answer was not a valid intent.');
+    const modelIntent = validateIntent(auditReading(read, instruction, context)) || read;
     const raw = modelIntent.confidence;
     const intent = finalize({ ...modelIntent, raw_confidence: raw, original_instruction: ownerPart(instruction).slice(0, 1500) });
     logger.info(`Intent: ${intent.intent}/${intent.scope}${intent.target.length ? ` [${intent.target.join(', ')}]` : ''} conf ${raw}->${intent.confidence}${intent.unclear ? ' (asks)' : ''} in ${Date.now() - startedAt}ms: "${str(intent.normalized_instruction || ownerPart(instruction), 140)}"`);
@@ -649,4 +705,4 @@ const summarize = (result, policy) => result && ({
   policy: policy ? { keepRatio: policy.keepRatio === undefined ? 'default' : policy.keepRatio, maxKeep: policy.maxKeep ?? null, wholeFile: policy.wholeFile, siteWide: policy.siteWide } : null
 });
 
-module.exports = { asksQuestions, finalize, setCalibration, calibrate, contextBlock, describeSelection, historyBlock, parseJson, ASPECTS, TARGET_REFS, clarificationFor, isSpecific, CLARIFY_BELOW, enabled, changesSubject, namedSubject, asksForWebResearch, understand, heuristicIntent, validateIntent, policyFor, planBlock, summarize, readWords, groupOf, distance, ownerPart, INTENTS, SCOPES, OPERATIONS, CONFIDENT, FAST_PATH, SYSTEM };
+module.exports = { asksTextOnly, auditReading, asksQuestions, finalize, setCalibration, calibrate, contextBlock, describeSelection, historyBlock, parseJson, ASPECTS, TARGET_REFS, clarificationFor, isSpecific, CLARIFY_BELOW, enabled, changesSubject, namedSubject, asksForWebResearch, understand, heuristicIntent, validateIntent, policyFor, planBlock, summarize, readWords, groupOf, distance, ownerPart, INTENTS, SCOPES, OPERATIONS, CONFIDENT, FAST_PATH, SYSTEM };

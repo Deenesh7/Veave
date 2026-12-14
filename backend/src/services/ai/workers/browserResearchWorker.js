@@ -83,7 +83,7 @@ function trackEvents({ progress, session, findings, images, step }) {
   return (event) => {
     switch (event.type) {
       case 'searching': progress.begin('search', `“${event.query.slice(0, 70)}”`); step(`Searching the web: “${event.query.slice(0, 80)}”`); break;
-      case 'searched': progress.detail('search', `${session.counters.searches} search${session.counters.searches === 1 ? '' : 'es'} · last: ${event.results} results`); break;
+      case 'searched': progress.detail('search', `${session.counters.searches} search${session.counters.searches === 1 ? '' : 'es'} · last: ${event.results} results via ${event.engine} in ${((event.ms || 0) / 1000).toFixed(1)}s`); break;
       case 'opening': step(`Opening ${short(event.url)}...`); break;
       case 'page': {
         const host = hostOf(event.url);
@@ -216,7 +216,8 @@ async function runBrowserResearch(input, deps = {}) {
     progress.begin('launch', env.RESEARCH_BROWSER_HEADED === 'true' ? 'visible browser (debug mode)' : 'headless Chromium');
     step('Launching the research browser...');
     try { await session.start(); } catch (error) { progress.fail('launch', 'the browser could not start'); throw error; }
-    progress.complete('launch', env.RESEARCH_BROWSER_HEADED === 'true' ? 'visible browser (debug mode)' : 'isolated headless Chromium');
+    progress.complete('launch', `${env.RESEARCH_BROWSER_HEADED === 'true' ? 'visible browser (debug mode)' : 'isolated headless Chromium'} · started in ${((session.timings.launchMs || 0) / 1000).toFixed(1)}s`);
+    log?.info(`[RESEARCH] Chromium started in ${session.timings.launchMs}ms`);
     agentResult = await (deps.runAgent || runResearchAgent)({
       prompt, analysis: { focus: input.focus || undefined, organization: analysis.organization, type: analysis.type, location: analysis.location, address_in_request: analysis.officialUrl || undefined, topics_to_consider: analysis.topics, wants_images: analysis.wantsImages && !wantsNoImages },
       toolbox, ctx: { session, state }, service, model, signal: stop, limits, log
@@ -269,6 +270,8 @@ async function runBrowserResearch(input, deps = {}) {
     prompt, organization, summary: state.summary, missing: state.missing, findings: book, images, session, orgTokens: analysis.nameTokens, palettes: state.palettes, topics: analysis.topics,
     stopReason: agentResult.stopReason, stats: { iterations: agentResult.iterations, toolCalls: agentResult.toolCalls, trace: agentResult.trace, status: researchStatus, statusReason, explorer: explorerReport, imageDiscovery: imageReport, imagesDiscovered: discovered }
   });
+  research.timings = session.timings;
+  for (const item of session.timings.searches) log?.info(`[RESEARCH] search “${String(item.query).slice(0, 60)}” → ${item.engine || 'FAILED'} in ${item.ms}ms (${(item.tried || []).map((t) => `${t.engine}: ${t.outcome} ${t.ms}ms`).join('; ')})`);
   // The typed knowledge base: people, figures, projects, patents, awards, facilities ... as separate records, each with its source.
   let knowledge = null;
   if (input.focus !== 'images' && research.verifiedFacts.length) {

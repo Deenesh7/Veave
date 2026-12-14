@@ -60,6 +60,7 @@ class ResearchSession {
     this.visits = [];
     this.failures = [];
     this.searches = [];
+    this.timings = { launchMs: null, searches: [] };
     this.screenshots = new Map();
     this.counters = { pages: 0, searches: 0, imageSearches: 0, imageInspections: 0, blocked: 0 };
     this.lastByHost = new Map();
@@ -76,6 +77,11 @@ class ResearchSession {
   }
 
   async start() {
+    const launchStarted = Date.now();
+    try { await this.launch(); } finally { this.timings.launchMs = Date.now() - launchStarted; }
+  }
+
+  async launch() {
     const executablePath = this.env.PLAYWRIGHT_CHROMIUM_PATH || undefined;
     this.browser = this.headed
       ? await this.browserType.launch({ headless: false, slowMo: int(this.env.RESEARCH_BROWSER_SLOWMO_MS, 120), timeout: 60000, ...(executablePath ? { executablePath } : {}) })

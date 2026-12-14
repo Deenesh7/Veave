@@ -17,7 +17,7 @@ function normalizeRecord(record) {
   return { type, name, data: String(record.data ?? record.value ?? '').trim(), ttl: Number(record.ttl) || null };
 }
 
-/** The records a connection needs for routing (the ownership TXT is handled separately). */
+/** The records a connection needs: the A record(s) to the Veave server (a CNAME only when no server address is configured). */
 function desiredRecords(connection, { ipv4 = null, ipv6 = null, cnameTarget = null }) {
   const out = [];
   const need = (record) => out.push({ ttl: 600, ...record });
@@ -105,7 +105,7 @@ function planDnsChanges(connection, existingInput, endpoint, { confirmReplace = 
   return { actions, satisfied, conflicts, blocked: needsConfirmation && !manual, manual, replaces: replaceActions.length };
 }
 
-/** Manual instructions: every record the user would add by hand (routing records plus the ownership TXT). */
+/** Manual instructions: every record the user would add by hand (the A records; `challenge` is only for connections that predate the A-record check). */
 function manualInstructions(connection, endpoint, challenge) {
   const { records } = desiredRecords(connection, endpoint);
   return [...(challenge ? [{ ...challenge, ttl: 600 }] : []), ...records.map(({ type, name, data, ttl, purpose }) => ({ type, name, data, ttl, purpose }))];

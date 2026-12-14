@@ -4,6 +4,11 @@
 //   validating_request -> pending_verification -> verified -> configuring_dns -> dns_pending -> deploying
 //     -> configuring_routing -> ssl_pending -> checking_health -> active          (failed from any stage; resumable)
 //
+//   pending_verification checks the website's A record on several public resolvers (no separate TXT record any more). An A record that
+//   points at Veave is only accepted as proof that the claimant controls the domain when it cannot have been there for someone else:
+//   it appeared AFTER the claim started, or it was written through the owner's own DNS account, or the same account verified it
+//   recently - and never while another account has a competing pending claim. See pending_verification.
+//
 // Design rules
 //  * Every step is idempotent and re-reads real state (DNS, deployments, certificates) instead of trusting what it did last
 //    time, so a crash, restart or duplicate worker can only repeat work, never corrupt it.
@@ -17,6 +22,7 @@ const DomainConnection = require('../../models/DomainConnection');
 const PublishedSite = require('../../models/PublishedSite');
 const Deployment = require('../../models/Deployment');
 const logger = require('../../utils/logger');
+const crypto = require('node:crypto');
 const { hostingConfig, domainConfig, siteHost, isPublicHost, ingressHost } = require('./config');
 const verification = require('./domainVerification');
 const providers = require('./dnsProviders');
@@ -110,7 +116,11 @@ async function endpoint(connection, site, deps) {
   const config = domainConfig();
   // A name that only exists on one machine (localhost...) is never handed to a customer's DNS.
   const target = ingressHost(site);
-  return { ipv4: config.ipv4, ipv6: config.ipv6, cnameTarget: target && isPublicHost(target) ? target : null };
+  // A subdomain follows the operator's neutral CNAME target when one is configured (PUBLISH_CNAME_TARGET). Everything else is an A record to the
+  // server address (that is what gets verified); a CNAME to the site's own address is only the fallback when there is no server address.
+  const explicit = config.cnameTarget && isPublicHost(config.cnameTarget) ? config.cnameTarget : null;
+  const fallback = !config.ipv4 && target && isPublicHost(target) ? target : null;
+  return { ipv4: config.ipv4, ipv6: config.ipv6, cnameTarget: connection.kind === 'subdomain' && explicit ? explicit : fallback };
 }
 
 // The addresses visitors must be sent to: the configured ingress, or (development) wherever the platform host resolves.
@@ -136,6 +146,201 @@ async function dnsPointsHere(hostname, expected, deps) {
       : `${hostname} has an IPv6 (AAAA) record (${staleV6.join(', ')}) that does not belong to Veave.` };
 }
 
+/**
+ * Reads the zone at the owner's DNS provider, changes only what the connection needs (A records, never anyone else's records), and reads it
+ * back. outcome: 'applied' (the provider holds the records), 'manual' (Veave has no access, the owner must do it), 'wait' (this pass already
+ * scheduled a wait, asked for a confirmation or failed the connection).
+ */
+async function syncProviderRecords(c, deps, target) {
+  const provider = { id: c.dns.provider || 'unknown', found: Boolean(c.dns.provider && c.dns.provider !== 'unknown'), label: c.dns.provider || 'your DNS provider' };
+  const access = await deps.providers.resolveAdapter(c.apex, { provider, adapters: await adaptersOf(c, deps) });
+  if (access.transient) { waitFor(c, backoff(deps, c.retries, 10000, 120000), deps, { message: access.reason }); return { outcome: 'wait' }; }
+  if (!access.adapter) return { outcome: 'manual', access };
+
+  // Read first, change only what is needed, then read again to prove it.
+  const existing = await access.adapter.listRecords(c.apex);
+  const relevant = existing.map(planner.normalizeRecord);
+  const plan = planner.planDnsChanges(c, relevant, target, { confirmReplace: c.dns.confirmReplace });
+  c.dns.plan = { actions: plan.actions.map(({ op, type, name, data, reason }) => ({ op, type, name, data, reason })), satisfied: plan.satisfied.length };
+  c.dns.conflicts = plan.conflicts.map(({ code, name, type, message, blocking, records }) => ({ code, name, type, message, blocking, records: (records || []).map((r) => ({ type: r.type, name: r.name, data: r.data })) }));
+  c.markModified('dns');
+  if (plan.error) { fail(c, plan.error, deps); return { outcome: 'wait' }; }
+  if (plan.manual) {
+    waitFor(c, 5 * 60 * 1000, deps, { status: 'action_required', message: plan.conflicts.find((x) => x.blocking)?.message, action: {
+      type: 'dns-conflict', message: 'Some existing DNS records cannot be changed automatically. Resolve them at your DNS provider; Veave will continue on its own.', conflicts: c.dns.conflicts, records: planner.manualInstructions(c, target, null) } });
+    return { outcome: 'wait' };
+  }
+  if (plan.blocked) {
+    waitFor(c, 5 * 60 * 1000, deps, { status: 'action_required', message: 'Existing DNS records would be replaced; confirmation is required.', action: {
+      type: 'confirm-replace', message: 'Connecting this domain replaces the records below. Confirm to continue, or keep them and use a subdomain.', conflicts: c.dns.conflicts, plan: c.dns.plan.actions } });
+    return { outcome: 'wait' };
+  }
+  for (const action of plan.actions) {
+    if (action.op === 'delete') await access.adapter.deleteRecord(c.apex, { type: action.type, name: action.name });
+    else await access.adapter.setRecord(c.apex, { type: action.type, name: action.name, data: action.data, ttl: action.ttl || 600 });
+    if (action.op === 'set') rememberCreated(c, { type: action.type, name: action.name, data: action.data });
+    note(c, `DNS ${action.op} ${action.type} ${action.name}${action.data ? ` -> ${action.data}` : ''}`);
+  }
+  // Verify what the provider now holds.
+  const after = (await access.adapter.listRecords(c.apex)).map(planner.normalizeRecord);
+  const recheck = planner.planDnsChanges(c, after, target, { confirmReplace: true });
+  const outstanding = recheck.actions.filter((action) => action.op === 'set');
+  if (outstanding.length) {
+    waitFor(c, backoff(deps, c.retries, 10000, 120000), deps, { message: `The DNS provider has not applied ${outstanding.map((a) => `${a.type} ${a.name}`).join(', ')} yet.` });
+    if (c.retries > 6) fail(c, 'The DNS provider did not apply the records.', deps);
+    return { outcome: 'wait' };
+  }
+  c.dns.appliedAt = deps.now();
+  c.markModified('dns');
+  note(c, 'DNS records are configured at the provider.');
+  return { outcome: 'applied', access };
+}
+
+// ---- A-record verification helpers -----------------------------------------------------------------------------------
+
+const summarizeHost = (host) => ({ hostname: host.hostname, ok: host.ok, state: host.state, problem: host.problem || null, a: sortedUnion(host.perResolver, 'a'), aaaa: sortedUnion(host.perResolver, 'aaaa'), cname: sortedUnion(host.perResolver, 'cname'),
+  responded: host.responded, asked: host.asked, resolvers: host.perResolver.map(({ server, a, aaaa, cname, status }) => ({ server, a, aaaa, cname, status })) });
+function sortedUnion(perResolver, key) { return [...new Set(perResolver.flatMap((item) => item[key] || []))].sort(); }
+
+/** The pending claim of ANOTHER account for the same names (it is still alive: not failed, not expired, not removed). */
+async function competingClaim(c, deps) {
+  const rival = await DomainConnection.findOne({
+    _id: { $ne: c._id }, userId: { $ne: c.userId }, hostnames: { $in: c.hostnames }, live: true, claimed: false,
+    status: { $in: ['in_progress', 'action_required'] }, 'verification.expiresAt': { $gt: deps.now() }
+  }).select('_id').lean();
+  return Boolean(rival);
+}
+
+/** Has this same account verified every one of these names before, recently? Then the earlier proof still stands. */
+async function priorClaim(c, deps) {
+  const since = new Date(deps.now().getTime() - domainConfig().reverifyMs);
+  for (const hostname of c.hostnames) {
+    const earlier = await DomainConnection.exists({ _id: { $ne: c._id }, userId: c.userId, hostnames: hostname, 'verification.verifiedAt': { $gte: since } });
+    if (!earlier) return false;
+  }
+  return true;
+}
+
+/** Name of a temporary A record that exists only to show that a DNS account really controls the live zone. */
+function probeName(c) {
+  const label = `_veave-${crypto.createHash('sha256').update(`${c._id}|${c.verification.nonce}`).digest('hex').slice(0, 12)}`;
+  return c.kind === 'subdomain' ? `${label}.${c.hostname.slice(0, -(c.apex.length + 1))}` : label;
+}
+
+/**
+ * The A record points at Veave consistently. That is routing, not ownership: anyone may point a name at Veave, and a record that was already
+ * there (a leftover of another account, a site someone else runs) says nothing about the person claiming it now. Control is accepted only from:
+ *   provider        the owner's own DNS account (Cloudflare / GoDaddy) edits the live zone. A temporary probe A record is written through that
+ *                   account and must show up in public DNS: a lookalike zone created in some other account for a domain it does not control
+ *                   (which the provider accepts but the internet never reads) cannot do that
+ *   prior-claim     the same account verified these names recently
+ *   dns-transition  the record was NOT there when the claim started (or the owner removed it and put it back while Veave watched), so
+ *                   whoever edits this zone changed it after the claim began - and no other account is claiming the same names right now
+ * Returns { method, label } or { wait: true } after scheduling the wait / action the owner must see.
+ */
+async function proveControl(c, deps, { expected, options, adapterAccess, target }) {
+  const proof = c.dns.proof;
+
+  if (c.dns.authorized && adapterAccess?.adapter) {
+    if (!proof.liveZoneProvenAt) {
+      const name = probeName(c);
+      const fqdn = `${name}.${c.apex}`;
+      await adapterAccess.adapter.setRecord(c.apex, { type: 'A', name, data: expected[0], ttl: 600 });
+      rememberCreated(c, { type: 'A', name, data: expected[0] });
+      const seen = await deps.verification.checkRouting([fqdn], expected, options);
+      if (!seen.ok) {
+        waitFor(c, backoff(deps, c.retries, 15000, 5 * 60 * 1000), deps, { message: `Waiting for the proof record ${fqdn} to appear in public DNS (${seen.hosts[0].problem || seen.hosts[0].state}). That shows the DNS account really controls this domain.` });
+        return { wait: true };
+      }
+      await adapterAccess.adapter.deleteRecord(c.apex, { type: 'A', name }).catch(() => {});
+      c.dns.created = (c.dns.created || []).filter((item) => !(item.type === 'A' && item.name === name));
+      proof.liveZoneProvenAt = deps.now();
+      c.markModified('dns');
+      note(c, 'The DNS account controls the live zone (temporary proof record seen in public DNS and removed).');
+    }
+    return { method: 'provider', label: `your ${c.dns.provider} account` };
+  }
+
+  if (await priorClaim(c, deps)) return { method: 'prior-claim', label: 'an earlier verified connection of this account' };
+
+  if (await competingClaim(c, deps)) {
+    waitFor(c, 5 * 60 * 1000, deps, { status: 'action_required', message: 'Another Veave account has also asked to connect this domain. A DNS record alone cannot show which of you owns it.', action: {
+      type: 'contested', message: 'Another account has a pending request for this domain, so the A record alone cannot prove it is yours. Connect your Cloudflare or GoDaddy account (Veave then proves control through it), or wait until the other request ends. Nothing is connected until then.', records: planner.manualInstructions(c, target, null) } });
+    return { wait: true };
+  }
+
+  const unproven = c.hostnames.filter((name) => {
+    const seen = proof.hosts[name] || {};
+    if (!seen.baselineAtVeave) return false;
+    return !(seen.sawAwayAt && seen.firstConsistentAt && new Date(seen.sawAwayAt) <= new Date(seen.firstConsistentAt));
+  });
+  if (unproven.length) {
+    waitFor(c, 60000, deps, { status: 'action_required', message: `${unproven.join(', ')} already pointed at Veave before this request, which is not proof that it is yours.`, action: {
+      type: 'repoint-to-prove', message: `${unproven.join(', ')} already points at Veave (it may be left over from another account), so that alone does not prove you control it. Prove it: change the A record to any other address (or remove it) until Veave shows the change here, then set it back to the value below.`, records: planner.manualInstructions(c, target, null), observed: c.dns.checks } });
+    return { wait: true };
+  }
+  return { method: 'dns-transition', label: 'the A record appearing after this request started' };
+}
+
+/** What the owner sees while the records are not right yet: the exact A record, and what each public resolver answers. */
+function waitForRecords(c, deps, target, routing, notReady) {
+  const problems = notReady.map((host) => host.problem).filter(Boolean);
+  const blocking = notReady.some((host) => ['conflict', 'cname', 'stale-aaaa', 'wrong-ip'].includes(host.state));
+  if (c.dns.authorized) { waitFor(c, backoff(deps, c.retries, 15000, 5 * 60 * 1000), deps, { message: problems.join(' ') || 'Waiting for the A record to appear in public DNS.' }); return; }
+  const where = c.dns.provider && c.dns.provider !== 'unknown' ? c.dns.provider : 'your DNS provider';
+  waitFor(c, 60000, deps, { status: 'action_required', message: problems.join(' ') || 'The A record was not found yet.', action: {
+    type: blocking ? 'dns-conflict' : 'add-dns-records',
+    message: `Add this A record at ${where}${c.kind === 'apex' && c.includeWww ? ' (one for the root and one for www)' : ''}. Veave checks public DNS automatically and connects the domain once every resolver returns it. DNS changes can take from minutes to a few hours.`,
+    records: planner.manualInstructions(c, target, null), observed: c.dns.checks,
+    conflicts: notReady.filter((host) => ['conflict', 'cname', 'stale-aaaa', 'wrong-ip'].includes(host.state)).map((host) => ({ code: host.state, name: host.hostname, message: host.problem, blocking: false })) } });
+}
+
+/** Connections started before the A-record change that are still waiting for their TXT record keep their original check. */
+async function legacyTxtVerification(c, deps) {
+  const cfg = domainConfig();
+  if (c.verification.expiresAt && deps.now() > c.verification.expiresAt) {
+    fail(c, 'The verification request expired before the DNS record was found. Start verification again to get a fresh record.', deps);
+    return;
+  }
+  const site = await loadSite(c);
+  const record = deps.verification.challengeRecord(c);
+  const target = await endpoint(c, site, deps);
+
+  // Who runs this domain's DNS, and can Veave change it?
+  if (!c.dns.provider || c.dns.authorized === false && c.retries === 0) {
+    const provider = await deps.providers.detectProvider(c.apex).catch(() => ({ id: 'unknown', label: 'your DNS provider', found: false }));
+    const access = await deps.providers.resolveAdapter(c.apex, { provider, adapters: await adaptersOf(c, deps) });
+    if (access.transient) { waitFor(c, backoff(deps, c.retries, 10000, 120000), deps, { message: access.reason }); return; }
+    c.dns.provider = provider.id;
+    c.dns.authorized = access.authorized;
+    c.dns.mode = access.authorized ? 'automatic' : 'manual';
+    note(c, access.authorized ? `DNS for ${c.apex} is managed at ${provider.label}; Veave can configure it.` : `DNS for ${c.apex} is managed at ${provider.label}; manual setup. ${access.reason || ''}`);
+    c.markModified('dns');
+  }
+  // With authority, Veave publishes the challenge itself (only that one record).
+  if (c.dns.authorized && !c.dns.txtWritten) {
+    const access = await deps.providers.resolveAdapter(c.apex, { provider: { id: c.dns.provider, found: true, label: c.dns.provider }, adapters: await adaptersOf(c, deps) });
+    if (!access.adapter) { c.dns.authorized = false; c.dns.mode = 'manual'; c.markModified('dns'); waitFor(c, 5000, deps, { message: access.reason }); return; }
+    await access.adapter.setRecord(c.apex, { type: 'TXT', name: record.name, data: record.data, ttl: 600 });
+    c.dns.txtWritten = true;
+    rememberCreated(c, { type: 'TXT', name: record.name, data: record.data });
+    note(c, `Wrote the ownership TXT record ${record.name}.`);
+  }
+
+  c.verification.attempts += 1;
+  c.verification.lastCheckedAt = deps.now();
+  const result = await deps.verification.checkChallenge(c, { resolvers: deps.resolvers });
+  if (result.verified) { c.verification.verifiedAt = deps.now(); note(c, `Ownership verified via DNS TXT (${result.via || 'public resolver'}).`); moveTo(c, 'verified', deps); return; }
+
+  if (c.dns.authorized) {
+    waitFor(c, backoff(deps, c.retries, 15000, 5 * 60 * 1000), deps, { message: `${result.reason} Waiting for DNS to propagate.` });
+  } else {
+    const instructions = planner.manualInstructions(c, {}, record) /* ownership first: the CNAME / A record is shown only after Publish */;
+    waitFor(c, 60000, deps, { status: 'action_required', message: result.reason, action: {
+      type: 'add-dns-records', message: `Add these records at ${c.dns.provider && c.dns.provider !== 'unknown' ? c.dns.provider : 'your DNS provider'}. Ownership is verified automatically as soon as the TXT record is visible.`, records: instructions } });
+  }
+}
+
 // ---- stage handlers --------------------------------------------------------------------------------------------------
 const handlers = {
   async validating_request(c, deps) {
@@ -143,14 +348,17 @@ const handlers = {
   },
 
   async pending_verification(c, deps) {
+    if (c.verification.method === 'dns-txt') return legacyTxtVerification(c, deps);
     const cfg = domainConfig();
     if (c.verification.expiresAt && deps.now() > c.verification.expiresAt) {
-      fail(c, 'The verification request expired before the DNS record was found. Start verification again to get a fresh record.', deps);
+      fail(c, 'The connection request expired before the DNS A record was found. Retry to start again.', deps);
       return;
     }
     const site = await loadSite(c);
-    const record = deps.verification.challengeRecord(c);
+    const expected = await expectedAddresses(c, site, deps);
+    if (!expected.length) { fail(c, 'The hosting endpoint address is not configured (PUBLISH_SERVER_IP), so the A record cannot be checked.', deps); return; }
     const target = await endpoint(c, site, deps);
+    const options = { resolvers: deps.resolvers, minResolvers: cfg.minResolvers, expectedV6: cfg.ipv6, allowCname: target.cnameTarget };
 
     // Who runs this domain's DNS, and can Veave change it?
     if (!c.dns.provider || c.dns.authorized === false && c.retries === 0) {
@@ -163,28 +371,62 @@ const handlers = {
       note(c, access.authorized ? `DNS for ${c.apex} is managed at ${provider.label}; Veave can configure it.` : `DNS for ${c.apex} is managed at ${provider.label}; manual setup. ${access.reason || ''}`);
       c.markModified('dns');
     }
-    // With authority, Veave publishes the challenge itself (only that one record).
-    if (c.dns.authorized && !c.dns.txtWritten) {
-      const access = await deps.providers.resolveAdapter(c.apex, { provider: { id: c.dns.provider, found: true, label: c.dns.provider }, adapters: await adaptersOf(c, deps) });
-      if (!access.adapter) { c.dns.authorized = false; c.dns.mode = 'manual'; c.markModified('dns'); waitFor(c, 5000, deps, { message: access.reason }); return; }
-      await access.adapter.setRecord(c.apex, { type: 'TXT', name: record.name, data: record.data, ttl: 600 });
-      c.dns.txtWritten = true;
-      rememberCreated(c, { type: 'TXT', name: record.name, data: record.data });
-      note(c, `Wrote the ownership TXT record ${record.name}.`);
+    c.verification.method = 'dns-a';
+
+    // 1. What public DNS says BEFORE anything is written for this claim. An A record that is already there proves nothing about who is
+    //    claiming the name now, so the snapshot decides which kind of proof is needed. An inconclusive snapshot is simply repeated.
+    if (!c.dns.proof?.baselineAt) {
+      const snapshot = await deps.verification.checkRouting(c.hostnames, expected, options);
+      const unclear = snapshot.hosts.filter((host) => host.state === 'timeout');
+      if (unclear.length) { waitFor(c, backoff(deps, c.retries, 10000, 60000), deps, { message: `Checking the current DNS of ${unclear.map((host) => host.hostname).join(', ')}: ${unclear[0].problem}` }); return; }
+      c.dns.proof = { baselineAt: deps.now(), hosts: Object.fromEntries(snapshot.hosts.map((host) => [host.hostname, { baselineState: host.state, baselineAtVeave: deps.verification.pointsAtExpected(host), sawAwayAt: null, firstConsistentAt: null }])) };
+      c.markModified('dns');
+      const already = snapshot.hosts.filter((host) => c.dns.proof.hosts[host.hostname].baselineAtVeave).map((host) => host.hostname);
+      note(c, already.length ? `${already.join(', ')} already points at Veave before this claim; the record alone cannot prove ownership.` : 'Recorded the current DNS before the claim.');
     }
 
+    // 2. With the owner's own DNS account Veave writes the A record itself; otherwise the owner is shown it.
+    let adapterAccess = null;
+    if (c.dns.authorized) {
+      const synced = await syncProviderRecords(c, deps, target);
+      if (synced.outcome === 'wait') return;
+      if (synced.outcome === 'manual') { c.dns.authorized = false; c.dns.mode = 'manual'; c.markModified('dns'); waitFor(c, 5000, deps, { message: synced.access?.reason }); return; }
+      adapterAccess = synced.access;
+    }
+
+    // 3. Look at the A record on every public resolver.
     c.verification.attempts += 1;
     c.verification.lastCheckedAt = deps.now();
-    const result = await deps.verification.checkChallenge(c, { resolvers: deps.resolvers });
-    if (result.verified) { c.verification.verifiedAt = deps.now(); note(c, `Ownership verified via DNS TXT (${result.via || 'public resolver'}).`); moveTo(c, 'verified', deps); return; }
-
-    if (c.dns.authorized) {
-      waitFor(c, backoff(deps, c.retries, 15000, 5 * 60 * 1000), deps, { message: `${result.reason} Waiting for DNS to propagate.` });
-    } else {
-      const instructions = planner.manualInstructions(c, {}, record) /* ownership first: the CNAME / A record is shown only after Publish */;
-      waitFor(c, 60000, deps, { status: 'action_required', message: result.reason, action: {
-        type: 'add-dns-records', message: `Add these records at ${c.dns.provider && c.dns.provider !== 'unknown' ? c.dns.provider : 'your DNS provider'}. Ownership is verified automatically as soon as the TXT record is visible.`, records: instructions } });
+    const routing = await deps.verification.checkRouting(c.hostnames, expected, options);
+    c.dns.checks = routing.hosts.map(summarizeHost);
+    c.markModified('dns');
+    for (const host of routing.hosts) setHost(c, host.hostname, { dns: { ok: host.ok, problem: host.problem || null, checkedAt: deps.now() } });
+    const proof = c.dns.proof;
+    const minAnswers = Math.min(cfg.minResolvers, routing.hosts[0]?.asked || cfg.minResolvers);
+    for (const host of routing.hosts) {
+      const seen = proof.hosts[host.hostname] || (proof.hosts[host.hostname] = { baselineState: null, baselineAtVeave: false, sawAwayAt: null, firstConsistentAt: null });
+      if (host.ok) seen.firstConsistentAt = seen.firstConsistentAt || deps.now();
+      else seen.firstConsistentAt = null;
+      // "Away" counts only when enough resolvers answered and not one of them shows the Veave address.
+      if (host.responded >= minAnswers && !deps.verification.pointsAtExpected(host)) seen.sawAwayAt = seen.sawAwayAt || deps.now();
     }
+    c.markModified('dns');
+
+    const notReady = routing.hosts.filter((host) => !host.ok);
+    if (notReady.length) { waitForRecords(c, deps, target, routing, notReady); return; }
+    const stableFor = (name) => (proof.hosts[name]?.firstConsistentAt ? deps.now() - new Date(proof.hosts[name].firstConsistentAt) : 0);
+    if (c.hostnames.some((name) => stableFor(name) < cfg.stableMs)) {
+      waitFor(c, Math.min(20000, Math.max(1000, cfg.stableMs)), deps, { message: 'The A record is visible. Confirming that every public DNS server keeps giving the same answer.' });
+      return;
+    }
+
+    // 4. The record is right and stable. Is it proof that THIS claimant controls the domain?
+    const authority = await proveControl(c, deps, { expected, options, adapterAccess, target });
+    if (authority.wait) return;
+    c.verification.verifiedAt = deps.now();
+    c.verification.proofMethod = authority.method;
+    note(c, `${c.hostnames.join(', ')} resolves to Veave on every public DNS server checked (${routing.hosts[0].responded} answering); control confirmed by ${authority.label}.`);
+    moveTo(c, 'verified', deps);
   },
 
   async verified(c, deps) {
@@ -209,11 +451,9 @@ const handlers = {
     const site = await loadSite(c);
     if (!site) { waitFor(c, 30000, deps, { message: 'The project is not published (the build failed or was taken down). Fix that and press Publish again; this domain stays connected and continues from here.' }); return; }
     const target = await endpoint(c, site, deps);
-    const provider = { id: c.dns.provider || 'unknown', found: Boolean(c.dns.provider && c.dns.provider !== 'unknown'), label: c.dns.provider || 'your DNS provider' };
-    const access = await deps.providers.resolveAdapter(c.apex, { provider, adapters: await adaptersOf(c, deps) });
-    if (access.transient) { waitFor(c, backoff(deps, c.retries, 10000, 120000), deps, { message: access.reason }); return; }
-
-    if (!access.adapter) {
+    const synced = await syncProviderRecords(c, deps, target);
+    if (synced.outcome === 'wait') return;
+    if (synced.outcome === 'manual') {
       const records = planner.manualInstructions(c, target, null);
       const plan = planner.planDnsChanges(c, [], target, {});
       if (plan.error) { fail(c, plan.error, deps, { recoverable: true }); return; }
@@ -224,40 +464,6 @@ const handlers = {
       c.actionRequired = { type: 'add-dns-records', message: 'Add these DNS records. Veave detects them automatically.', records };
       return;
     }
-
-    // Read first, change only what is needed, then read again to prove it.
-    const existing = await access.adapter.listRecords(c.apex);
-    const relevant = existing.map(planner.normalizeRecord);
-    const plan = planner.planDnsChanges(c, relevant, target, { confirmReplace: c.dns.confirmReplace });
-    c.dns.plan = { actions: plan.actions.map(({ op, type, name, data, reason }) => ({ op, type, name, data, reason })), satisfied: plan.satisfied.length };
-    c.dns.conflicts = plan.conflicts.map(({ code, name, type, message, blocking, records }) => ({ code, name, type, message, blocking, records: (records || []).map((r) => ({ type: r.type, name: r.name, data: r.data })) }));
-    c.markModified('dns');
-    if (plan.error) { fail(c, plan.error, deps); return; }
-    if (plan.manual) {
-      c.stage = 'configuring_dns';
-      waitFor(c, 5 * 60 * 1000, deps, { status: 'action_required', message: plan.conflicts.find((x) => x.blocking)?.message, action: {
-        type: 'dns-conflict', message: 'Some existing DNS records cannot be changed automatically. Resolve them at your DNS provider; Veave will continue on its own.', conflicts: c.dns.conflicts, records: planner.manualInstructions(c, target, null) } });
-      return;
-    }
-    if (plan.blocked) {
-      waitFor(c, 5 * 60 * 1000, deps, { status: 'action_required', message: 'Existing DNS records would be replaced; confirmation is required.', action: {
-        type: 'confirm-replace', message: 'Connecting this domain replaces the records below. Confirm to continue, or keep them and use a subdomain.', conflicts: c.dns.conflicts, plan: c.dns.plan.actions } });
-      return;
-    }
-    for (const action of plan.actions) {
-      if (action.op === 'delete') await access.adapter.deleteRecord(c.apex, { type: action.type, name: action.name });
-      else await access.adapter.setRecord(c.apex, { type: action.type, name: action.name, data: action.data, ttl: action.ttl || 600 });
-      if (action.op === 'set') rememberCreated(c, { type: action.type, name: action.name, data: action.data });
-      note(c, `DNS ${action.op} ${action.type} ${action.name}${action.data ? ` -> ${action.data}` : ''}`);
-    }
-    // Verify what the provider now holds.
-    const after = (await access.adapter.listRecords(c.apex)).map(planner.normalizeRecord);
-    const recheck = planner.planDnsChanges(c, after, target, { confirmReplace: true });
-    const outstanding = recheck.actions.filter((action) => action.op === 'set');
-    if (outstanding.length) { waitFor(c, backoff(deps, c.retries, 10000, 120000), deps, { message: `The DNS provider has not applied ${outstanding.map((a) => `${a.type} ${a.name}`).join(', ')} yet.` }); if (c.retries > 6) fail(c, 'The DNS provider did not apply the records.', deps); return; }
-    c.dns.appliedAt = deps.now();
-    c.markModified('dns');
-    note(c, 'DNS records are configured at the provider.');
     moveTo(c, 'dns_pending', deps);
     c.nextRunAt = new Date(deps.now().getTime() + 5000);
   },

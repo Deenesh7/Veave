@@ -48,7 +48,7 @@ async function commitTextChange({ site, user, change, instruction }) {
       siteId: site._id, pageId: null, userId: idOf(user), number: updated.revision, kind: 'text-edit',
       instruction, files: change.changed, before: change.previous, siteRevision: updated.revision
     });
-    return { changed: true, path: change.extra.path, siteRevision: updated.revision, projectRevision: change.written };
+    return { changed: true, path: change.extra.path, siteRevision: updated.revision, projectRevision: change.written, ...(change.extra.wholeOnly ? { wholeOnly: true } : {}) };
   } catch (error) {
     if (bumped) await TemplateSite.updateOne({ _id: site._id }, { $inc: { revision: -1 } }).catch(() => {});
     await undoFiles(site, change);
@@ -1381,8 +1381,8 @@ function cleanUrl(raw) {
   return `https://${url}`;
 }
 
-/** Updates the URL property on the object literal holding a data-file link text (for .map()-rendered lists). */
-function updateObjectLinkUrl(content, index, url) {
+/** The object literal `{ ... }` that holds the data-file string at `index`: { open, close } in the file, or null. */
+function objectBounds(content, index) {
   let open = -1;
   let depth = 0;
   let quote = '';
@@ -1405,12 +1405,52 @@ function updateObjectLinkUrl(content, index, url) {
     if (ch === '{') depth += 1;
     else if (ch === '}') { depth -= 1; if (depth === 0) { close = i; break; } }
   }
-  if (close < 0) return null;
-  const obj = content.slice(open, close + 1);
-  const prop = /\b(href|to|url|link|path)\s*:\s*(['"])([^'"]*)\2/.exec(obj);
-  if (!prop) return null;
-  const replaced = obj.replace(prop[0], `${prop[1]}: ${prop[2]}${url}${prop[2]}`);
-  return `${content.slice(0, open)}${replaced}${content.slice(close + 1)}`;
+  return close < 0 ? null : { open, close };
+}
+
+const LINK_PROP = /\b(href|to|url|link|path)\s*:\s*(['"])([^'"]*)\2/;
+
+/**
+ * Sets, adds or removes the address of ONE item of a list written in a data file (a text that is rendered by .map()).
+ * With a url: the item's own href/to/url property is changed, or `href` is added to this item only. With an empty url the property is removed.
+ * Returns { content, key, added } (key: the property that holds the shown text), or null when the object cannot be found.
+ */
+function setObjectLink(content, index, url) {
+  const box = objectBounds(content, index);
+  if (!box) return null;
+  const obj = content.slice(box.open, box.close + 1);
+  const prop = LINK_PROP.exec(obj);
+  const before = obj.slice(0, index - box.open);
+  const keyHit = /([A-Za-z_$][\w$]*)\s*:\s*['"`]?$/.exec(before);
+  const key = keyHit ? keyHit[1] : '';
+  let replaced;
+  let added = false;
+  if (url) {
+    if (prop) replaced = obj.replace(prop[0], `${prop[1]}: ${prop[2]}${url}${prop[2]}`);
+    else { replaced = obj.replace(/[\s,]*\}$/, `, href: '${url}' }`); added = true; }
+  } else {
+    if (!prop) return { content, key, added: false, missing: true };
+    replaced = obj.replace(new RegExp(`\\s*${prop[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*,?`), (m) => (/^\s*\n/.test(m) ? '' : ' ')).replace(/,(\s*)\}$/, '$1}');
+  }
+  return { content: `${content.slice(0, box.open)}${replaced}${content.slice(box.close + 1)}`, key, added, prop: prop ? prop[1] : 'href' };
+}
+
+/** In the JSX that draws a list, shows `{item.key}` as a link when this item has an href (so an added href really makes a link). */
+function linkListText(content, key, prop = 'href') {
+  if (!key) return content;
+  const re = new RegExp(`\\{\\s*([A-Za-z_$][\\w$]*)\\.${key}\\s*\\}`, 'g');
+  return content.replace(re, (whole, v, at) => {
+    // Not the value of an attribute (key={item.label}), and not already inside a link.
+    if (/=\s*$/.test(content.slice(Math.max(0, at - 6), at))) return whole;
+    const open = enclosingOpenTag(content, at);
+    if (open && /^(?:a|Link|NavLink|button)$/.test(open.tagName)) return whole;
+    return `{${v}.${prop} ? <a href={${v}.${prop}} {...(/^https?:/i.test(${v}.${prop}) ? { target: '_blank', rel: 'noopener noreferrer' } : {})} className="underline underline-offset-2">{${v}.${key}}</a> : ${v}.${key}}`;
+  });
+}
+
+/** After an item lost its address: a router link that read it still needs something to point to. */
+function keepRouterTarget(content, prop) {
+  return content.replace(new RegExp(`\\bto=\\{\\s*([A-Za-z_$][\\w$]*)\\.${prop}\\s*\\}`, 'g'), (whole, v) => `to={${v}.${prop} || '#'}`);
 }
 
 /** Finds an enclosing `<a|Link|NavLink>` around `[innerStart, innerEnd]`, climbing through simple inline wrapper tags. */
@@ -1450,11 +1490,18 @@ function applyLink(files, page, text, part, url, source = null) {
     const own = source?.file ? byPathOf(files, source.file) : null;
     const nearMap = own && source?.line ? /\.map\s*\(/.test(own.content.split('\n').slice(Math.max(0, source.line - 25), source.line).join('\n')) : false;
     if (nearMap) {
-      if (url && (!part || part === text)) {
-        const updatedObj = updateObjectLinkUrl(content, at.index, url);
-        if (updatedObj) return { files: files.map((item) => (item.path === hit.path ? { ...item, content: updatedObj, blob: null } : item)), path: hit.path };
-      }
-      throw new ValidationError('This link comes from a shared list, so removing its URL needs the AI — or delete the link text to remove the item.');
+      // One item of a list: its own address is written into (or taken out of) the list's data, so no other item changes. Only the whole text can carry it.
+      const done = setObjectLink(content, at.index, url);
+      if (!done) throw new ValidationError('The list item of this text could not be found in its data.');
+      if (done.missing) throw new ValidationError('This text has no link to remove.');
+      let nextFiles = files.map((item) => (item.path === hit.path ? { ...item, content: done.content, blob: null } : item));
+      nextFiles = nextFiles.map((item) => {
+        if (item.path !== own.path || typeof item.content !== 'string') return item;
+        const reads = new RegExp(`\\.${done.prop}\\b`).test(item.content);
+        const jsx = url ? (reads ? item.content : linkListText(item.content, done.key, done.prop)) : keepRouterTarget(item.content, done.prop);
+        return jsx === item.content ? item : { ...item, content: jsx, blob: null };
+      });
+      return { files: nextFiles, path: hit.path, wholeOnly: Boolean(part && part !== text) };
     }
     const children = own && source?.line ? elementChildren(own.content, source.line) : null;
     if (!children) throw new ValidationError(`Could not find a linkable JSX element for “${text.slice(0, 60)}”.`);
@@ -1473,7 +1520,6 @@ function applyLinkAt(files, filePath, content, at, part, text, url) {
   let next;
   if (foundLink) {
     const { open, close } = foundLink;
-    if (!whole) throw new ValidationError('This text is already a link. Select all of it to change or remove the link.');
     if (!url) {
       const inner = content.slice(open.end, close.index);
       const unwrapped = inner.includes('\n') ? inner.replace(/^\s*\n\s*|\s*\n\s*$/g, '') : inner;

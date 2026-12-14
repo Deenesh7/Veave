@@ -63,6 +63,8 @@ function parseSrcset(value) {
 
 /** Role of an asset, decided from what the source page says about it (never from how it looks). */
 function classifyAssetRole(asset = {}) {
+  if (/^video\//.test(asset.mimeType || '')) return 'video';
+  if (asset.mimeType === 'application/json') return 'animation';
   const associations = asset.associations || [];
   const text = [asset.url, asset.alt, ...associations.flatMap((item) => [item.alt, item.selector, item.element?.classes, item.element?.id, item.section?.classes, item.section?.heading])]
     .filter(Boolean).join(' ').toLowerCase();

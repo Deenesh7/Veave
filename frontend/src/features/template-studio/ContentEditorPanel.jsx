@@ -301,12 +301,9 @@ export default function ContentEditorPanel({ className = '' }) {
   };
 
   // Dragging the panel's right edge changes its width; the width is remembered.
-  // With the menu sidebar and the Pages column both folded, Content and Preview share the room 30 / 70 (until the owner drags the edge).
-  const menuHidden = useTemplateStudioStore((state) => state.appSidebarHidden);
-  const pagesFolded = useTemplateStudioStore((state) => state.pagesCollapsed);
+  // Content and Preview share the room 20 / 80 by default, whether or not the Pages column is open (until the owner drags the edge; double-click the edge to return to 20 / 80).
   const [manualSize, setManualSize] = useState(false);
-  useEffect(() => { if (!(menuHidden && pagesFolded)) setManualSize(false); }, [menuHidden, pagesFolded]);
-  const focusLayout = menuHidden && pagesFolded && !collapsed && !manualSize;
+  const focusLayout = !collapsed && !manualSize;
 
   const startResize = (event) => {
     event.preventDefault();
@@ -326,7 +323,7 @@ export default function ContentEditorPanel({ className = '' }) {
         <IconButton label="Show Content" onClick={() => setCollapsed(false)}><ChevronsRight className="h-4 w-4" /></IconButton>
       </aside>
     ) : null}
-    <section ref={panel} aria-label="Content editor" onPointerDownCapture={foldMenu} onFocusCapture={foldMenu} style={{ '--content-width': focusLayout ? 'calc((100% - 3rem) * 0.3)' : `${contentWidth}px` }}
+    <section ref={panel} aria-label="Content editor" onPointerDownCapture={foldMenu} onFocusCapture={foldMenu} style={{ '--content-width': focusLayout ? 'max(300px, calc((100% - 3rem) * 0.2))' : `${contentWidth}px` }}
       className={`${className} ${collapsed ? 'lg:!hidden' : ''} relative w-full shrink-0 flex-col border-r ${line} bg-[#FBF9F4] lg:w-[var(--content-width)] ${resizing ? '' : 'lg:transition-[width] lg:duration-200'}`}>
       <PanelHeader title={<>Content{site && page ? <span className={`ml-2 font-sans text-sm ${muted}`} title={page.route || undefined}>· {page.name}</span> : null}</>} action={<IconButton label="Hide Content" className="hidden lg:block" onClick={() => setCollapsed(true)}><ChevronsLeft className="h-4 w-4" /></IconButton>} />
 
@@ -337,7 +334,7 @@ export default function ContentEditorPanel({ className = '' }) {
       {site && page ? (
         <div className="min-h-0 flex-1 divide-y divide-[#E2DCCF] overflow-y-auto">
           {/* A. Text clicked in the preview: edit it here and the page changes as you type */}
-          <section aria-label="Selected text" className="px-5 py-4">
+          <section aria-label="Selected text" className={`px-5 py-4 ${!selectedText && !textSaveFailure ? 'hidden' : ''}`}>
             <div className="mb-2 flex items-baseline justify-between">
               <SectionTitle><Type className="mr-1 inline h-3 w-3 align-[-2px]" />Text in the page</SectionTitle>
               {selectedText ? <button type="button" onClick={closeSelectedText} aria-label="Done editing this text" className="rounded p-0.5 hover:bg-[#EFEBE1]"><X className="h-3 w-3" /></button> : null}
@@ -465,9 +462,7 @@ export default function ContentEditorPanel({ className = '' }) {
                 </div>
               </div>
               );
-            })() : (
-              <p className={`rounded-md border border-dashed ${line} p-3 text-center text-xs ${muted}`}>Click any text in the preview to edit it here.</p>
-            )}
+            })() : null}
           </section>
 
           {barTexts ? (
@@ -696,7 +691,7 @@ export default function ContentEditorPanel({ className = '' }) {
 
       {/* Drag the right edge to resize (desktop) */}
       <div role="separator" aria-orientation="vertical" aria-label="Resize the content panel" aria-valuemin={CONTENT_MIN} aria-valuemax={CONTENT_MAX} aria-valuenow={contentWidth} tabIndex={0}
-        onPointerDown={startResize} onDoubleClick={() => setContentWidth(360)}
+        onPointerDown={startResize} onDoubleClick={() => { setContentWidth(360); setManualSize(false); }}
         onKeyDown={(event) => { if (event.key === 'ArrowLeft') setContentWidth(contentWidth - 20); if (event.key === 'ArrowRight') setContentWidth(contentWidth + 20); }}
         className={`absolute inset-y-0 -right-1 z-10 hidden w-2 cursor-col-resize lg:block ${resizing ? 'bg-[#5E7B5F]/40' : 'hover:bg-[#5E7B5F]/30 focus:bg-[#5E7B5F]/30'}`} />
     </section>
