@@ -2935,7 +2935,16 @@ class JobManager {
           job.analysis = { ...(job.analysis || {}), routingValidation: routingSummary };
           await GenerationJob.updateOne({ jobId }, { $set: { 'analysis.routingValidation': routingSummary } }).catch(() => {});
           logger.info(`Job ${jobId} multi-page routing: ${routing.status}; ${routing.issues.length} issue(s), ${repairsApplied.length} repair(s).`);
-          if (!routing.ok) {
+          // Thin or look-alike pages that the repairs could not fix must not throw away a whole finished clone: the project compiles and the
+          // pages exist, so they are kept and the problem is reported on the job. Only a build that cannot compile or a crashing page fails the job.
+          const SOFT_ROUTING_KINDS = new Set(['route-blank', 'route-shows-home', 'routes-identical', 'navigation-does-not-work', 'unknown-route-blank', 'unknown-route-shows-home']);
+          const hardRoutingFailures = routing.ok ? [] : routing.fatal.filter((issue) => !SOFT_ROUTING_KINDS.has(issue.kind));
+          if (!routing.ok && !hardRoutingFailures.length && !blockingProblems(updatedFiles).length) {
+            const softSummary = routing.fatal.map((issue) => `${issue.route}: ${issue.detail}`).join(' | ').slice(0, 1500);
+            logger.warn(`Job ${jobId} keeping the clone although ${routing.fatal.length} route(s) are still thin or repeated after ${repairsApplied.length} repair(s): ${softSummary}`);
+            job.analysis = { ...(job.analysis || {}), routingValidation: { ...routingSummary, acceptedWithIssues: true, acceptedIssues: softSummary } };
+            await GenerationJob.updateOne({ jobId }, { $set: { 'analysis.routingValidation.acceptedWithIssues': true, 'analysis.routingValidation.acceptedIssues': softSummary } }).catch(() => {});
+          } else if (!routing.ok) {
             const compileProblems = blockingProblems(updatedFiles);
             throw new AIResponseValidationError(`Multi-page routing validation failed after ${repairsApplied.length} automatic repair(s): ${routing.fatal.map((issue) => `${issue.route}: ${issue.detail}`).join(' | ')}${compileProblems.length ? ` | The project also has compile problems: ${compileProblems.slice(0, 3).join('; ')}` : ''}`.slice(0, 1800));
           }

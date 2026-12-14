@@ -28,7 +28,8 @@ function normalizeAssetType(contentType, url = '') {
 // (CLONE_ROUTE_HARD_CAP, 150). The crawl keeps going past pages that fail until the limit of pages was captured
 // successfully, or the site has no more. Whatever was discovered but not captured is reported, never dropped silently.
 const ROUTE_HARD_CAP = Math.max(1, Math.min(500, Number.parseInt(process.env.CLONE_ROUTE_HARD_CAP, 10) || 150));
-const CLONE_ROUTE_LIMIT = Math.max(1, Math.min(ROUTE_HARD_CAP, Number.parseInt(process.env.CLONE_ROUTE_LIMIT, 10) || 40));
+// CLONE_MAX_ROUTES is the older name of CLONE_ROUTE_LIMIT; deployments that still set only the old one keep their limit.
+const CLONE_ROUTE_LIMIT = Math.max(1, Math.min(ROUTE_HARD_CAP, Number.parseInt(process.env.CLONE_ROUTE_LIMIT, 10) || Number.parseInt(process.env.CLONE_MAX_ROUTES, 10) || 40));
 const cloneAnimations = require('./cloneAnimations');
 const cloneVisualDiff = require('./cloneVisualDiff');
 const DEFAULT_MAX_ROUTES = CLONE_ROUTE_LIMIT;
