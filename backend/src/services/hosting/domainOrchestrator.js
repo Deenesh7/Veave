@@ -477,14 +477,12 @@ const handlers = {
     const synced = await syncProviderRecords(c, deps, target);
     if (synced.outcome === 'wait') return;
     if (synced.outcome === 'manual') {
-      const records = planner.manualInstructions(c, target, null);
       const plan = planner.planDnsChanges(c, [], target, {});
       if (plan.error) { fail(c, plan.error, deps, { recoverable: true }); return; }
       c.dns.authorized = false; c.dns.mode = 'manual';
       c.markModified('dns');
-      note(c, 'DNS must be changed by the domain owner; instructions are shown.');
-      c.stage = 'dns_pending'; c.retries = 0; c.nextRunAt = deps.now(); c.status = 'action_required';
-      c.actionRequired = { type: 'add-dns-records', message: 'Add these DNS records. Veave detects them automatically.', records };
+      // Nothing is asked for here: the next step looks at DNS and shows the records only if they are really missing.
+      moveTo(c, 'dns_pending', deps);
       return;
     }
     moveTo(c, 'dns_pending', deps);
@@ -508,7 +506,10 @@ const handlers = {
       return;
     }
     const problems = checks.filter((check) => !check.ok).map((check) => check.problem);
+    // Records seen and verified a moment ago that a server now shows nothing for are a DNS delay, not something to add again.
+    const onlyMissing = Boolean(c.verification.verifiedAt) && checks.every((check) => check.ok || !check.a.length);
     if (c.dns.authorized) waitFor(c, backoff(deps, c.retries, 20000, 10 * 60 * 1000), deps, { message: problems.join(' ') });
+    else if (onlyMissing && c.retries < 30) waitFor(c, backoff(deps, c.retries, 20000, 2 * 60 * 1000), deps, { message: `${problems.join(' ')} It was verified already, so there is nothing to add; Veave keeps checking.` });
     else {
       const records = planner.manualInstructions(c, await endpoint(c, site, deps), null);
       waitFor(c, 60000, deps, { status: 'action_required', message: problems.join(' '), action: { type: 'add-dns-records', message: 'Waiting for these DNS records. Veave checks automatically.', records, observed: c.dns.checks } });
