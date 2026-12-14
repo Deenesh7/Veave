@@ -143,7 +143,9 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
   const canPublish = Boolean(projectId) && !busy && !isPublishing && !loading && customValid && !verifying;
   // "Published" means a visitor can open it: the Veave address answers, or the custom domain passed DNS and HTTPS. Never earlier.
   const domainActive = domainState?.stage === 'active';
-  const reachable = (isLive && site?.subdomainEnabled !== false) || domainActive;
+  // Built and saved is not the same as open to visitors: the publish check may have found the address unreachable.
+  const unreachable = isLive && !domainActive && deployment?.publicCheck?.ok === false;
+  const reachable = (isLive && site?.subdomainEnabled !== false && !unreachable) || domainActive;
   const waitingForDomain = isLive && !reachable && Boolean(domainState?.domain);
   const publishLabel = customOn && !(connectedHere && domainActive) ? (verifying ? 'Verifying…' : 'Verify Connection') : isLive ? 'Republish' : failed && !isLive ? 'Retry publish' : 'Publish Project';
 
@@ -182,7 +184,7 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
         <div className="flex items-center gap-2.5 min-w-0">
           <div className={`w-3 h-3 rounded-full shrink-0 ${
             isPublishing ? 'bg-amber-500 ring-4 ring-amber-100 animate-pulse'
-              : reachable ? 'bg-emerald-500 ring-4 ring-emerald-100' : waitingForDomain ? 'bg-amber-400 ring-4 ring-amber-100' : 'bg-zinc-300'
+              : reachable ? 'bg-emerald-500 ring-4 ring-emerald-100' : waitingForDomain || unreachable ? 'bg-amber-400 ring-4 ring-amber-100' : 'bg-zinc-300'
           }`} />
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
@@ -190,10 +192,10 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
               <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
                 isPublishing ? 'bg-amber-50 text-amber-700 border border-amber-200'
                   : reachable ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                  : waitingForDomain ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                  : waitingForDomain || unreachable ? 'bg-amber-50 text-amber-700 border border-amber-200'
                   : 'bg-zinc-100 text-zinc-600 border border-zinc-200'
               }`}>
-                {loading ? 'Checking...' : isPublishing ? 'Publishing' : reachable ? 'Published' : waitingForDomain ? 'Waiting for your domain' : 'Not Published'}
+                {loading ? 'Checking...' : isPublishing ? 'Publishing' : reachable ? 'Published' : waitingForDomain ? 'Waiting for your domain' : unreachable ? 'Built, not reachable yet' : 'Not Published'}
               </span>
             </div>
             <p className="text-[11px] text-zinc-500 mt-0.5">
@@ -230,18 +232,21 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
               const done = index < stageIndex;
               const active = !done && deployment.status === 'running' && index === stageIndex;
               const errored = !done && failed && index === stageIndex;
-              const caption = errored ? 'Failed' : done ? 'Completed' : active ? 'In progress' : 'Pending';
+              // The last step claims visitors can open the site, so it is not ticked while they cannot.
+              const notLive = stage.id === 'published' && done && unreachable;
+              const caption = errored ? 'Failed' : notLive ? 'Not reachable' : done ? 'Completed' : active ? 'In progress' : 'Pending';
               return (
                 <li key={stage.id} className="flex-1 flex flex-col items-center gap-1 min-w-0" aria-label={`${stage.label}: ${caption}`}>
                   <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
                     errored ? 'bg-rose-100 text-rose-600'
+                      : notLive ? 'bg-amber-100 text-amber-700'
                       : done ? 'bg-emerald-500 text-white'
                       : active ? 'bg-zinc-900 text-white' : 'bg-zinc-100 text-zinc-400'
                   }`}>
-                    {errored ? '!' : done ? <Check className="w-3 h-3" /> : active ? <Loader2 className="w-3 h-3 animate-spin" /> : index + 1}
+                    {errored || notLive ? '!' : done ? <Check className="w-3 h-3" /> : active ? <Loader2 className="w-3 h-3 animate-spin" /> : index + 1}
                   </span>
                   <span className={`text-[10px] truncate ${active || done ? 'text-zinc-800 font-semibold' : errored ? 'text-rose-600 font-semibold' : 'text-zinc-400'}`}>{stage.label}</span>
-                  <span className={`text-[9px] truncate ${errored ? 'text-rose-600' : done ? 'text-emerald-600' : active ? 'text-zinc-700' : 'text-zinc-400'}`}>{caption}</span>
+                  <span className={`text-[9px] truncate ${errored ? 'text-rose-600' : notLive ? 'text-amber-700' : done ? 'text-emerald-600' : active ? 'text-zinc-700' : 'text-zinc-400'}`}>{caption}</span>
                 </li>
               );
             })}
@@ -273,8 +278,8 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
         </div>
       )}
 
-      {/* Live URL */}
-      {isLive && liveUrl && (
+      {/* Live URL (an address that does not open is not shown at all) */}
+      {isLive && liveUrl && deployment?.publicCheck?.ok !== false && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
           <label className="block text-[11px] font-mono font-bold uppercase text-emerald-700/70 mb-1.5">Live URL</label>
           <div className="flex items-center justify-between gap-2 bg-white rounded-lg border border-emerald-200 px-3 py-2">
@@ -294,11 +299,6 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
               </a>
             </div>
           </div>
-          {deployment?.publicCheck && !deployment.publicCheck.ok && (
-            <p className="mt-1.5 text-[11px] text-amber-700">
-              Published, but the public URL was not reachable yet ({deployment.publicCheck.error}). DNS or HTTPS may still be propagating.
-            </p>
-          )}
         </div>
       )}
 
