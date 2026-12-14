@@ -695,9 +695,98 @@ function namesToItems(names) {
   });
 }
 
+
+// ---- Header and footer ----------------------------------------------------------------------------------------------------
+// The Content list shows the page's own sections. The site's Header and Footer are separate, first-class entries: they are found in the
+// project's real files (a shared component, a layout, or an inline <header> / <footer> of the page) and are never counted among the numbered
+// sections, so the numbers the owner and the AI use for sections do not move.
+
+const HEADER_COMPONENT = /^(?:Site)?(?:Header|Navbar|NavBar|Navigation|TopBar|TopNav|MainNav|Masthead|Nav)$/;
+const FOOTER_COMPONENT = /^(?:Site)?(?:Footer|BottomBar)$/;
+const CHROME_PRIORITY = ['Header', 'SiteHeader', 'Navbar', 'NavBar', 'Navigation', 'TopBar', 'TopNav', 'MainNav', 'Masthead', 'Nav', 'Footer', 'SiteFooter', 'BottomBar'];
+const LAYOUT_FILE = /(?:^|\/)(?:App|Layout|[A-Za-z]*Layout|Shell|Root|Template|MainLayout|SiteLayout)\.(?:jsx?|tsx?)$/;
+const SOURCE_FILE = /^src\/.*\.(?:jsx?|tsx?)$/;
+const lineOfIndex = (text, index) => text.slice(0, Math.max(0, index)).split('\n').length;
+const baseName = (path) => String(path).split('/').pop().replace(/\.[^.]+$/, '');
+const cleanPath = (value) => String(value || '').replace(/^\/+/, '');
+
+/** The first line of the element a component renders (its outermost JSX), so the entry can point at the real source. */
+function chromeRootLine(source, tag) {
+  const direct = new RegExp(`<${tag}\\b`, 'i').exec(source);
+  if (direct) return lineOfIndex(source, direct.index);
+  const returned = /return\s*\(?\s*</.exec(source);
+  return returned ? lineOfIndex(source, returned.index) : 1;
+}
+
+/**
+ * Where the header and footer of one page are written. Pure: `files` = [{ path, content }] (the project's files), `pagePath` = the page's file.
+ *   scope 'page'    the page itself renders its own <header> / <footer> (also a captured or cloned page)
+ *   scope 'shared'  a component or layout file renders it, so one edit reaches every page that uses it
+ * A kind with nothing found is { missing: true }, so the list can offer to add one instead of showing an empty row.
+ */
+function findChrome({ files, pagePath }) {
+  const list = (files || []).filter((file) => file && typeof file.content === 'string' && SOURCE_FILE.test(cleanPath(file.path)));
+  const byPath = new Map(list.map((file) => [cleanPath(file.path), file]));
+  const page = byPath.get(cleanPath(pagePath)) || null;
+  const pageSource = page ? page.content : '';
+  const importers = list.filter((file) => LAYOUT_FILE.test(cleanPath(file.path)) || cleanPath(file.path) === cleanPath(pagePath));
+  const result = {};
+
+  for (const kind of ['header', 'footer']) {
+    const nameRe = kind === 'header' ? HEADER_COMPONENT : FOOTER_COMPONENT;
+    const tag = kind === 'header' ? 'header' : 'footer';
+    const label = kind === 'header' ? 'Header' : 'Footer';
+    const item = (extra) => ({ id: kind, name: label, kind, missing: false, ...extra });
+
+    // 1. A component file: the one the page (or the layout around every page) imports.
+    const candidates = list.filter((file) => nameRe.test(baseName(file.path)) && !/\.(?:test|spec|stories)\./.test(file.path) && file !== page)
+      .sort((a, b) => CHROME_PRIORITY.indexOf(baseName(a.path).replace(/^Site/, '')) - CHROME_PRIORITY.indexOf(baseName(b.path).replace(/^Site/, '')));
+    const importedBy = (candidate) => importers.filter((file) => new RegExp(`from\\s+['"][^'"]*\\/${baseName(candidate.path)}(?:\\.[jt]sx?)?['"]`).test(file.content));
+    const pageImports = candidates.filter((candidate) => page && importedBy(candidate).includes(page));
+    const layoutImports = candidates.filter((candidate) => importedBy(candidate).some((file) => file !== page));
+    const chosen = pageImports[0] || layoutImports[0] || (candidates.length === 1 ? candidates[0] : null);
+    if (chosen) {
+      const where = importedBy(chosen);
+      result[kind] = item({ scope: 'shared', component: baseName(chosen.path), file: cleanPath(chosen.path), line: chromeRootLine(chosen.content, tag), usedBy: where.some((file) => file !== page) ? 'layout' : 'page' });
+      continue;
+    }
+    // 2. Written inline in the page itself (captured and cloned pages, or a page that builds its own chrome).
+    const inline = new RegExp(`<${tag}\\b`, 'i').exec(pageSource);
+    if (inline) { result[kind] = item({ scope: 'page', component: null, file: cleanPath(pagePath), line: lineOfIndex(pageSource, inline.index) }); continue; }
+    // 3. Written inline in the layout / App that wraps every page.
+    const layout = importers.find((file) => file !== page && new RegExp(`<${tag}\\b`, 'i').test(file.content));
+    if (layout) { result[kind] = item({ scope: 'shared', component: baseName(layout.path), file: cleanPath(layout.path), line: chromeRootLine(layout.content, tag), usedBy: 'layout' }); continue; }
+    result[kind] = { id: kind, name: label, kind, missing: true, scope: null, file: null, line: null };
+  }
+  return result;
+}
+
+/** The header and footer entries of a page, read from the project's real files (see findChrome). Never throws: unknown means "not found". */
+async function describeChrome(site, page) {
+  try {
+    const project = await require('../../models/Project').findOne({ _id: site.projectId }, { files: 1 }).lean();
+    const storage = require('../storage/s3BlobStorage');
+    const files = [];
+    for (const stored of (project?.files || [])) {
+      if (!stored || !SOURCE_FILE.test(cleanPath(stored.path))) continue;
+      // Only the files that can hold a header or footer are read: the page, the layouts that wrap pages, and the components named like one.
+      const name = baseName(stored.path);
+      const relevant = cleanPath(stored.path) === cleanPath(page?.componentPath) || LAYOUT_FILE.test(cleanPath(stored.path)) || HEADER_COMPONENT.test(name) || FOOTER_COMPONENT.test(name);
+      if (!relevant) continue;
+      if (files.length >= 60) break;
+      const file = typeof stored.content === 'string' && stored.content !== '' ? stored : await storage.hydrateFile(stored).catch(() => null);
+      if (file && typeof file.content === 'string') files.push({ path: stored.path, content: file.content });
+    }
+    return findChrome({ files, pagePath: page?.componentPath });
+  } catch (error) {
+    logger.warn(`Header and footer of page ${page?._id} could not be read: ${error.message}`);
+    return { header: null, footer: null };
+  }
+}
+
 /** The same sections, names only (the older shape). */
 async function describeSections(site, page) {
   return (await describeSectionItems(site, page)).map((item) => item.name);
 }
 
-module.exports = { identifyElement, resolveSection, sectionAtSource, pageAnchor, cleanSource, extractHeadings, extractSections, sectionBlocks, jsxElementEnd, describeSectionItems, describeSections, listPagesFor, healSampleRoutes, addPage, renamePage, deletePage, reorderPages, MAX_PAGES, assertNoRunningJob, changeFiles, undoFiles, bumpSite, reindex };
+module.exports = { findChrome, describeChrome, identifyElement, resolveSection, sectionAtSource, pageAnchor, cleanSource, extractHeadings, extractSections, sectionBlocks, jsxElementEnd, describeSectionItems, describeSections, listPagesFor, healSampleRoutes, addPage, renamePage, deletePage, reorderPages, MAX_PAGES, assertNoRunningJob, changeFiles, undoFiles, bumpSite, reindex };

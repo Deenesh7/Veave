@@ -53,6 +53,38 @@ export function blocksScript() {
     return null;
   }
   window.__studioBlocks = { all: all, of: of };
+  // The site's Header and Footer as real rendered elements. They are kept out of the numbered sections above on purpose, so they are found
+  // here: first by the component file the studio names (every element of a component carries its file in data-veave-src, and the outermost
+  // one is the component's root), then by what the element is (<header> / <footer>, ARIA banner / contentinfo, a top navigation bar).
+  function chromeFind(kind, file) {
+    function seen(el) { var r = el.getBoundingClientRect(); var cs = window.getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden'; }
+    var name = String(file || '').replace(/^\/+/, '');
+    var byFile = null;
+    if (name) {
+      var nodes = document.querySelectorAll('[data-veave-src]');
+      var pageLike = /(?:^|\/)(?:pages?|routes?|views?|screens?)\//i.test(name);
+      for (var i = 0; i < nodes.length && !pageLike; i += 1) {
+        var el = nodes[i];
+        var src = String(el.getAttribute('data-veave-src') || '');
+        if (src.indexOf(name + ':') !== 0 || !seen(el)) continue;
+        var up = el.parentElement;
+        var parentSrc = up ? String(up.getAttribute('data-veave-src') || '') : '';
+        if (parentSrc.indexOf(name + ':') === 0) continue;
+        if (!byFile || (kind === 'header' ? el.getBoundingClientRect().top < byFile.getBoundingClientRect().top : el.getBoundingClientRect().bottom > byFile.getBoundingClientRect().bottom)) byFile = el;
+      }
+    }
+    if (byFile) return byFile;
+    var tags = Array.prototype.filter.call(document.querySelectorAll(kind === 'header' ? 'header,[role="banner"]' : 'footer,[role="contentinfo"]'), seen);
+    // A <header> inside a section or article is that block's own heading band, not the site's header.
+    var site = tags.filter(function (el) { return !el.closest('section,article,aside,main'); });
+    if (site.length) return kind === 'header' ? site[0] : site[site.length - 1];
+    if (kind === 'header') {
+      var navs = Array.prototype.filter.call(document.querySelectorAll('nav'), function (el) { return seen(el) && el.getBoundingClientRect().top < 160 + window.scrollY && !el.closest('footer,main,section'); });
+      return navs[0] || null;
+    }
+    return null;
+  }
+  window.__studioChrome = { find: chromeFind };
 }
 
 /** In the website preview: a pen button at the top right of the section under the pointer. Clicking it sends that section to the studio. */
@@ -66,6 +98,8 @@ export function penScript() {
   btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
   document.body.appendChild(btn);
   var cur = null;
+  var chromeKind = '';   // 'header' | 'footer' while the editor is being opened for the site's header or footer
+  var chromeLabel = '';
   // The hover pen is not shown: sections are opened in the AI editor from the pen in the studio's Sections list.
   var enabled = false;
   // What a section is comes from the shared helper (a <section>, or the page's top-level block on pages that do not use <section>).
@@ -228,7 +262,7 @@ export function penScript() {
   function openEditor() {
     if (!cur) return;
     var heading = cur.querySelector('h1,h2,h3,h4');
-    var name = norm(cur.getAttribute('aria-label') || (heading && heading.textContent) || cur.id);
+    var name = chromeLabel || norm(cur.getAttribute('aria-label') || (heading && heading.textContent) || cur.id);
     var live = withBackground(cur);
     var clone = restoreYoutube(live.cloneNode(true));
     try { markCopies(live, clone); } catch (err) { /* the copy marks are optional */ }
@@ -237,13 +271,15 @@ export function penScript() {
       Array.prototype.slice.call(n.attributes).forEach(function (a) { if (/^data-studio-/.test(a.name)) n.removeAttribute(a.name); });
     });
     var head = Array.prototype.map.call(document.querySelectorAll('style,link[rel="stylesheet"]'), function (n) { return n.outerHTML; }).join('');
-    var all = blocks().all();
+    var all = chromeKind ? [] : blocks().all();
     // Where the section is written (component identity): the studio places it in the page's code by this, not by its heading.
     var source = null;
     try { source = window.__veaveIdentity && window.__veaveIdentity.locate ? window.__veaveIdentity.locate(cur) : null; } catch (err) { source = null; }
     try { source = source ? JSON.parse(JSON.stringify(source)) : null; } catch (err) { source = null; }
+    var openedChrome = chromeKind;
+    chromeKind = ''; chromeLabel = '';
     var message = {
-      type: 'studio-section-edit', name: name.slice(0, 120), domId: cur.id || '', index: Array.prototype.indexOf.call(all, cur), total: all.length,
+      type: 'studio-section-edit', name: name.slice(0, 120), domId: openedChrome ? '' : (cur.id || ''), index: openedChrome ? -1 : Array.prototype.indexOf.call(all, cur), total: all.length, chrome: openedChrome || '',
       html: clone.outerHTML, head: head, htmlClass: document.documentElement.className, bodyClass: document.body.className, source: source
     };
     try { window.parent.postMessage(message, '*'); } catch (err) { message.source = null; window.parent.postMessage(message, '*'); }
@@ -259,6 +295,15 @@ export function penScript() {
   window.addEventListener('message', function (e) {
     var d = e.data;
     if (d && d.type === 'studio-section-pen') { place(); }
+    if (d && d.type === 'studio-section-open' && d.chrome) {
+      // The site's Header or Footer: opened in the same editor as any section, from the real rendered element.
+      var chromeEl = window.__studioChrome && window.__studioChrome.find(d.chrome, d.file);
+      if (!chromeEl) { window.parent.postMessage({ type: 'studio-chrome-missing', chrome: d.chrome }, '*'); return; }
+      unlift();
+      cur = chromeEl; chromeKind = d.chrome; chromeLabel = d.name || (d.chrome === 'header' ? 'Header' : 'Footer');
+      openEditor();
+      return;
+    }
     if (d && d.type === 'studio-section-open') {
       var open = d.domId ? document.getElementById(d.domId) : null;
       open = open ? blocks().of(open) : null;
@@ -311,6 +356,7 @@ export function penScript() {
           if (!found && want && ((h && norm(h.textContent).toLowerCase() === want) || norm(sec.getAttribute('aria-label')).toLowerCase() === want)) found = sec;
         });
       } else { found = blocks().of(found); }
+      if (d.chrome && window.__studioChrome) found = window.__studioChrome.find(d.chrome, d.file);
       var out = '';
       if (found) {
         var live = withBackground(found);
@@ -327,6 +373,7 @@ export function penScript() {
       window.parent.postMessage({ type: 'studio-section-html', key: d.key, html: out, head: head, htmlClass: document.documentElement.className, bodyClass: document.body.className }, '*');
     }
   });
+
 }
 
 /** Inside the popup that shows ONE section: every piece of text can be typed over. Reports what changed to the studio. */

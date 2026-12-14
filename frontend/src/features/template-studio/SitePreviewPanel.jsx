@@ -206,7 +206,7 @@ export default function SitePreviewPanel({ className = '' }) {
   // Clicking a section in the Content column scrolls the website to that part of the page.
   useEffect(() => {
     const onScroll = (event) => {
-      try { iframeRef.current?.contentWindow?.postMessage({ type: 'studio-scroll-to', section: { name: event.detail?.name ?? event.detail, domId: event.detail?.domId || null, index: event.detail?.index ?? -1, total: event.detail?.total ?? 0 } }, '*'); } catch { /* the frame may be reloading */ }
+      try { iframeRef.current?.contentWindow?.postMessage({ type: 'studio-scroll-to', section: { name: event.detail?.name ?? event.detail, domId: event.detail?.domId || null, index: event.detail?.index ?? -1, total: event.detail?.total ?? 0, chrome: event.detail?.chrome || '', file: event.detail?.file || '' } }, '*'); } catch { /* the frame may be reloading */ }
     };
     window.addEventListener('studio-scroll-section', onScroll);
     return () => window.removeEventListener('studio-scroll-section', onScroll);
@@ -242,16 +242,17 @@ export default function SitePreviewPanel({ className = '' }) {
         if (picked && picked.id === event.data.id) useTemplateStudioStore.getState().setSelectedPart(String(event.data.part || ''));
       }
       if (event.data?.type === 'studio-text-deselected') useTemplateStudioStore.getState().setSelectedText(null);
+      if (event.data?.type === 'studio-chrome-missing') useTemplateStudioStore.getState().flash('error', `The ${event.data.chrome === 'footer' ? 'footer' : 'header'} is not on screen in the preview. Open the page it belongs to, or add one.`);
       if (event.data?.type === 'studio-section-edit' && window.__sectionEditDirty && sectionEditRef.current && window.__sectionEditFlush) {
         // Another section's pen was clicked while this one has unsaved changes: they are saved, then the other section opens.
         const data = event.data;
         window.__sectionEditFlush().then((saved) => {
           if (!saved) return;
-          setSectionEdit({ name: String(data.name || ''), domId: String(data.domId || ''), index: data.index, total: Number(data.total) || 0, html: String(data.html || ''), head: String(data.head || ''), htmlClass: String(data.htmlClass || ''), bodyClass: String(data.bodyClass || ''), source: cleanSource(data.source) });
+          setSectionEdit({ name: String(data.name || ''), domId: String(data.domId || ''), index: data.index, total: Number(data.total) || 0, html: String(data.html || ''), head: String(data.head || ''), htmlClass: String(data.htmlClass || ''), bodyClass: String(data.bodyClass || ''), source: cleanSource(data.source), chrome: String(data.chrome || '') });
         });
         return;
       }
-      if (event.data?.type === 'studio-section-edit' && revisionPreview?.status !== 'ready') setSectionEdit({ name: String(event.data.name || ''), domId: String(event.data.domId || ''), index: event.data.index, total: Number(event.data.total) || 0, html: String(event.data.html || ''), head: String(event.data.head || ''), htmlClass: String(event.data.htmlClass || ''), bodyClass: String(event.data.bodyClass || ''), source: cleanSource(event.data.source) });
+      if (event.data?.type === 'studio-section-edit' && revisionPreview?.status !== 'ready') setSectionEdit({ name: String(event.data.name || ''), domId: String(event.data.domId || ''), index: event.data.index, total: Number(event.data.total) || 0, html: String(event.data.html || ''), head: String(event.data.head || ''), htmlClass: String(event.data.htmlClass || ''), bodyClass: String(event.data.bodyClass || ''), source: cleanSource(event.data.source), chrome: String(event.data.chrome || '') });
       if (event.data?.type === 'studio-text-selected' && revisionPreview?.status !== 'ready') useTemplateStudioStore.getState().setSelectedText({ id: event.data.id, text: String(event.data.text || ''), tag: String(event.data.tag || ''), href: String(event.data.href || ''), isLink: Boolean(event.data.isLink), source: cleanSource(event.data.source) });
       if (event.data?.type === 'veave-component-registry' && !revisionPreview) useTemplateStudioStore.getState().setComponentRegistry(event.data.registry);
       if (event.data?.type === 'preview-route-changed') {

@@ -29,9 +29,37 @@ function SectionTitle({ children, hint }) {
   );
 }
 
+/** One of the site's two site-wide components (Header or Footer), shown beside the numbered sections with the same controls: edit, show in the preview, hide. */
+function ChromeRow({ item, hidden, running, onEdit, onShow, onToggle, onAdd }) {
+  const label = item.name;
+  if (item.missing) {
+    return (
+      <li className={`flex items-center justify-between gap-2 rounded-md border border-dashed ${line} bg-[#FBF9F4] px-2.5 py-2 text-xs`}>
+        <span className={`min-w-0 truncate ${muted}`}>This site has no {label.toLowerCase()} yet.</span>
+        <button type="button" disabled={running} onClick={onAdd} className="shrink-0 rounded-md border border-[#CFC9BA] bg-white px-2 py-1 text-[11px] font-medium text-[#2B2823] hover:bg-[#EFEBE1] disabled:opacity-50">Add a {label.toLowerCase()}</button>
+      </li>
+    );
+  }
+  return (
+    <li id={`content-chrome-${item.kind}`}>
+      <div className="relative flex w-full items-center gap-1 overflow-hidden rounded-md border border-[#CFC9BA] bg-[#F7F4EC] text-left text-xs">
+        <button type="button" onClick={onShow} title={`Show the ${label.toLowerCase()} in the preview`} className="flex min-w-0 flex-1 items-center gap-2 p-2 text-left">
+          <span className="flex h-4 min-w-[1.25rem] shrink-0 items-center justify-center rounded bg-[#2B2823] px-1 font-mono text-[10px] font-semibold text-white">{item.kind === 'header' ? 'H' : 'F'}</span>
+          <span className={`truncate font-semibold ${ink}`}>{label}</span>
+          <span className={`shrink-0 truncate text-[10px] ${muted}`}>{item.scope === 'shared' ? (item.usedBy === 'layout' ? 'All pages' : 'Shared component') : 'This page'}</span>
+        </button>
+        <div className="relative flex shrink-0 items-center">
+          <button type="button" disabled={running} onClick={onEdit} title={`Edit the ${label.toLowerCase()}${item.scope === 'shared' ? ' (the change reaches every page that uses it)' : ''}`} aria-label={`Edit the ${label.toLowerCase()}`} className="rounded p-1 hover:bg-[#EFEBE1] disabled:opacity-50"><Pencil className="h-3.5 w-3.5" /></button>
+          <button type="button" onClick={onToggle} title={hidden ? `Show the ${label.toLowerCase()} in the preview` : `Hide the ${label.toLowerCase()} in the preview`} aria-label={`${hidden ? 'Show' : 'Hide'} the ${label.toLowerCase()}`} aria-pressed={hidden} className="mr-1 rounded p-1 hover:bg-[#EFEBE1]">{hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}</button>
+        </div>
+      </div>
+    </li>
+  );
+}
+
 export default function ContentEditorPanel({ className = '' }) {
   const store = useTemplateStudioStore();
-  const { site, siteLoading, pages, activePageId, selectPage, job, regenerate, cancelJob, busy, drafts, setDraft, selection, images, uploads, lastRequest, renamePage, contentWidth, setContentWidth, clearSelection, pageSections, sectionsLoading, sectionsError, loadSections, editedPageIds } = store;
+  const { site, siteLoading, pages, activePageId, selectPage, job, regenerate, cancelJob, busy, drafts, setDraft, selection, images, uploads, lastRequest, renamePage, contentWidth, setContentWidth, clearSelection, pageSections, pageChrome, sectionsLoading, sectionsError, loadSections, editedPageIds } = store;
   const collapsed = useTemplateStudioStore((state) => state.contentCollapsed);
   const setCollapsed = useTemplateStudioStore((state) => state.setContentCollapsed);
   const page = pages.find((item) => item.id === activePageId) || null;
@@ -133,6 +161,18 @@ export default function ContentEditorPanel({ className = '' }) {
   useEffect(() => { setHiddenIds([]); }, [activePageId, resetKey]);
   const sectionAction = (type, sec, extra = {}) => window.dispatchEvent(new CustomEvent('studio-section-action', { detail: { type, domId: sec.domId || '', name: sec.name || '', ...extra } }));
   const toggleHidden = (sec) => { const hide = !hiddenIds.includes(sec.id); setHiddenIds((list) => (hide ? [...list, sec.id] : list.filter((id) => id !== sec.id))); sectionAction('studio-section-hide', sec, { hidden: hide }); };
+  // The site's Header and Footer (kept apart from the numbered sections): the same controls, aimed at the real rendered component.
+  const chromeOf = activePageId ? pageChrome?.[activePageId] : null;
+  const chromeAction = (type, item, extra = {}) => sectionAction(type, item, { chrome: item.kind, file: item.file || '', ...extra });
+  const editChrome = (item) => { chromeAction('studio-section-open', item); window.dispatchEvent(new CustomEvent('studio-scroll-section', { detail: { name: item.name, chrome: item.kind, file: item.file || '' } })); };
+  const showChrome = (item) => window.dispatchEvent(new CustomEvent('studio-scroll-section', { detail: { name: item.name, chrome: item.kind, file: item.file || '' } }));
+  const toggleChrome = (item) => { const key = `chrome:${item.kind}`; const hide = !hiddenIds.includes(key); setHiddenIds((list) => (hide ? [...list, key] : list.filter((id) => id !== key))); chromeAction('studio-section-hide', item, { hidden: hide }); };
+  const addChrome = (item) => {
+    const kind = item.kind === 'footer' ? 'footer' : 'header';
+    store.regenerate(kind === 'header'
+      ? 'Add a site header as ONE shared component (for example src/components/Header.jsx) with the site logo or name and the main navigation to every page, render it once in the shared layout so every page shows it, and match the existing design. Do not change any page section.'
+      : 'Add a site footer as ONE shared component (for example src/components/Footer.jsx) with the site name, the main links and a copyright line, render it once in the shared layout so every page shows it, and match the existing design. Do not change any page section.');
+  };
   // The pen of a row makes that section's texts editable in the preview (the section is lifted); pressed again, it puts the page back.
   const [liftedSec, setLiftedSec] = useState(null);
   useEffect(() => {
@@ -500,6 +540,10 @@ export default function ContentEditorPanel({ className = '' }) {
               ) : null}
             </div>
 
+            {chromeOf?.header ? (
+              <ol className="mb-1.5 space-y-1.5" aria-label="Header of this page"><ChromeRow item={chromeOf.header} hidden={hiddenIds.includes('chrome:header')} running={running} onEdit={() => editChrome(chromeOf.header)} onShow={() => showChrome(chromeOf.header)} onToggle={() => toggleChrome(chromeOf.header)} onAdd={() => addChrome(chromeOf.header)} /></ol>
+            ) : null}
+
             {isLoadingSections ? (
               <div className="space-y-2" role="status" aria-label="Reading the sections of this page">
                 <Skeleton className="h-8 w-full" />
@@ -567,6 +611,9 @@ export default function ContentEditorPanel({ className = '' }) {
                 No separate sections were found on this page. It renders as one layout, and the AI instruction below still applies to the whole page.
               </p>
             )}
+            {chromeOf?.footer ? (
+              <ol className="mt-1.5 space-y-1.5" aria-label="Footer of this page"><ChromeRow item={chromeOf.footer} hidden={hiddenIds.includes('chrome:footer')} running={running} onEdit={() => editChrome(chromeOf.footer)} onShow={() => showChrome(chromeOf.footer)} onToggle={() => toggleChrome(chromeOf.footer)} onAdd={() => addChrome(chromeOf.footer)} /></ol>
+            ) : null}
           </section>
 
           {/* C. AI page instructions */}

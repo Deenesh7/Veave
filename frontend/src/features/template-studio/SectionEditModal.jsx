@@ -145,7 +145,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const match = useMemo(() => {
     const key = `${payload.domId || ''}|${payload.name || ''}|${payload.index ?? ''}`;
     if (known.current?.key !== key) known.current = null; // another section was opened
-    const found = matchSection(sections, { domId: payload.domId || '', name: payload.name || '', index: Number.isInteger(payload.index) ? payload.index : -1, html: payload.html || '', anchorLine });
+    const found = payload.chrome ? -1 : matchSection(sections, { domId: payload.domId || '', name: payload.name || '', index: Number.isInteger(payload.index) ? payload.index : -1, html: payload.html || '', anchorLine });
     // The preview and the server name a section differently: when both count the same number of blocks, the position tells which it is.
     const byPosition = found < 0 && Number.isInteger(payload.index) && payload.index >= 0 && payload.total > 0 && payload.total === sections.length ? payload.index : -1;
     const at = found >= 0 ? found : byPosition;
@@ -330,7 +330,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     const state = useTemplateStudioStore.getState();
     let list = Array.isArray(state.pageSections[state.activePageId]) ? state.pageSections[state.activePageId] : [];
     if (!list.length) { await state.loadSections?.(state.activePageId); const next = useTemplateStudioStore.getState(); list = Array.isArray(next.pageSections[next.activePageId]) ? next.pageSections[next.activePageId] : []; }
-    const found = matchSection(list, { domId: payload.domId || '', name: payload.name || '', index: Number.isInteger(payload.index) ? payload.index : -1, html: payload.html || '', anchorLine });
+    const found = payload.chrome ? -1 : matchSection(list, { domId: payload.domId || '', name: payload.name || '', index: Number.isInteger(payload.index) ? payload.index : -1, html: payload.html || '', anchorLine });
     const at = found >= 0 ? found : (Number.isInteger(payload.index) && payload.index >= 0 && payload.total > 0 && payload.total === list.length ? payload.index : -1);
     if (at >= 0) return list[at];
     // The names in the preview and in the code do not agree: the section is found by the texts it shows.
@@ -874,7 +874,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     let started = true;
     const text = prompt.trim() || (chosenPhotos.length ? `Use the uploaded photo${chosenPhotos.length === 1 ? '' : 's'} in this section where ${chosenPhotos.length === 1 ? 'it fits' : 'they fit'} best, replacing the current picture if there is one.` : '');
     if (text) {
-      const lead = match ? `In section ${pad(match.number)} ("${String(title).replace(/"/g, "'")}"): ` : `In the section "${String(title).replace(/"/g, "'")}": `;
+      const lead = payload.chrome ? `In the website's ${payload.chrome === 'footer' ? 'footer' : 'header'} (the site-wide component shown on the pages, not a page section): ` : match ? `In section ${pad(match.number)} ("${String(title).replace(/"/g, "'")}"): ` : `In the section "${String(title).replace(/"/g, "'")}": `;
       const notes = saved.length ? `\n\n(The owner already typed these changes into this section by hand. Keep them exactly as written (a deleted text stays deleted): ${saved.map((item) => (item.next ? `"${item.old}" became "${item.next}"` : `"${item.old}" was deleted`)).join('; ')}.)` : '';
       const focus = aiTargets.length ? ` (about ${aiTargets.length === 1 ? 'this element' : 'these elements'} the owner selected in this section: ${aiTargets.map((item) => `<${item.tag}>${item.label ? ` "${item.label.replace(/"/g, "'")}"` : ''}`).join(', ')}; change only ${aiTargets.length === 1 ? 'it' : 'them'} unless told otherwise)` : '';
       const head = `${lead}${text}${focus}${notes}`.slice(0, MAX_TEXT - 300);

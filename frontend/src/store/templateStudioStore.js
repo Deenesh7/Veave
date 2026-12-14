@@ -629,6 +629,7 @@ export const useTemplateStudioStore = create((set, get) => ({
   revisionPreview: null,   // { number, status: 'loading' | 'ready' | 'error', html, token, route, error } while an older revision is being looked at
   contentWidth: initialContentWidth(),
   setContentWidth: (value) => { const width = Math.min(CONTENT_MAX, Math.max(CONTENT_MIN, Math.round(value))); try { localStorage.setItem(WIDTH_KEY, String(width)); } catch { /* ignore */ } set({ contentWidth: width }); },
+  pageChrome: {},          // { [pageId]: { header, footer } } the site's Header and Footer for each page (see backend findChrome); kept apart from the numbered sections
   pageSections: {},        // { [pageId]: [{ id, name, order }] } what each page shows now (null = could not be read)
   sectionsError: {},       // { [pageId]: message }
   sectionsLoading: false,
@@ -1102,7 +1103,8 @@ export const useTemplateStudioStore = create((set, get) => ({
         const res = await templateSiteService.getPage(siteId, pageId);
         if (get().activeSiteId !== siteId || sectionTickets.get(key) !== ticket) return;
         const sections = normalizeSections(res.data.page?.sectionList || res.data.page?.sections || []);
-        set((state) => ({ pageSections: { ...state.pageSections, [pageId]: sections } }));
+        const chrome = res.data.page?.chrome && typeof res.data.page.chrome === 'object' ? res.data.page.chrome : null;
+        set((state) => ({ pageSections: { ...state.pageSections, [pageId]: sections }, pageChrome: { ...state.pageChrome, [pageId]: chrome } }));
       } catch (error) {
         if (get().activeSiteId !== siteId || sectionTickets.get(key) !== ticket) return;
         set((state) => ({ sectionsError: { ...state.sectionsError, [pageId]: apiMessage(error, 'The sections could not be read.') }, pageSections: { ...state.pageSections, [pageId]: state.pageSections[pageId] ?? null } }));

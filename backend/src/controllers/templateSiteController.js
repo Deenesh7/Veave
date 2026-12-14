@@ -106,7 +106,8 @@ exports.getPage = wrap(async (req, res) => {
   await siteService.rememberPage(req.user, owner._id, doc._id);
   // Never hide a failure behind an empty list: the panel shows "could not be read" with a retry instead of invented sections.
   const sectionList = await pageService.describeSectionItems(owner, doc);
-  send(res, { page: { ...page(doc), sections: sectionList.map((item) => item.name), sectionList } });
+  const chrome = await pageService.describeChrome(owner, doc);
+  send(res, { page: { ...page(doc), sections: sectionList.map((item) => item.name), sectionList, chrome } });
 });
 
 exports.updatePage = wrap(async (req, res) => {

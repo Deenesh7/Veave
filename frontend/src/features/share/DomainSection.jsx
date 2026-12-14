@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Globe, Loader2, CheckCircle2, AlertTriangle, Copy, Check, RotateCw, Circle } from 'lucide-react';
 import { hostingService, hostingErrorMessage } from '../../services/hostingService';
 import Dropdown from '../../components/ui/Dropdown';
-import DnsSetupPicker from './DnsSetupPicker';
 import DomainSetupFields from './DomainSetupFields';
 import { cleanHost } from './domainSetup';
 
@@ -31,8 +30,7 @@ export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 
   const [type, setType] = useState('root');
   const [targets, setTargets] = useState({ ipv4: null, ipv6: null, cnameTarget: null });
   const [typedCheck, setTypedCheck] = useState({ info: null, problem: '', checking: false, mismatch: null, targetsMissing: false });
-  const [dnsMode, setDnsMode] = useState('manual');
-  const [accounts, setAccounts] = useState([]);
+  const dnsMode = 'auto'; // the server uses a connected Cloudflare / GoDaddy account when the domain's DNS lives there, else the owner adds the record
   const [support, setSupport] = useState({ available: true, reason: '' });
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -70,14 +68,13 @@ export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 
     try { return await fn(); } catch (e) { setError(hostingErrorMessage(e, 'Domain request failed.')); return null; } finally { setBusy(''); }
   };
 
-  const connect = () => run('connect', async () => { const www = type === 'root' && includeWww; setState(payload(await hostingService.connectDomain(projectId, cleanHost(input), { includeWww: www, canonical: www ? canonical : 'none', dnsMode, domainType: type })) || { domain: null }); });
+  const connect = () => run('connect', async () => { const www = false; setState(payload(await hostingService.connectDomain(projectId, cleanHost(input), { includeWww: www, canonical: www ? canonical : 'none', dnsMode, domainType: type })) || { domain: null }); });
   const checkAgain = () => run('verify', async () => setState(payload(await hostingService.verifyDomain(projectId))));
   const retry = () => run('retry', async () => setState(payload(await hostingService.retryDomain(projectId))));
   const confirm = () => run('confirm', async () => setState(payload(await hostingService.confirmDomainReplace(projectId))));
   const remove = () => run('remove', async () => { await hostingService.removeDomain(projectId); setState({ domain: null }); setInput(''); });
   const copy = (key, value) => { navigator.clipboard?.writeText(value); setCopied(key); setTimeout(() => setCopied(''), 1500); };
 
-  const autoReady = dnsMode === 'manual' || accounts.some((account) => account.provider === dnsMode && account.connected);
   const live = state.stage === 'active';
   const failed = state.state === 'failed';
   const needsAction = state.state === 'action_required';
@@ -88,26 +85,15 @@ export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 
         <Globe className="w-3.5 h-3.5" /> Custom domain
       </div>
 
-      {!state.domain && hideConnectForm && <p className="text-[11px] text-zinc-500">Press Connect above. The ownership record to add appears here, and Publish unlocks once it is verified.</p>}
+      {!state.domain && hideConnectForm && <p className="text-[11px] text-zinc-500">Add the DNS record above, then press the button. Veave's DNS checks appear here, and Publish unlocks once the record is verified.</p>}
       {!state.domain && !hideConnectForm && (
         <>
           <p className="text-[11px] text-zinc-500">Add the DNS record below at your domain provider, then enter the domain you own. Veave checks public DNS, sets up what it can, publishes your site and turns on HTTPS.</p>
           {!support.available && <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900" role="status">{support.reason}</p>}
           <DomainSetupFields type={type} onType={setType} value={input} onValue={setInput} includeWww={includeWww} onIncludeWww={setIncludeWww} targets={{ ...targets, ingressHost: site?.slug && site.subdomainEnabled !== false && targets.baseDomain ? `${site.slug}.${targets.baseDomain}` : null }} disabled={!!busy || !support.available} onInfo={setTypedCheck}>
-            <DnsSetupPicker value={dnsMode} onChange={setDnsMode} onAccounts={setAccounts} disabled={!!busy} />
-            {!autoReady && <p className="text-[11px] text-amber-700">Connect your {dnsMode === 'godaddy' ? 'GoDaddy' : 'Cloudflare'} account above first, or choose Manual.</p>}
-            {type === 'root' && includeWww && (
-              <label className="flex items-center gap-2 text-[11px] text-zinc-600">Preferred address
-                <Dropdown value={canonical} onChange={(e) => setCanonical(e.target.value)} className="rounded border border-zinc-200 px-1.5 py-0.5 text-[11px]" aria-label="Preferred address">
-                  <option value="none">Serve both</option>
-                  <option value="apex">Redirect www to the root</option>
-                  <option value="www">Redirect the root to www</option>
-                </Dropdown>
-              </label>
-            )}
-            <button type="button" onClick={connect} disabled={!input || !!busy || !autoReady || !support.available || Boolean(typedCheck.mismatch) || Boolean(typedCheck.problem) || typedCheck.targetsMissing}
+            <button type="button" onClick={connect} disabled={!input || !!busy || !support.available || Boolean(typedCheck.mismatch) || Boolean(typedCheck.problem) || typedCheck.targetsMissing}
               className="px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-semibold hover:bg-black disabled:opacity-50 cursor-pointer">
-              {busy === 'connect' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : dnsMode === 'manual' ? "I've added the DNS records" : 'Connect'}
+              {busy === 'connect' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "I've added the DNS records"}
             </button>
           </DomainSetupFields>
         </>

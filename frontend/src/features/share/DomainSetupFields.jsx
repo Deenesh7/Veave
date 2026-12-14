@@ -3,7 +3,7 @@ import { Loader2 } from 'lucide-react';
 import { hostingService, hostingErrorMessage } from '../../services/hostingService';
 import DomainTypeSelector from './DomainTypeSelector';
 import DnsRecordTable from './DnsRecordTable';
-import { TYPE_TEXT, buildRecords, cleanHost, describeSetup, typeMismatch } from './domainSetup';
+import { TYPE_TEXT, buildRecords, classify, cleanHost, describeSetup, typeMismatch } from './domainSetup';
 
 const payload = (response) => response?.data?.data ?? response?.data ?? response;
 
@@ -33,7 +33,8 @@ export function DomainSetupFields({ type, onType, value, onValue, includeWww, on
   }, [host]);
 
   const mismatch = typeMismatch(type, value, info);
-  const records = buildRecords({ type, input: value, info, targets, includeWww: type === 'root' && includeWww });
+  // The root domain shows just the A record for @. A www row appears only when the owner typed a www address themselves (then www is part of the connection).
+  const records = buildRecords({ type, input: value, info, targets, includeWww: type === 'root' && Boolean(classify(value, info)?.typedWww) });
   const targetsMissing = records.some((record) => record.missing);
   const text = describeSetup(type, value, info);
 
@@ -72,11 +73,6 @@ export function DomainSetupFields({ type, onType, value, onValue, includeWww, on
         </p>
       )}
 
-      {type === 'root' && (
-        <label className="flex items-center gap-2 text-[11px] text-zinc-600 cursor-pointer">
-          <input type="checkbox" checked={includeWww} onChange={(event) => onIncludeWww(event.target.checked)} disabled={disabled} /> Also connect www
-        </label>
-      )}
       {children}
     </div>
   );
