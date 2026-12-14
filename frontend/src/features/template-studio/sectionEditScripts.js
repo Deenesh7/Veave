@@ -1314,7 +1314,8 @@ export function sectionVisualScript() {
     else if (d.type === 'studio-insert-element' && el) {
       // A new text or picture shows at once; it is written into the website's code when Save is pressed.
       var made;
-      if (d.kind === 'image') { made = document.createElement('img'); made.src = String(d.src || ''); made.alt = String(d.alt || ''); made.style.maxWidth = '100%'; made.style.height = 'auto'; }
+      if (d.kind === 'image') { made = document.createElement('img'); made.src = String(d.src || ''); made.alt = String(d.alt || ''); // The same size the code gets on Save.
+        if (d.compact) { made.style.height = '40px'; made.style.width = 'auto'; made.style.maxWidth = '160px'; made.style.objectFit = 'contain'; } else { made.style.width = '100%'; made.style.maxWidth = '480px'; made.style.height = 'auto'; } }
       else { made = document.createElement('p'); made.textContent = String(d.text || 'New text'); }
       made.setAttribute('data-studio-pending-new', '');
       made.style.outline = '1px dashed #5E7B5F'; made.style.outlineOffset = '2px';

@@ -189,23 +189,60 @@ function locate(ctx, ref) {
 }
 
 /** The list of data records an element drawn by .map() comes from: { path, array } or null. */
-function resolveList(ctx, path, ast, call) {
+/**
+ * The array a .map() runs over: [...], a list (`cards`), a list kept in an object (`site.nav`), or a list inside each item of an outer
+ * list (`item.children` in a dropdown menu). The last one needs `ref`, which names the outer item; `nested` then carries the item's place.
+ */
+function resolveList(ctx, path, ast, call, ref = null) {
   const source = call.callee.object;
   if (source.type === 'ArrayExpression') return { path, array: source };
-  if (source.type !== 'Identifier') return null;
-  const declared = (tree, name) => {
+  if (source.type === 'Identifier') {
+    const found = declaredValue(ctx, path, ast, source.name, 'ArrayExpression');
+    return found && { path: found.path, array: found.node };
+  }
+  const names = [];
+  let base = source;
+  while (base.type === 'MemberExpression' && !base.computed && base.property.type === 'Identifier') { names.unshift(base.property.name); base = base.object; }
+  if (base.type !== 'Identifier' || !names.length) return null;
+
+  const around = [];                                   // the .map() callbacks this .map() is written inside, outermost first
+  walk(ast, (node, parents) => {
+    if (node !== call) return;
+    parents.forEach((parent, i) => {
+      const outer = parents[i - 1];
+      if (/^(Arrow)?FunctionExpression$/.test(parent.type) && outer?.type === 'CallExpression' && outer.arguments[0] === parent && outer.callee.property?.name === 'map') around.push({ call: outer, fn: parent });
+    });
+  });
+  const depth = around.map((item) => item.fn.params[0]?.name).lastIndexOf(base.name);
+  if (depth < 0) {
+    const object = declaredValue(ctx, path, ast, base.name, 'ObjectExpression');
+    const found = object && resolver.propertyAt(object.node, names);
+    return found?.node?.type === 'ArrayExpression' ? { path: object.path, array: found.node } : null;
+  }
+  const outer = resolveList(ctx, path, ast, around[depth].call, ref);
+  if (!outer || !ref) return null;
+  const places = ref.at?.[0]?.items?.length ? ref.at[0].items : (ref.identity?.itemChain || []).map((link) => link.index);
+  const record = outer.array.elements[places[depth]];
+  const found = record && resolver.propertyAt(record, names);
+  if (found?.node?.type !== 'ArrayExpression') return null;
+  return { path: outer.path, array: found.node, nested: true, index: Number.isInteger(places[depth + 1]) ? places[depth + 1] : null };
+}
+
+/** The value a name was declared with (here, or in the file it is imported from), when it is of the wanted kind: { path, node }. */
+function declaredValue(ctx, path, ast, name, type) {
+  const declared = (tree, wanted) => {
     let hit = null;
     walk(tree, (node) => {
-      if (!hit && node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && node.id.name === name && node.init?.type === 'ArrayExpression') hit = node.init;
+      if (!hit && node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && node.id.name === wanted && node.init?.type === type) hit = node.init;
     });
     return hit;
   };
-  const local = declared(ast, source.name);
-  if (local) return { path, array: local };
+  const local = declared(ast, name);
+  if (local) return { path, node: local };
   let imported = null;
   walk(ast, (node) => {
     if (node.type !== 'ImportDeclaration' || imported) return;
-    const spec = node.specifiers.find((item) => item.local.name === source.name);
+    const spec = node.specifiers.find((item) => item.local.name === name);
     if (spec) imported = { from: node.source.value, name: spec.type === 'ImportDefaultSpecifier' ? 'default' : spec.imported?.name };
   });
   if (!imported) return null;
@@ -214,11 +251,11 @@ function resolveList(ctx, path, ast, call) {
   const tree = ctx.ast(target);
   if (imported.name === 'default') {
     let hit = null;
-    walk(tree, (node) => { if (!hit && node.type === 'ExportDefaultDeclaration' && node.declaration.type === 'ArrayExpression') hit = node.declaration; });
-    return hit ? { path: target, array: hit } : null;
+    walk(tree, (node) => { if (!hit && node.type === 'ExportDefaultDeclaration' && node.declaration.type === type) hit = node.declaration; });
+    return hit ? { path: target, node: hit } : null;
   }
-  const array = declared(tree, imported.name);
-  return array ? { path: target, array } : null;
+  const value = declared(tree, imported.name);
+  return value ? { path: target, node: value } : null;
 }
 
 const isComponentName = (name) => /^[A-Z]/.test(name || '');
@@ -324,13 +361,13 @@ function describe(ctx, hit, ref, depth = 0) {
   }
   const root = mapRootOf(node, parents);
   if (root) {
-    const list = resolveList(ctx, path, ast, root.call);
+    const list = resolveList(ctx, path, ast, root.call, ref);
     if (!list) { info.reason = 'This item is drawn from a list that is built in code, so it cannot be copied, moved or removed here.'; return info; }
     const records = list.array.elements;
     // The key of the selected item decides which record it is; its position on the page only when the list has no readable key.
     const byKey = resolver.itemIndexByKey(records, resolver.keyBinding(root.fn, ctx.text(path)), ref.identity?.itemKey);
     const positional = ref.copyTotal === records.length ? ref.copyIndex : ref.repeatTotal === records.length ? ref.repeatIndex : null;
-    const index = byKey.by === 'key' ? byKey.index : byKey.by === 'position' ? positional : null;
+    const index = byKey.by === 'key' ? byKey.index : byKey.by === 'position' ? (list.nested ? list.index : positional) : null;
     info.kind = 'record';
     info.root = root;
     info.list = { path: list.path, array: list.array, total: records.length, index, resolvedBy: byKey.by === 'key' ? 'key' : 'position' };
@@ -462,14 +499,14 @@ function selectedItem(ctx, hit, ref, map, list) {
   if (byKey.by === 'key') return byKey.index;
   if (byKey.by === 'missing') throw resolver.ambiguous(`The selected item (${ref.identity.itemKey}) is not in this list any more: the website changed since it was selected.`);
   if (byKey.by === 'duplicate') throw resolver.ambiguous(`${byKey.indexes.length} items of this list have the key “${ref.identity.itemKey}”, so which one was selected cannot be told.`, { candidates: byKey.indexes });
-  const position = ref.copyTotal === records.length ? ref.copyIndex : ref.repeatTotal === records.length ? ref.repeatIndex : null;
+  const position = list.nested ? list.index : ref.copyTotal === records.length ? ref.copyIndex : ref.repeatTotal === records.length ? ref.repeatIndex : null;
   if (Number.isInteger(position) && records[position]) return position;
   throw resolver.ambiguous(`Could not tell which of the ${records.length} items of the list was selected, so nothing was changed.`, { candidates: records.map((_, index) => index) });
 }
 
 function dataEdits(ctx, plan, binding, raw) {
   const ast = ctx.ast(plan.path);
-  const list = resolveList(ctx, plan.path, ast, binding.call);
+  const list = resolveList(ctx, plan.path, ast, binding.call, plan.ref);
   if (!list) throw resolver.ambiguous(`The ${binding.name} of this element comes from a list that is built in code, so it cannot be changed here.`);
   if (ctx.noteShared) ctx.noteShared(list.path);
   const records = list.array.elements;
@@ -683,11 +720,17 @@ function extractEdit(ctx, op, info, map) {
 
 const SVG_PLACEHOLDER = "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='800' height='500'%3E%3Crect width='100%25' height='100%25' fill='%23e5e1d8'/%3E%3C/svg%3E";
 
+// A new picture gets a size of its own: at its natural size a photo covers everything around it. In a header or footer it is logo-sized.
+const NEW_IMAGE_STYLE = {
+  compact: "{{ height: 40, width: 'auto', maxWidth: 160, objectFit: 'contain' }}",
+  normal: "{{ width: '100%', maxWidth: 480, height: 'auto' }}"
+};
+
 /** New JSX for the Text and Image buttons of the editor. */
 function newMarkup(op) {
   if (op.kind === 'image') {
     const src = op.src === undefined || op.src === null || op.src === '' ? SVG_PLACEHOLDER : String(op.src);
-    return `<img src=${attributeValue(src)} alt=${attributeValue(op.alt || '')} />`;
+    return `<img src=${attributeValue(src)} alt=${attributeValue(op.alt || '')} style=${NEW_IMAGE_STYLE[op.compact ? 'compact' : 'normal']} />`;
   }
   if (op.kind !== 'text') throw new ValidationError('Only text and images can be added here.');
   const text = String(op.text || 'New text').slice(0, 2000).replace(/\s*\n\s*/g, ' ');

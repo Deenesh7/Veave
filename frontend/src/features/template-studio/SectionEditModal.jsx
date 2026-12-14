@@ -430,7 +430,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     // Deleted elements go last, the later ones of a repeated list first, so each one still points at the right item.
     [...deletes].sort((x, y) => (y.ref.repeatIndex ?? 0) - (x.ref.repeatIndex ?? 0)).forEach((item) => ops.push({ op: 'delete', ref: item.ref }));
     // Added texts and pictures are written last, in the order they were added.
-    inserts.forEach((item) => ops.push({ op: 'insert', ref: item.ref, kind: item.kind, text: item.text, src: item.src, alt: item.alt, placement: item.placement }));
+    inserts.forEach((item) => ops.push({ op: 'insert', ref: item.ref, kind: item.kind, text: item.text, src: item.src, alt: item.alt, placement: item.placement, compact: item.compact }));
     return ops;
   }, [log, deletes, inserts]);
   const busyAny = saving || applying || running || working || refreshing;
@@ -691,7 +691,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     try {
       const first = await persistManual({ withOps: false });
       if (first.failed.length) { setProblems(first.failed); return; }
-      const ops = [...elementOps, { op: action.op, ref, ...(action.direction ? { direction: action.direction } : {}), ...(action.op === 'reorder' || action.op === 'moveTo' ? { anchor: action.anchor, placement: action.placement } : {}), ...(action.op === 'moveTo' ? { container: action.container } : {}), ...(action.op === 'extract' ? { name: action.name } : {}), ...(action.op === 'insert' ? { kind: action.kind, text: action.text, src: action.src, alt: action.alt, placement: action.placement } : {}) }];
+      const ops = [...elementOps, { op: action.op, ref, ...(action.direction ? { direction: action.direction } : {}), ...(action.op === 'reorder' || action.op === 'moveTo' ? { anchor: action.anchor, placement: action.placement } : {}), ...(action.op === 'moveTo' ? { container: action.container } : {}), ...(action.op === 'extract' ? { name: action.name } : {}), ...(action.op === 'insert' ? { kind: action.kind, text: action.text, src: action.src, alt: action.alt, placement: action.placement, compact: action.compact } : {}) }];
       const res = await templateSiteService.editElements(activeSiteId, activePageId, { ops, acceptShared: acceptShared === true || isGlobal, scope: isGlobal || acceptShared === 'items' ? 'all-instances' : 'single-instance', ...(revisionRef.current !== null ? { expectedRevision: revisionRef.current } : {}) });
       if (!res?.data?.success || res.data.changed === false || res.data.verified === false) throw new Error('The server did not confirm that this change was saved.');
       if (res.data.projectRevision !== undefined) revisionRef.current = res.data.projectRevision;
@@ -803,8 +803,9 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const queueInsert = (target, kind, src, alt) => {
     const placement = CONTAINER_TAGS.has(target.tagName) ? 'inside' : 'after';
     const text = kind === 'text' ? 'New text' : undefined;
-    setInserts((list) => [...list, { ref: target.ref, kind, src, alt, text, placement }]);
-    post({ type: 'studio-insert-element', elementId: target.elementId, kind, src, alt, text, placement });
+    const compact = Boolean(payload.chrome); // the site's header or footer: a picture there is logo-sized
+    setInserts((list) => [...list, { ref: target.ref, kind, src, alt, text, placement, compact }]);
+    post({ type: 'studio-insert-element', elementId: target.elementId, kind, src, alt, text, placement, compact });
   };
   // The new element shows in the section at once; it is written into the code when Save is pressed.
   const insertNew = (kind, src = '', alt = '') => {
