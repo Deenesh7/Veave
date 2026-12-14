@@ -186,6 +186,8 @@ export default function NewSiteModal({ open, onClose }) {
   const pages = useTemplateStudioStore((state) => state.pages);
   const activeSiteId = useTemplateStudioStore((state) => state.activeSiteId);
   const [templates, setTemplates] = useState([]);
+  const [institutionTypes, setInstitutionTypes] = useState([]);
+  const [typeFilter, setTypeFilter] = useState(''); // '' = every template
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [selected, setSelected] = useState(null);
@@ -211,13 +213,14 @@ export default function NewSiteModal({ open, onClose }) {
       .then((res) => {
         const list = res.data.templates || [];
         setTemplates(list);
+        setInstitutionTypes(res.data.institutionTypes || []);
         const first = list.find((item) => item.id === 'studio-editorial-001') || list[0];
         setSelected((current) => { if (current || !first) return current; setName(groupLink?.name || suggestedName(first)); setNameTouched(false); return first; });
       })
       .catch((err) => setError(apiMessage(err, 'The templates could not be loaded.')))
       .finally(() => setLoading(false));
   };
-  useEffect(() => { if (open) { setTheme(DEFAULT_THEME()); setAdjusted([]); setScratchPages([]); setPhotos([]); setPhase('form'); submitting.current = false; load(); } }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (open) { setTheme(DEFAULT_THEME()); setAdjusted([]); setScratchPages([]); setPhotos([]); setTypeFilter(''); setPhase('form'); submitting.current = false; load(); } }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The selected template's real definition (colours, typography, pages) for the theme defaults and page list.
   useEffect(() => {
@@ -248,6 +251,15 @@ export default function NewSiteModal({ open, onClose }) {
     setAdjusted([]);
     setScratchPages([]);
     if (!nameTouched) setName(groupLink?.name || suggestedName(template));
+  };
+
+  const shownTemplates = typeFilter ? templates.filter((template) => template.institutionType === typeFilter) : templates;
+
+  // Filtering never leaves a hidden design selected: the first match takes its place.
+  const filterByType = (type) => {
+    setTypeFilter(type);
+    const matches = type ? templates.filter((template) => template.institutionType === type) : templates;
+    if (matches.length && !scratch && !matches.some((template) => template.id === selected?.id)) select(matches[0]);
   };
 
   const submit = async (event) => {
@@ -287,9 +299,18 @@ export default function NewSiteModal({ open, onClose }) {
               <nav className={`min-h-0 min-w-0 border-b ${line} bg-[#FBF9F4] md:overflow-y-auto md:overscroll-contain md:border-b-0 md:border-r`} aria-label="Templates">
                 {groupLink ? <p className="mx-3 mt-3 rounded-md border border-[#B8CBB9] bg-[#E8F0E8] px-2.5 py-2 text-[11px] leading-snug text-[#33503A]">This website will be shared with the group <b>{groupLink.groupName}</b>.</p> : null}
                 <p className={`px-3 pb-1 pt-4 text-xs font-medium uppercase tracking-wider ${muted}`}>1. Template</p>
+                {institutionTypes.length ? (
+                  <div className="px-3 pt-1">
+                    <Dropdown value={typeFilter} onChange={(event) => filterByType(event.target.value)} aria-label="Filter templates by institution type" className={`${inputClass} !py-1.5 !text-xs`}>
+                      <option value="">All types ({templates.length})</option>
+                      {institutionTypes.map((type) => <option key={type.name} value={type.name}>{type.name} ({type.count})</option>)}
+                    </Dropdown>
+                  </div>
+                ) : null}
                 <div className="flex flex-col gap-3 px-3 pb-4 pt-2" role="group" aria-label="Choose a design">
                   <ScratchCard selected={Boolean(selected?.scratch)} onSelect={select} />
-                  {templates.map((template) => <TemplateCard key={template.id} template={template} selected={selected?.id === template.id} onSelect={select} />)}
+                  {shownTemplates.map((template) => <TemplateCard key={template.id} template={template} selected={selected?.id === template.id} onSelect={select} />)}
+                  {typeFilter && !shownTemplates.length ? <p className={`text-xs leading-snug ${muted}`} role="status">No {typeFilter.toLowerCase()} templates yet.</p> : null}
                 </div>
               </nav>
               {/* Theme sidebar: fixed width from tablet up, its own scroll area; below tablet it is a collapsible panel under the preview. */}

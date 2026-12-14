@@ -7,12 +7,12 @@ const fail = (res, error) => {
   throw error;
 };
 
-// Gallery listing: filters (category, q) and sorting (featured, newest, popular, name) are applied on the server.
+// Gallery listing: filters (category, type, q) and sorting (featured, newest, popular, name) are applied on the server.
 exports.list = (req, res, next) => {
   try {
-    const { category = null, q = '', sort = 'featured' } = req.query;
-    const templates = templateService.listTemplates({ user: req.user, category: category ? String(category) : null, q: String(q).slice(0, 80), sort: String(sort) });
-    res.json({ success: true, templates, categories: templateService.listCategories({ user: req.user }) });
+    const { category = null, type = null, q = '', sort = 'featured' } = req.query;
+    const templates = templateService.listTemplates({ user: req.user, category: category ? String(category) : null, type: type ? String(type) : null, q: String(q).slice(0, 80), sort: String(sort) });
+    res.json({ success: true, templates, categories: templateService.listCategories({ user: req.user }), institutionTypes: templateService.listInstitutionTypes({ user: req.user }) });
   } catch (error) { next(error); }
 };
 

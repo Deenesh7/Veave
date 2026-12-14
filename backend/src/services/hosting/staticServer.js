@@ -42,28 +42,32 @@ async function lookupSite(slug) {
 
 // A hostname serves a site only through a connection that is verified (claimed), routed and in a serving stage. Exact host
 // match: "www.x.com" is served only if it was connected, never because "x.com" was.
-async function lookupSiteByDomain(hostname) {
+// `pending` is for this server's own routing check only (see INTERNAL_CHECK_HEADER): the check runs before routing is switched on, so it
+// must be able to see a claimed domain that is being routed. Visitors never get this view, and it is never cached.
+async function lookupSiteByDomain(hostname, { pending = false } = {}) {
   const host = String(hostname || '').toLowerCase();
   const key = `domain:${host}`;
-  const hit = cache.get(key);
+  const hit = pending ? null : cache.get(key);
   if (hit && Date.now() - hit.at < TTL_MS) return hit.result;
   let result = { site: null, redirect: null };
   const connection = await DomainConnection.findOne({
-    hostnames: host, claimed: true, live: true, 'routing.activatedAt': { $ne: null }, stage: { $in: ['ssl_pending', 'checking_health', 'active'] }
+    hostnames: host, claimed: true, live: true,
+    ...(pending ? { stage: { $in: ['configuring_routing', 'ssl_pending', 'checking_health', 'active'] } }
+      : { 'routing.activatedAt': { $ne: null }, stage: { $in: ['ssl_pending', 'checking_health', 'active'] } })
   }).select('siteId canonical includeWww apex kind ssl.status').lean();
   if (connection) {
     const site = await PublishedSite.findById(connection.siteId).select('slug status activeVersion').lean();
     // Redirect root <-> www only once HTTPS works, so visitors are never sent to an address that cannot load.
     const wanted = connection.kind === 'apex' && connection.includeWww && connection.canonical !== 'none'
       ? (connection.canonical === 'www' ? `www.${connection.apex}` : connection.apex) : null;
-    result = { site, redirect: wanted && wanted !== host && connection.ssl?.status === 'active' ? wanted : null };
+    result = { site, redirect: !pending && wanted && wanted !== host && connection.ssl?.status === 'active' ? wanted : null };
   } else {
     // Domains connected before the workflow existed keep working until they are reconnected through it.
     const bare = host.replace(/^www\./, '');
     const legacy = await PublishedSite.findOne({ customDomain: bare, customDomainStatus: 'verified' }).select('slug status activeVersion customDomainWww').lean();
     if (legacy && (host === bare || legacy.customDomainWww !== false) && !(await DomainConnection.exists({ siteId: legacy._id, live: true }))) result = { site: legacy, redirect: null };
   }
-  remember(key, { result, at: Date.now() });
+  if (!pending) remember(key, { result, at: Date.now() });
   return result;
 }
 
@@ -104,7 +108,8 @@ async function serveHostedSite(req, res, next) {
   const isCustomHost = !slug && !isOwnHost;
   if (!isCustomHost && (!slug || validateSlug(slug))) return next(); // not a site host (reserved labels such as "app" fall through to the API)
   try {
-    const found = isCustomHost ? await lookupSiteByDomain(hostLower) : { site: await lookupSite(slug), redirect: null };
+    const internal = req.headers[INTERNAL_CHECK_HEADER] === internalCheckToken();
+    const found = isCustomHost ? await lookupSiteByDomain(hostLower, { pending: internal }) : { site: await lookupSite(slug), redirect: null };
     const site = found.site;
     if (isCustomHost && !site) return next();
     if (!['GET', 'HEAD'].includes(req.method)) return res.status(405).set('Allow', 'GET, HEAD').end();
@@ -113,7 +118,7 @@ async function serveHostedSite(req, res, next) {
       return res.status(404).type('text/plain').send('This site is not published.');
     }
     // The Veave address is one of two independent ways to publish. When it is off, only a custom domain serves the site.
-    if (!isCustomHost && site.subdomainEnabled === false && req.headers[INTERNAL_CHECK_HEADER] !== internalCheckToken()) {
+    if (!isCustomHost && site.subdomainEnabled === false && !internal) {
       return res.status(404).type('text/plain').send('This site is not published.');
     }
     const root = versionDir(site._id, site.activeVersion);

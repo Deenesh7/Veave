@@ -548,8 +548,11 @@ const handlers = {
     for (const hostname of c.hostnames) invalidateSite(null, hostname);
     // The routing layer must answer for every hostname with exactly this site's files.
     const index = await deps.readActiveIndex(site);
+    // The check identifies itself: visitors are only served once routing is on, which is what this check decides.
+    const { INTERNAL_CHECK_HEADER, internalCheckToken } = require('./staticServer');
+    const headers = { [INTERNAL_CHECK_HEADER]: internalCheckToken() };
     for (const hostname of c.hostnames) {
-      const response = await deps.probes.request({ protocol: 'http:', ip: originHost(), port: originPort(), hostname, path: '/' }).catch((error) => ({ error: error.message }));
+      const response = await deps.probes.request({ protocol: 'http:', ip: originHost(), port: originPort(), hostname, path: '/', headers }).catch((error) => ({ error: error.message }));
       if (response.error || response.status !== 200 || response.hash !== index.hash) {
         waitFor(c, backoff(deps, c.retries, 3000, 60000), deps, { message: `Routing check failed for ${hostname}: ${response.error || `HTTP ${response.status}, content did not match the published site`}` });
         if (c.retries > 8) fail(c, `Routing for ${hostname} does not serve the published site.`, deps);

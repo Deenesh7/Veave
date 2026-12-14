@@ -1106,7 +1106,9 @@ function applyElementOps(files, page, ops, { otherPages = [], acceptShared = fal
   ctx.noteShared = (path) => ensureShared(ctx, path, shared);
   const plans = new Map();
   const results = [];
-  let structural = null;
+  // Copies, moves and deletes may be saved together: each one is worked out against the same original code (no change moves another's
+  // position), and two that touch the same piece of code are refused as a conflict. Making a component rewrites more than one place, so it stays alone.
+  const structurals = [];
   const copies = createState(files);
   ctx.copies = copies;
   ctx.renamed = new Map();
@@ -1177,7 +1179,7 @@ function applyElementOps(files, page, ops, { otherPages = [], acceptShared = fal
       results.push({ op: op.op, file: hit.path, line: ref.line, scope, change: resolved.target.change, target: where });
       return;
     }
-    if (structural) throw new ValidationError('Do one copy, move or delete at a time.');
+    if (structurals.length && (op.op === 'extract' || structurals.some((item) => item.op.op === 'extract'))) throw new ValidationError('Make a component on its own: save the other changes first, then make the component.');
     const info = resolved.info;
     const allowed = { duplicate: info.canDuplicate, delete: info.canDelete, move: info.canMove, reorder: info.canMove, moveTo: info.kind === 'jsx' && Boolean(info.parent || info.unit), extract: info.kind === 'jsx' && info.hit.node.type === 'JSXElement' && Boolean(info.parent || info.unit), insert: info.kind === 'jsx' && (op.placement === 'inside' ? Boolean(info.hit.node.closingElement) : Boolean(info.parent)) }[op.op];
     if (!allowed) throw new ValidationError(op.op === 'moveTo' && info.kind === 'record' ? 'The items of a list stay in their list: move them among their neighbours.' : (info.reason || 'This element cannot be changed that way here.'));
@@ -1209,7 +1211,7 @@ function applyElementOps(files, page, ops, { otherPages = [], acceptShared = fal
       if (!item) throw resolver.sharedTemplate('Which instance of this element was selected cannot be told, so the change would reach every instance. Select the element again, or choose All instances on purpose.', { target: where });
       moved = { ...moved, guard: item };
     }
-    structural = { op: moved, info };
+    structurals.push({ op: moved, info });
     results.push({ op: op.op, file: info.kind === 'record' ? info.list.path : info.hit.path, line: info.ref.line, record: info.kind === 'record', via: info.via, scope, change: resolved.target.change, target: where });
   });
 
@@ -1230,15 +1232,15 @@ function applyElementOps(files, page, ops, { otherPages = [], acceptShared = fal
   const working = new Map();
   const merges = new Map();
   ctx.working = working;
-  const structuralPaths = structural ? [structural.info.hit.path, structural.info.kind === 'record' ? structural.info.list.path : null] : [];
+  const structuralPaths = structurals.flatMap((item) => [item.info.hit.path, item.info.kind === 'record' ? item.info.list.path : null]);
   [...new Set([...edits.keys(), ...structuralPaths].filter(Boolean))].forEach((path) => {
     const done = applyEdits(ctx.text(path), edits.get(path) || []);
     working.set(path, done.content);
     merges.set(path, mapper(done.merged));
   });
-  if (structural) {
+  if (structurals.length) {
     const map = (path, position) => (merges.get(path) ? merges.get(path)(position) : position);
-    const list = structuralEdit(ctx, structural.op, structural.info, map);
+    const list = structurals.flatMap((item) => structuralEdit(ctx, item.op, item.info, map));
     if (ctx.movePlan) { const entry = results.find((item) => item.op === 'moveTo' || item.op === 'extract'); if (entry) entry.movePlan = ctx.movePlan; }
     new Set(list.map((item) => item.path)).forEach((path) => { working.set(path, applyEdits(working.get(path), list.filter((item) => item.path === path)).content); });
   }

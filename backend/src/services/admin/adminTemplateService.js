@@ -92,6 +92,7 @@ function parseTemplate(entries, overrides = {}) {
   if (overrides.name) next.name = String(overrides.name).trim().slice(0, 80);
   if (overrides.description) next.description = String(overrides.description).trim().slice(0, 600);
   if (overrides.category) next.category = String(overrides.category);
+  if (overrides.institutionType) next.institutionType = String(overrides.institutionType);
   if (overrides.tags) next.tags = cleanList(overrides.tags, 20, 40);
   if (overrides.keywords) next.keywords = cleanList(overrides.keywords, 30, 40);
   if (overrides.pages) next.pages = overrides.pages;
@@ -144,7 +145,7 @@ const reload = () => templates.reloadFromDatabase();
 
 const latestOf = (docs) => [...docs].sort((a, b) => templates.compareVersions(b.version, a.version))[0];
 const view = (doc) => ({
-  id: doc.templateId, version: doc.version, name: doc.manifest.name, description: doc.manifest.description, category: doc.manifest.category,
+  id: doc.templateId, version: doc.version, name: doc.manifest.name, description: doc.manifest.description, category: doc.manifest.category, institutionType: doc.manifest.institutionType || null,
   tags: doc.manifest.tags || [], styleTags: doc.manifest.styleTags || [], keywords: doc.manifest.keywords || [], featured: Boolean(doc.manifest.featured), hidden: Boolean(doc.manifest.hidden),
   status: MANIFEST_TO_STATUS[doc.manifest.status] || 'draft', pages: doc.manifest.pages || [], features: doc.manifest.features || [], palette: doc.manifest.designTokens?.colors || null,
   fileCount: (doc.files?.length || 0) + (doc.assets?.length || 0), createdAt: doc.createdAt, updatedAt: doc.updatedAt, contentHash: doc.contentHash,
@@ -220,7 +221,7 @@ async function upload(admin, { buffer, fields = {}, templateId = null }, req) {
   return { template: view(doc.toObject ? doc.toObject() : doc), warning: problem ? problem.message : null };
 }
 
-const EDITABLE = ['name', 'description', 'category', 'tags', 'styleTags', 'keywords', 'featured', 'hidden', 'pages'];
+const EDITABLE = ['name', 'description', 'category', 'institutionType', 'tags', 'styleTags', 'keywords', 'featured', 'hidden', 'pages'];
 
 async function updateInfo(admin, id, version, patch, req) {
   const doc = await mustFindDoc(id, version);
@@ -232,6 +233,7 @@ async function updateInfo(admin, id, version, patch, req) {
     if (key === 'name') next.name = String(patch.name || '').trim().slice(0, 80);
     else if (key === 'description') next.description = String(patch.description || '').trim().slice(0, 600);
     else if (key === 'category') next.category = String(patch.category || '');
+    else if (key === 'institutionType') next.institutionType = String(patch.institutionType || '');
     else if (['tags', 'styleTags', 'keywords'].includes(key)) next[key] = cleanList(patch[key], 30, 40);
     else if (['featured', 'hidden'].includes(key)) next[key] = Boolean(patch[key]);
     else if (key === 'pages') {

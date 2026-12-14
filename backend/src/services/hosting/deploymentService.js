@@ -245,10 +245,11 @@ async function runDeployment({ deploymentId, signal, deps = defaultDeps }) {
 
     // 5. Verifying
     await stage('verifying');
-    await deps.verifyLive({ slug: deployment.slug, config });
+    const expectedHtml = await fs.readFile(path.join(storage.versionDir(siteBefore._id, deployment.version), 'index.html'), 'utf8');
+    await deps.verifyLive({ slug: deployment.slug, config, expectedHtml });
     await log(deployment.subdomainEnabled === false ? 'Files check passed: home page and client-side routes respond (the Veave address is off; a custom domain serves the site).' : 'Live check passed: home page and client-side routes respond.');
     if (config.verifyPublicUrl && deployment.subdomainEnabled !== false) {
-      const publicCheck = await deps.verifyPublic({ slug: deployment.slug, config });
+      const publicCheck = await deps.verifyPublic({ slug: deployment.slug, config, expectedHtml });
       await Deployment.updateOne({ deploymentId }, { $set: { publicCheck } });
       await log(publicCheck.ok
         ? `Public URL reachable over ${config.scheme.toUpperCase()}.`
@@ -338,7 +339,7 @@ function request(url, { headers = {}, timeout = 8000 } = {}) {
 }
 
 // Requests the freshly switched site through this server exactly as a visitor's Host header would.
-async function verifyLive({ slug, config = hostingConfig() }) {
+async function verifyLive({ slug, config = hostingConfig(), expectedHtml = null }) {
   const host = siteHost(slug, config) + (config.publicPort ? `:${config.publicPort}` : '');
   const base = config.verifyOrigin.replace(/\/$/, '');
   const internal = { [require('./staticServer').INTERNAL_CHECK_HEADER]: require('./staticServer').internalCheckToken() };
@@ -346,6 +347,7 @@ async function verifyLive({ slug, config = hostingConfig() }) {
     throw new AppError(`Live check could not reach the server: ${error.message}`, 502);
   });
   if (home.status !== 200 || !/<html|<!doctype/i.test(home.body)) throw new AppError(`Live check failed: home page returned HTTP ${home.status}.`, 502);
+  if (expectedHtml !== null && home.body !== expectedHtml) throw new AppError('Live check failed: the home page is not the website that was just published.', 502);
   const route = await request(`${base}/__veave_route_check__/nested`, { headers: { Host: host, Accept: 'text/html', ...internal } });
   if (route.status !== 200 || !/<html|<!doctype/i.test(route.body)) {
     throw new AppError(`Live check failed: nested routes return HTTP ${route.status} instead of the app (SPA fallback).`, 502);
@@ -353,13 +355,21 @@ async function verifyLive({ slug, config = hostingConfig() }) {
   return true;
 }
 
-async function verifyPublic({ slug, config = hostingConfig() }) {
+async function verifyPublic({ slug, config = hostingConfig(), expectedHtml = null }) {
   try {
     const result = await request(siteUrl(slug, config), { headers: { Accept: 'text/html' }, timeout: 10000 });
-    return { ok: result.status === 200, status: result.status, error: result.status === 200 ? null : `HTTP ${result.status}` };
+    if (result.status !== 200) return { ok: false, status: result.status, error: `HTTP ${result.status}` };
+    const matches = expectedHtml === null || result.body === expectedHtml;
+    return { ok: matches, status: result.status, error: matches ? null : 'The address answers, but not with this website' };
   } catch (error) {
-    return { ok: false, status: null, error: error.message };
+    return { ok: false, status: null, error: error.code === 'ENOTFOUND' ? missingRecordMessage(slug, config) : error.message };
   }
+}
+
+// ENOTFOUND on a published site's address means the base domain has no wildcard record. Waiting does not fix that.
+function missingRecordMessage(slug, config) {
+  const { ipv4 } = require('./config').domainConfig();
+  return `No DNS record exists for ${siteHost(slug, config)}. The administrator must add a wildcard record *.${config.baseDomain}${ipv4 ? ` (type A, value ${ipv4})` : ''}`;
 }
 
 async function unpublish({ projectId, userId }) {
@@ -407,5 +417,5 @@ async function recoverInterruptedDeployments() {
 
 module.exports = {
   startPublish, runDeployment, loadOwnedProject, unpublish, getStatus, getDeployment, listDeployments, checkSlug,
-  recoverInterruptedDeployments, validateCandidate, verifyLive, toPublicSite, toPublicDeployment, defaultDeps
+  recoverInterruptedDeployments, validateCandidate, verifyLive, verifyPublic, toPublicSite, toPublicDeployment, defaultDeps
 };

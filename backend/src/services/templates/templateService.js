@@ -27,6 +27,8 @@ const SUPPORTED_SCHEMA_VERSIONS = [1];
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{2,63}$/;
 const VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
 const CATEGORIES = ['Portfolio', 'SaaS', 'Business', 'Agency', 'E-commerce', 'Education', 'Healthcare', 'Restaurant', 'Blog', 'Landing Page'];
+// The kind of institution a template is made for (optional; the New site dialog filters by it).
+const INSTITUTION_TYPES = ['University', 'School', 'Department', 'College', 'Research'];
 const COLOR_KEYS = ['bg', 'surface', 'surface2', 'line', 'fg', 'muted', 'brand', 'onBrand', 'accent'];
 const CSS_VARS = { bg: '--bg', surface: '--surface', surface2: '--surface-2', line: '--line', fg: '--fg', muted: '--muted', brand: '--brand', onBrand: '--on-brand' };
 // Packages a generated project may depend on (the same registry the validation sandbox accepts).
@@ -109,6 +111,7 @@ function validateManifest(manifest) {
   need(typeof manifest.name === 'string' && manifest.name.trim(), 'name is required.');
   need(typeof manifest.description === 'string' && manifest.description.trim(), 'description is required.');
   need(CATEGORIES.includes(manifest.category), `category must be one of: ${CATEGORIES.join(', ')}.`);
+  need(!manifest.institutionType || INSTITUTION_TYPES.includes(manifest.institutionType), `institutionType must be one of: ${INSTITUTION_TYPES.join(', ')}.`);
   need(Array.isArray(manifest.tags) && Array.isArray(manifest.styleTags), 'tags and styleTags must be arrays.');
   need(['published', 'draft', 'deprecated'].includes(manifest.status), 'status must be published, draft or deprecated.');
   need(manifest.access && ['public', 'restricted'].includes(manifest.access.visibility), 'access.visibility must be public or restricted.');
@@ -383,6 +386,7 @@ const summarize = (template) => ({
   name: template.name,
   description: template.description,
   category: template.category,
+  institutionType: template.institutionType || null,
   tags: template.tags,
   styleTags: template.styleTags,
   features: template.features,
@@ -394,7 +398,7 @@ const summarize = (template) => ({
   previewUrl: previewUrlOf(template)
 });
 
-function listTemplates({ user = null, category = null, q = '', sort = 'featured' } = {}) {
+function listTemplates({ user = null, category = null, type = null, q = '', sort = 'featured' } = {}) {
   const entries = loadRegistry();
   let items = [];
   for (const entry of entries.values()) {
@@ -402,9 +406,10 @@ function listTemplates({ user = null, category = null, q = '', sort = 'featured'
     if (template && !template.hidden && userMayUse(template, user)) items.push(template);
   }
   if (category) items = items.filter((template) => template.category.toLowerCase() === String(category).toLowerCase());
+  if (type) items = items.filter((template) => String(template.institutionType || '').toLowerCase() === String(type).toLowerCase());
   const needle = String(q || '').trim().toLowerCase();
   if (needle) {
-    items = items.filter((template) => [template.name, template.description, template.category, ...template.tags, ...template.styleTags, ...(template.keywords || [])].join(' ').toLowerCase().includes(needle));
+    items = items.filter((template) => [template.name, template.description, template.category, template.institutionType || '', ...template.tags, ...template.styleTags, ...(template.keywords || [])].join(' ').toLowerCase().includes(needle));
   }
   const sorters = {
     featured: (a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured)) || (b.popularity || 0) - (a.popularity || 0) || a.name.localeCompare(b.name),
@@ -414,6 +419,12 @@ function listTemplates({ user = null, category = null, q = '', sort = 'featured'
   };
   items.sort(sorters[sort] || sorters.featured);
   return items.map(summarize);
+}
+
+/** Every institution type with how many gallery templates have it (types without one are listed with 0). */
+function listInstitutionTypes({ user = null } = {}) {
+  const items = listTemplates({ user });
+  return INSTITUTION_TYPES.map((name) => ({ name, count: items.filter((item) => item.institutionType === name).length }));
 }
 
 function listCategories({ user = null } = {}) {
@@ -852,7 +863,7 @@ module.exports = {
   validateManifest,
   resolveTemplate,
   listTemplates,
-  listCategories,
+  listCategories, listInstitutionTypes, INSTITUTION_TYPES,
   describeTemplate,
   getPreviewImage,
   previewUrlOf,
