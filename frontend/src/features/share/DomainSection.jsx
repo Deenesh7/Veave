@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Globe, Loader2, CheckCircle2, AlertTriangle, Copy, Check, RotateCw, Circle } from 'lucide-react';
+import { Globe, Loader2, CheckCircle2, AlertTriangle, Copy, Check, Circle } from 'lucide-react';
 import { hostingService, hostingErrorMessage } from '../../services/hostingService';
 import Dropdown from '../../components/ui/Dropdown';
 import DomainSetupFields from './DomainSetupFields';
@@ -68,8 +68,14 @@ export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 
     try { return await fn(); } catch (e) { setError(hostingErrorMessage(e, 'Domain request failed.')); return null; } finally { setBusy(''); }
   };
 
-  const connect = () => run('connect', async () => { const www = false; setState(payload(await hostingService.connectDomain(projectId, cleanHost(input), { includeWww: www, canonical: www ? canonical : 'none', dnsMode, domainType: type })) || { domain: null }); });
-  const checkAgain = () => run('verify', async () => setState(payload(await hostingService.verifyDomain(projectId))));
+  // One action: connect, and publish too when the site is not live yet (the workflow then runs to the end on its own).
+  const connect = () => run('connect', async () => {
+    const host = cleanHost(input);
+    const options = { includeWww: false, canonical: 'none', dnsMode, domainType: type };
+    const published = payload(await hostingService.getStatus(projectId))?.site?.status === 'published';
+    if (published) setState(payload(await hostingService.connectDomain(projectId, host, options)) || { domain: null });
+    else { await hostingService.publish(projectId, '', { ...options, subdomainEnabled: true, customDomainEnabled: true, domain: host }); await load(); }
+  });
   const retry = () => run('retry', async () => setState(payload(await hostingService.retryDomain(projectId))));
   const confirm = () => run('confirm', async () => setState(payload(await hostingService.confirmDomainReplace(projectId))));
   const remove = () => run('remove', async () => { await hostingService.removeDomain(projectId); setState({ domain: null }); setInput(''); });
@@ -85,15 +91,15 @@ export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 
         <Globe className="w-3.5 h-3.5" /> Custom domain
       </div>
 
-      {!state.domain && hideConnectForm && <p className="text-[11px] text-zinc-500">Add the DNS record above, then press the button. Veave's DNS checks appear here, and Publish unlocks once the record is verified.</p>}
+      {!state.domain && hideConnectForm && <p className="text-[11px] text-zinc-500">Add the records above and press Verify Connection. Each step appears here as Veave completes it.</p>}
       {!state.domain && !hideConnectForm && (
         <>
-          <p className="text-[11px] text-zinc-500">Add the DNS record below at your domain provider, then enter the domain you own. Veave checks public DNS, sets up what it can, publishes your site and turns on HTTPS.</p>
+          <p className="text-[11px] text-zinc-500">Enter the domain you own, add the records shown, then press Verify Connection once. Veave checks DNS, publishes your site and turns on HTTPS.</p>
           {!support.available && <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900" role="status">{support.reason}</p>}
-          <DomainSetupFields type={type} onType={setType} value={input} onValue={setInput} includeWww={includeWww} onIncludeWww={setIncludeWww} targets={{ ...targets, ingressHost: site?.slug && site.subdomainEnabled !== false && targets.baseDomain ? `${site.slug}.${targets.baseDomain}` : null }} disabled={!!busy || !support.available} onInfo={setTypedCheck}>
+          <DomainSetupFields projectId={projectId} type={type} onType={setType} value={input} onValue={setInput} includeWww={includeWww} onIncludeWww={setIncludeWww} targets={{ ...targets, ingressHost: site?.slug && site.subdomainEnabled !== false && targets.baseDomain ? `${site.slug}.${targets.baseDomain}` : null }} disabled={!!busy || !support.available} onInfo={setTypedCheck}>
             <button type="button" onClick={connect} disabled={!input || !!busy || !support.available || Boolean(typedCheck.mismatch) || Boolean(typedCheck.problem) || typedCheck.targetsMissing}
               className="px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-semibold hover:bg-black disabled:opacity-50 cursor-pointer">
-              {busy === 'connect' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "I've added the DNS records"}
+              {busy === 'connect' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Verify Connection'}
             </button>
           </DomainSetupFields>
         </>
@@ -162,13 +168,6 @@ export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 
                   </tbody>
                 </table>
               )}
-              {state.action.type === 'repoint-to-prove' && (
-                <ol className="list-decimal pl-4 text-[11px] text-amber-900 space-y-0.5">
-                  <li>At your DNS provider, change the A record to any other address (or delete it).</li>
-                  <li>Wait until the DNS answers below stop showing the Veave address (Check again refreshes them).</li>
-                  <li>Set the A record back to the value above. Veave connects the domain once every resolver returns it.</li>
-                </ol>
-              )}
               {state.action.observed?.length > 0 && (
                 <div className="space-y-1" aria-label="What public DNS answers">
                   <p className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">What public DNS answers now</p>
@@ -213,11 +212,6 @@ export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 
             {needsAction && state.action?.type === 'confirm-replace' && (
               <button type="button" onClick={confirm} disabled={!!busy} className="px-3 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-semibold hover:bg-black disabled:opacity-50 cursor-pointer">
                 {busy === 'confirm' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Replace these records'}
-              </button>
-            )}
-            {(needsAction || (!live && !failed)) && state.action?.type !== 'confirm-replace' && (
-              <button type="button" onClick={checkAgain} disabled={!!busy} className="px-3 py-1.5 rounded-lg border border-zinc-200 text-xs font-semibold hover:bg-zinc-50 disabled:opacity-50 cursor-pointer flex items-center gap-1">
-                {busy === 'verify' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <><RotateCw className="w-3 h-3" /> Check again</>}
               </button>
             )}
             {failed && state.failure?.recoverable !== false && (

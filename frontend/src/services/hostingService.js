@@ -8,7 +8,7 @@ export const hostingService = {
   publish: (projectId, slug, options = {}) => api.post(`/hosting/projects/${projectId}/publish`, { ...(slug ? { slug } : {}), ...options }),
   unpublish: (projectId) => api.post(`/hosting/projects/${projectId}/unpublish`),
   getDomain: (projectId) => api.get(`/hosting/projects/${projectId}/domain`),
-  checkDomainName: (hostname) => api.get('/hosting/domains/check', { params: { hostname } }),
+  checkDomainName: (hostname, projectId) => api.get('/hosting/domains/check', { params: { hostname, projectId } }),
   connectDomain: (projectId, domain, options = {}) => api.post(`/hosting/projects/${projectId}/domain`, { domain, ...options }),
   retryDomain: (projectId) => api.post(`/hosting/projects/${projectId}/domain/retry`),
   confirmDomainReplace: (projectId) => api.post(`/hosting/projects/${projectId}/domain/confirm-replace`),

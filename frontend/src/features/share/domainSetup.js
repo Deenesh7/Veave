@@ -69,6 +69,14 @@ export function typeMismatch(type, input, info) {
  * screen can say so instead of showing a made-up value.
  */
 export function buildRecords({ type, input, info = null, targets = {}, includeWww = false }) {
+  const records = routingRecords({ type, input, info, targets, includeWww });
+  // The ownership record comes from the server and only for the name it was issued for.
+  const found = classify(input, info);
+  if (info?.ownershipRecord && found && cleanHost(info.hostname) === (found.typedWww ? found.apex : found.host)) records.push(info.ownershipRecord);
+  return records;
+}
+
+function routingRecords({ type, input, info, targets, includeWww }) {
   const found = classify(input, info);
   const records = [];
   if (type === 'subdomain') {

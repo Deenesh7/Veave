@@ -81,7 +81,7 @@ const wrap = (fn) => async (req, res, next) => {
 exports.getDomain = wrap((req) => domains.getDomain(req.params.projectId, userIdOf(req)));
 exports.connectDomain = wrap((req) => connections.connect({ projectId: req.params.projectId, userId: userIdOf(req), hostname: req.body?.domain,
   includeWww: req.body?.includeWww !== false, canonical: req.body?.canonical || 'none', confirmReplace: req.body?.confirmReplace === true, move: req.body?.move === true, dnsMode: req.body?.dnsMode, domainType: req.body?.domainType }));
-exports.checkDomain = wrap((req) => connections.check(userIdOf(req), req.query.hostname));
+exports.checkDomain = wrap((req) => connections.check(userIdOf(req), req.query.hostname, { projectId: /^[a-f0-9]{24}$/i.test(String(req.query.projectId || '')) ? req.query.projectId : null }));
 exports.retryDomain = wrap((req) => connections.retry({ projectId: req.params.projectId, userId: userIdOf(req) }));
 exports.confirmDomainReplace = wrap((req) => connections.confirmReplace({ projectId: req.params.projectId, userId: userIdOf(req) }));
 exports.domainInstructions = wrap(async (req) => connections.instructions(await connections.status(req.params.projectId, userIdOf(req))));

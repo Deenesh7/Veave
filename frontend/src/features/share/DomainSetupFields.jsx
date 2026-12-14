@@ -12,7 +12,7 @@ const payload = (response) => response?.data?.data ?? response?.data ?? response
  * Fully controlled by the parent (type, value, www). Reports what the server says about the typed name through `onInfo`
  * ({ info, problem, checking, mismatch, targetsMissing }) so the parent can decide whether Connect is allowed.
  */
-export function DomainSetupFields({ type, onType, value, onValue, includeWww, onIncludeWww, targets, disabled = false, onInfo = null, children = null }) {
+export function DomainSetupFields({ type, onType, value, onValue, includeWww, onIncludeWww, targets, projectId = null, disabled = false, onInfo = null, children = null }) {
   const [info, setInfo] = useState(null);
   const [problem, setProblem] = useState('');
   const [checking, setChecking] = useState(false);
@@ -25,12 +25,12 @@ export function DomainSetupFields({ type, onType, value, onValue, includeWww, on
     let cancelled = false;
     setChecking(true);
     const timer = setTimeout(async () => {
-      try { const next = payload(await hostingService.checkDomainName(host)); if (!cancelled) setInfo(next); }
+      try { const next = payload(await hostingService.checkDomainName(host, projectId)); if (!cancelled) setInfo(next); }
       catch (error) { if (!cancelled) { setInfo(null); setProblem(hostingErrorMessage(error, 'That is not a valid domain name.')); } }
       finally { if (!cancelled) setChecking(false); }
     }, 450);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [host]);
+  }, [host, projectId]);
 
   const mismatch = typeMismatch(type, value, info);
   // The root domain shows just the A record for @. A www row appears only when the owner typed a www address themselves (then www is part of the connection).
@@ -50,6 +50,7 @@ export function DomainSetupFields({ type, onType, value, onValue, includeWww, on
       </div>
 
       <DnsRecordTable records={records} />
+      <p className="text-[11px] text-zinc-500">Add {records.length > 1 ? 'these records' : 'this record'} in the DNS settings of the company you bought the domain from. You can do it before or after verifying.</p>
       {targetsMissing && <p className="text-[11px] text-amber-700" role="status">This server has no publishing address configured, so a domain cannot be connected here yet.</p>}
       {type === 'subdomain' && !targets?.cnameTarget && !targets?.ingressHost && !targetsMissing && <p className="text-[11px] text-zinc-500">No CNAME target is configured for this site yet, so a subdomain is connected with an A record to the server, the same address as a root domain.</p>}
 

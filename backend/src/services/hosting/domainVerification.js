@@ -6,8 +6,8 @@
 // with the safeguards in domainOrchestrator.pending_verification: the record must CHANGE after the claim started, or be written through
 // the owner's own DNS account, and a contested claim is never decided by DNS alone.
 //
-// The TXT challenge below is kept only for connections that were started before this change and are still waiting for their TXT record
-// (method 'dns-txt'); new connections never ask for it. Nothing secret is stored: the expected value is recomputed from an HMAC.
+// The TXT challenge below is shown with the other records from the start, so ownership is proven whichever is added first: the records
+// or the request. It is the only proof for a record that already pointed at Veave. Nothing secret is stored: the value is an HMAC.
 const crypto = require('node:crypto');
 const dns = require('node:dns');
 const { AppError } = require('../../utils/errors');
@@ -31,6 +31,9 @@ function secret() {
 }
 
 const newNonce = () => crypto.randomBytes(16).toString('hex');
+
+// The same owner, project and host always get the same value, so it can be shown (and added) before the connection exists.
+const stableNonce = ({ userId, projectId, hostname }) => crypto.createHmac('sha256', secret()).update(`nonce|${hostname}|${userId}|${projectId}`).digest('hex').slice(0, 32);
 
 /** The TXT value the user must publish. Bound to host + user + project + nonce, so it cannot be reused elsewhere. */
 function challengeValue({ hostname, userId, projectId, nonce }) {
@@ -66,10 +69,48 @@ function makeResolver(server) {
   return resolver;
 }
 
-/** Looks the TXT record up on every configured public resolver; the proof counts if any of them shows the exact value. */
+/**
+ * The zone's own nameservers, as resolvers. Public resolvers remember "no such record" for as long as the zone tells them to (hours at
+ * some registrars), so a TXT record added a moment ago is read at its source. Never contacts a private address.
+ */
+async function authoritativeResolvers(apex) {
+  const { isPublicAddress } = require('./liveProbes');
+  const lookup = makeResolver(resolverList()[0]);
+  const found = [];
+  try {
+    for (const name of (await lookup.resolveNs(apex)).slice(0, 2)) {
+      const address = (await lookup.resolve4(name).catch(() => [])).find(isPublicAddress);
+      if (address) found.push({ server: name, resolver: makeResolver(address) });
+    }
+  } catch { /* the public resolvers alone decide */ }
+  return found;
+}
+
+/**
+ * What the zone's own nameservers say about a hostname, following a CNAME out of the zone through a public resolver.
+ * Used only when public resolvers show nothing, which may be a cached "no such record". Returns null when they cannot be asked.
+ */
+async function authoritativeLookup(hostname, depth = 0) {
+  const { classifyHostname } = require('./domainValidation');
+  const servers = await authoritativeResolvers(classifyHostname(hostname).apex);
+  const none = (error) => { if (['ENOTFOUND', 'ENODATA'].includes(error.code)) return []; throw error; };
+  for (const { resolver } of servers) {
+    try {
+      const cname = (await resolver.resolveCname(hostname).catch(none)).map(lower);
+      if (!cname.length) return { a: await resolver.resolve4(hostname).catch(none), aaaa: await resolver.resolve6(hostname).catch(none), cname: [] };
+      const lookup = makeResolver(resolverList()[0]);
+      let a = await lookup.resolve4(cname[0]).catch(none);
+      if (!a.length && depth < 3) a = (await authoritativeLookup(cname[0], depth + 1))?.a || [];
+      return { a, aaaa: await lookup.resolve6(cname[0]).catch(none), cname };
+    } catch { /* try the next nameserver */ }
+  }
+  return null;
+}
+
+/** Looks the TXT record up on public resolvers and the zone's nameservers; the proof counts if any of them shows the exact value. */
 async function checkChallenge(connection, { resolvers = null } = {}) {
   const expected = challengeRecord(connection);
-  const list = resolvers || resolverList().map((server) => ({ server, resolver: makeResolver(server) }));
+  const list = resolvers || [...resolverList().map((server) => ({ server, resolver: makeResolver(server) })), ...await authoritativeResolvers(connection.apex)];
   const seen = [];
   for (const { server, resolver } of list) {
     try {
@@ -120,7 +161,7 @@ async function queryResolver({ server, resolver }, hostname) {
  *   not-found    nothing resolves yet
  *   timeout      too few resolvers answered to say anything (neither right nor wrong)
  */
-async function checkARecord(hostname, expected, { resolvers = null, minResolvers = 2, expectedV6 = null, allowCname = null } = {}) {
+async function checkARecord(hostname, expected, { resolvers = null, minResolvers = 2, expectedV6 = null, allowCname = null, lookupAuthoritative = resolvers ? null : authoritativeLookup } = {}) {
   const want = sorted(expected.map(lower));
   const list = resolvers || resolverList().map((server) => ({ server, resolver: makeResolver(server) }));
   const perResolver = await Promise.all(list.map((entry) => queryResolver(entry, hostname).catch((error) => ({ server: entry.server, a: [], aaaa: [], cname: [], status: 'timeout', code: error.code || 'ERROR' }))));
@@ -136,6 +177,15 @@ async function checkARecord(hostname, expected, { resolvers = null, minResolvers
   const v6 = sorted(responders.flatMap((item) => item.aaaa)).filter((address) => !expectedV6 || lower(address) !== lower(expectedV6));
   const right = responders.filter((item) => sameSet(item.a, want));
   const extras = sorted(responders.flatMap((item) => item.a)).filter((address) => !want.includes(address));
+  // Nobody shows anything wrong, only nothing: the zone itself decides, so a remembered "not found" does not hold the owner up for hours.
+  if (lookupAuthoritative && right.length < responders.length && responders.every((item) => sameSet(item.a, want) || (!item.a.length && !item.aaaa.length && !item.cname.length))) {
+    const source = await lookupAuthoritative(hostname).catch(() => null);
+    if (source && sameSet(sorted(source.a.map(lower)), want) && !cnameOf({ cname: source.cname.map(lower) }).length
+      && !source.aaaa.some((address) => !expectedV6 || lower(address) !== lower(expectedV6))) {
+      base.perResolver = [...perResolver, { server: 'your nameserver', a: sorted(source.a), aaaa: source.aaaa, cname: source.cname.map(lower), status: 'ok', code: null }];
+      return { ...base, state: 'verified', ok: true, problem: null };
+    }
+  }
   if (right.length === responders.length) {
     if (v6.length) return result('stale-aaaa', `${hostname} still has an IPv6 (AAAA) record (${v6.join(', ')}) that sends some visitors to another host. Remove it.`, { conflicting: v6 });
     return result('verified', null);
@@ -152,12 +202,13 @@ async function checkARecord(hostname, expected, { resolvers = null, minResolvers
 
 /** Judges every hostname of a connection (or the given list). Returns { hosts, ok }. */
 async function checkRouting(hostnames, expected, options = {}) {
+  const fallback = options.lookupAuthoritative !== undefined ? options.lookupAuthoritative : (options.resolvers ? null : authoritativeLookup);
   const list = options.resolvers || resolverList().map((server) => ({ server, resolver: makeResolver(server) }));
-  const hosts = await Promise.all((Array.isArray(hostnames) ? hostnames : [hostnames]).map((hostname) => checkARecord(hostname, expected, { ...options, resolvers: list })));
+  const hosts = await Promise.all((Array.isArray(hostnames) ? hostnames : [hostnames]).map((hostname) => checkARecord(hostname, expected, { ...options, resolvers: list, lookupAuthoritative: fallback })));
   return { hosts, ok: hosts.length > 0 && hosts.every((host) => host.ok) };
 }
 
 /** True when any public resolver already returns one of the expected addresses (used for the claim-time snapshot). */
 const pointsAtExpected = (host) => host.perResolver.some((item) => item.a.some((address) => host.expected.includes(address)));
 
-module.exports = { challengeValue, challengeRecord, checkChallenge, newNonce, checkARecord, checkRouting, pointsAtExpected, PREFIX, RECORD_LABEL, resolverList, makeResolver };
+module.exports = { stableNonce, authoritativeLookup, challengeValue, challengeRecord, checkChallenge, newNonce, checkARecord, checkRouting, pointsAtExpected, PREFIX, RECORD_LABEL, resolverList, makeResolver };

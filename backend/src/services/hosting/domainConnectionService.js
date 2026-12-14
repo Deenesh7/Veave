@@ -51,7 +51,7 @@ function normalizeDnsMode(value) {
 
 const STEPS = [
   { key: 'validating_request', label: 'Validating domain' },
-  { key: 'pending_verification', label: 'Verifying DNS A record' },
+  { key: 'pending_verification', label: 'Verifying DNS records' },
   { key: 'configuring_dns', label: 'Configuring DNS' },
   { key: 'dns_pending', label: 'DNS propagation' },
   { key: 'deploying', label: 'Publishing website' },
@@ -79,7 +79,7 @@ function stepDetail(connection, key, state) {
       if (state === 'done') return `The A record points at Veave on every public DNS server checked${how ? `, and control of the domain was confirmed ${how}` : ''}.`;
       const bad = (connection.dns?.checks || []).filter((check) => !check.ok).map((check) => check.problem).filter(Boolean);
       if (automatic) return bad[0] || `Veave is setting the A record at ${where} and checking public DNS.`;
-      return bad[0] || 'Waiting for you to add the A record shown below at your DNS provider.';
+      return bad[0] || 'Waiting for the DNS records shown below. Add them at your DNS provider; Veave checks on its own.';
     }
     case 'configuring_dns':
       if (state === 'done') return automatic ? `Records were set at ${where} and read back to confirm.` : 'You added the records.';
@@ -124,7 +124,7 @@ function headline(connection) {
   if (connection.stage === 'failed') return 'Publishing failed';
   if (connection.status === 'action_required') return 'Action required';
   return {
-    validating_request: 'Validating domain', pending_verification: 'Verifying DNS A record', verified: 'Domain connected. Publish to continue', configuring_dns: 'Configuring DNS',
+    validating_request: 'Validating domain', pending_verification: 'Verifying DNS records', verified: 'Domain connected. Publish to continue', configuring_dns: 'Configuring DNS',
     dns_pending: 'Waiting for DNS to update', deploying: 'Publishing website', configuring_routing: 'Routing your domain', ssl_pending: 'Configuring HTTPS', checking_health: 'Checking website availability'
   }[connection.stage] || 'Working';
 }
@@ -170,8 +170,15 @@ async function currentConnection(projectId) {
   return DomainConnection.findOne({ projectId, ...LIVE });
 }
 
+/** The TXT record to show before connecting: the same one the connection will look for. */
+function ownershipRecord({ userId, projectId, target }) {
+  const nonce = verification.stableNonce({ userId: String(userId), projectId: String(projectId), hostname: target.hostname });
+  const { type, name, data } = verification.challengeRecord({ kind: target.kind, hostname: target.hostname, apex: target.apex, userId, projectId, verification: { nonce } });
+  return { type, name, value: data };
+}
+
 /** Cheap preflight for the UI: is this hostname acceptable, who runs its DNS, and is it free to claim? */
-async function check(userId, hostnameInput, { providers = require('./dnsProviders') } = {}) {
+async function check(userId, hostnameInput, { providers = require('./dnsProviders'), projectId = null } = {}) {
   const parsed = normalizeHostname(hostnameInput);
   if (!parsed.ok) throw new ValidationError(parsed.error);
   const target = classifyHostname(parsed.hostname);
@@ -182,7 +189,8 @@ async function check(userId, hostnameInput, { providers = require('./dnsProvider
     hostname: target.hostname, apex: target.apex, kind: target.kind, label: target.label, typedWww: Boolean(target.typedWww),
     available: !taken, connectedToYou: Boolean(taken && String(taken.userId) === String(userId)),
     reason: taken ? 'This domain is already connected to a project.' : null,
-    dns: { provider: provider.id, providerLabel: provider.label, automatic: Boolean(access.authorized) }
+    dns: { provider: provider.id, providerLabel: provider.label, automatic: Boolean(access.authorized) },
+    ownershipRecord: projectId ? ownershipRecord({ userId, projectId, target }) : null
   };
 }
 
@@ -248,7 +256,7 @@ async function connect({ projectId, userId, hostname: input, includeWww = true, 
   const connection = new DomainConnection({
     userId, projectId, siteId: site?._id || null, hostname: target.hostname, apex: target.apex, kind: target.kind,
     includeWww: wantWww, canonical: effectiveCanonical, hostnames,
-    verification: { method: 'dns-a', nonce: verification.newNonce(), expiresAt: new Date(Date.now() + domainConfig().verifyTtlMs) },
+    verification: { method: 'dns-a', nonce: verification.stableNonce({ userId: String(userId), projectId: String(projectId), hostname: target.hostname }), expiresAt: new Date(Date.now() + domainConfig().verifyTtlMs) },
     dns: { confirmReplace: Boolean(confirmReplace), preference },
     history: [{ at: new Date(), stage: 'validating_request', level: 'info', message: `Connecting ${target.hostname}` }]
   });
@@ -289,7 +297,7 @@ async function retry({ projectId, userId, deps = null }) {
   const wasLegacy = connection.verification.method === 'dns-txt';
   const expiredBefore = Boolean(connection.verification.expiresAt && connection.verification.expiresAt < new Date());
   if (resumeAt === 'pending_verification' || (connection.verification.expiresAt && connection.verification.expiresAt < new Date())) {
-    connection.verification.nonce = verification.newNonce();
+    connection.verification.nonce = verification.stableNonce({ userId: String(userId), projectId: String(projectId), hostname: connection.hostname });
     connection.verification.expiresAt = new Date(Date.now() + domainConfig().verifyTtlMs);
     connection.verification.attempts = 0;
     connection.dns.txtWritten = false;

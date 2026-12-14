@@ -235,6 +235,7 @@ function probeName(c) {
  *                   account and must show up in public DNS: a lookalike zone created in some other account for a domain it does not control
  *                   (which the provider accepts but the internet never reads) cannot do that
  *   prior-claim     the same account verified these names recently
+ *   dns-txt-proof   a TXT record unique to this claim is in the zone (asked for when the A record was already there)
  *   dns-transition  the record was NOT there when the claim started (or the owner removed it and put it back while Veave watched), so
  *                   whoever edits this zone changed it after the claim began - and no other account is claiming the same names right now
  * Returns { method, label } or { wait: true } after scheduling the wait / action the owner must see.
@@ -262,6 +263,10 @@ async function proveControl(c, deps, { expected, options, adapterAccess, target 
     return { method: 'provider', label: `your ${c.dns.provider} account` };
   }
 
+  // The TXT record is unique to this account, project and host: it proves control in either order, with no further step.
+  const challenge = await deps.verification.checkChallenge(c, { resolvers: deps.resolvers });
+  if (challenge.verified) return { method: 'dns-txt-proof', label: 'the ownership TXT record' };
+
   if (await priorClaim(c, deps)) return { method: 'prior-claim', label: 'an earlier verified connection of this account' };
 
   if (await competingClaim(c, deps)) {
@@ -276,8 +281,9 @@ async function proveControl(c, deps, { expected, options, adapterAccess, target 
     return !(seen.sawAwayAt && seen.firstConsistentAt && new Date(seen.sawAwayAt) <= new Date(seen.firstConsistentAt));
   });
   if (unproven.length) {
-    waitFor(c, 60000, deps, { status: 'action_required', message: `${unproven.join(', ')} already pointed at Veave before this request, which is not proof that it is yours.`, action: {
-      type: 'repoint-to-prove', message: `${unproven.join(', ')} already points at Veave (it may be left over from another account), so that alone does not prove you control it. Prove it: change the A record to any other address (or remove it) until Veave shows the change here, then set it back to the value below.`, records: planner.manualInstructions(c, target, null), observed: c.dns.checks } });
+    // The record was already there, so only the TXT record can prove who is asking.
+    waitFor(c, 20000, deps, { status: 'action_required', message: `${unproven.join(', ')} already pointed at Veave before this request, which is not proof that it is yours.`, action: {
+      type: 'add-txt-proof', message: `Add the TXT record below at your DNS provider to prove this domain is yours, and keep the other record. Veave continues on its own. ${unproven.join(', ')} already points at Veave from before this request, so that record alone proves nothing.`, records: planner.manualInstructions(c, target, challenge.record), observed: c.dns.checks } });
     return { wait: true };
   }
   return { method: 'dns-transition', label: 'the A record appearing after this request started' };
@@ -289,10 +295,10 @@ function waitForRecords(c, deps, target, routing, notReady) {
   const blocking = notReady.some((host) => ['conflict', 'cname', 'stale-aaaa', 'wrong-ip'].includes(host.state));
   if (c.dns.authorized) { waitFor(c, backoff(deps, c.retries, 15000, 5 * 60 * 1000), deps, { message: problems.join(' ') || 'Waiting for the A record to appear in public DNS.' }); return; }
   const where = c.dns.provider && c.dns.provider !== 'unknown' ? c.dns.provider : 'your DNS provider';
-  waitFor(c, 60000, deps, { status: 'action_required', message: problems.join(' ') || 'The A record was not found yet.', action: {
+  waitFor(c, 20000, deps, { status: 'action_required', message: problems.join(' ') || 'The DNS record was not found yet.', action: {
     type: blocking ? 'dns-conflict' : 'add-dns-records',
-    message: `Add this A record at ${where}${c.kind === 'apex' && c.includeWww ? ' (one for the root and one for www)' : ''}. Veave checks public DNS automatically and connects the domain once every resolver returns it. DNS changes can take from minutes to a few hours.`,
-    records: planner.manualInstructions(c, target, null), observed: c.dns.checks,
+    message: `Add these records at ${where}. Veave checks on its own and continues as soon as it sees them. DNS changes can take from minutes to a few hours.`,
+    records: [...planner.manualInstructions(c, target, null), { ...deps.verification.challengeRecord(c), ttl: 600 }], observed: c.dns.checks,
     conflicts: notReady.filter((host) => ['conflict', 'cname', 'stale-aaaa', 'wrong-ip'].includes(host.state)).map((host) => ({ code: host.state, name: host.hostname, message: host.problem, blocking: false })) } });
 }
 
