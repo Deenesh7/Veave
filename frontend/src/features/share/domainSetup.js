@@ -63,15 +63,18 @@ export function typeMismatch(type, input, info) {
 
 /**
  * The DNS records the owner has to add, from the real targets. `targets` = { ipv4, ipv6, cnameTarget } from the server config.
- * A subdomain gets the CNAME to the configured ingress host; where the operator configured none, the A record to the server (that is what
- * the backend then asks for too). A missing target is returned as { missing: true } so the screen can say so instead of showing a made-up value.
+ * The root domain is an A record to the server. A subdomain is a CNAME to the ingress host: the operator's neutral target (`cnameTarget`) or,
+ * without one, this site's own Veave address (`ingressHost`, like blog -> my-site.veave.net). Only when neither exists does a subdomain fall back to
+ * the A record to the server (that is what the backend asks for in that case too). A missing target is returned as { missing: true } so the
+ * screen can say so instead of showing a made-up value.
  */
 export function buildRecords({ type, input, info = null, targets = {}, includeWww = false }) {
   const found = classify(input, info);
   const records = [];
   if (type === 'subdomain') {
     const name = found && found.kind === 'subdomain' ? found.label : 'blog';
-    if (targets.cnameTarget) records.push({ type: 'CNAME', name, value: targets.cnameTarget });
+    const cname = targets.cnameTarget || targets.ingressHost || null;
+    if (cname) records.push({ type: 'CNAME', name, value: cname });
     else records.push({ type: 'A', name, value: targets.ipv4 || null, missing: !targets.ipv4 });
     return records;
   }

@@ -23,7 +23,7 @@ function StepIcon({ state }) {
  * Connects a custom domain. Everything shown here is the real state of the server-side workflow (verification, DNS,
  * deployment, HTTPS, live checks); success is only displayed once the backend's outside-in checks have passed.
  */
-export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 0, onChange = null }) {
+export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 0, onChange = null, site = null }) {
   const [state, setState] = useState({ domain: null });
   const [input, setInput] = useState('');
   const [includeWww, setIncludeWww] = useState(true);
@@ -52,7 +52,7 @@ export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 
   useEffect(() => { alive.current = true; return () => { alive.current = false; clearTimeout(timer.current); }; }, []);
   useEffect(() => { if (projectId) load(); }, [projectId, load, reloadKey]);
   useEffect(() => {
-    hostingService.getConfig().then((res) => { const data = payload(res); const info = data?.customDomains; if (info) setSupport({ available: Boolean(info.available), reason: info.reason || '' }); if (data?.dns) setTargets({ ipv4: data.dns.ipv4 || null, ipv6: data.dns.ipv6 || null, cnameTarget: data.dns.cnameTarget || null }); }).catch(() => {});
+    hostingService.getConfig().then((res) => { const data = payload(res); const info = data?.customDomains; if (info) setSupport({ available: Boolean(info.available), reason: info.reason || '' }); if (data?.dns) setTargets({ ipv4: data.dns.ipv4 || null, ipv6: data.dns.ipv6 || null, cnameTarget: data.dns.cnameTarget || null, baseDomain: data.baseDomain || '' }); }).catch(() => {});
   }, []);
 
   // Follow the workflow while it is running; check slowly once it is live.
@@ -93,7 +93,7 @@ export function DomainSection({ projectId, hideConnectForm = false, reloadKey = 
         <>
           <p className="text-[11px] text-zinc-500">Add the DNS record below at your domain provider, then enter the domain you own. Veave checks public DNS, sets up what it can, publishes your site and turns on HTTPS.</p>
           {!support.available && <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900" role="status">{support.reason}</p>}
-          <DomainSetupFields type={type} onType={setType} value={input} onValue={setInput} includeWww={includeWww} onIncludeWww={setIncludeWww} targets={targets} disabled={!!busy || !support.available} onInfo={setTypedCheck}>
+          <DomainSetupFields type={type} onType={setType} value={input} onValue={setInput} includeWww={includeWww} onIncludeWww={setIncludeWww} targets={{ ...targets, ingressHost: site?.slug && site.subdomainEnabled !== false && targets.baseDomain ? `${site.slug}.${targets.baseDomain}` : null }} disabled={!!busy || !support.available} onInfo={setTypedCheck}>
             <DnsSetupPicker value={dnsMode} onChange={setDnsMode} onAccounts={setAccounts} disabled={!!busy} />
             {!autoReady && <p className="text-[11px] text-amber-700">Connect your {dnsMode === 'godaddy' ? 'GoDaddy' : 'Cloudflare'} account above first, or choose Manual.</p>}
             {type === 'root' && includeWww && (

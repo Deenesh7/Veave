@@ -54,7 +54,7 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
   const [reloadKey, setReloadKey] = useState(0);
   const [ownWww, setOwnWww] = useState(true);
   const [ownType, setOwnType] = useState('root');            // Root Domain | Subdomain: sent with the request and checked against the server's classification
-  const [dnsTargets, setDnsTargets] = useState({ ipv4: null, ipv6: null, cnameTarget: null });
+  const [dnsTargets, setDnsTargets] = useState({ ipv4: null, ipv6: null, cnameTarget: null, baseDomain: '' });
   const [typedCheck, setTypedCheck] = useState({ info: null, problem: '', checking: false, mismatch: null, targetsMissing: false });
   // A domain typed into the box means "publish on my domain too"; an empty box means the Veave address only.
   const customOn = ownDomain.trim().length > 0;
@@ -101,9 +101,9 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
   useEffect(() => {
     if (!canUseHosting) return;
     hostingService.getConfig().then((res) => {
-      const { customDomains, dns } = res.data?.data || {};
+      const { customDomains, dns, baseDomain } = res.data?.data || {};
       if (customDomains) setDomainSupport({ available: Boolean(customDomains.available), reason: customDomains.reason || '' });
-      if (dns) setDnsTargets({ ipv4: dns.ipv4 || null, ipv6: dns.ipv6 || null, cnameTarget: dns.cnameTarget || null });
+      if (dns) setDnsTargets({ ipv4: dns.ipv4 || null, ipv6: dns.ipv6 || null, cnameTarget: dns.cnameTarget || null, baseDomain: baseDomain || '' });
     }).catch(() => {});
   }, [canUseHosting]);
 
@@ -229,7 +229,7 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
           </div>
           {!domainSupport.available && <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900" role="status">{domainSupport.reason}</p>}
           <DomainSetupFields type={ownType} onType={setOwnType} value={ownDomain} onValue={setOwnDomain} includeWww={ownWww} onIncludeWww={setOwnWww}
-            targets={dnsTargets} disabled={isPublishing || !domainSupport.available} onInfo={setTypedCheck}>
+            targets={{ ...dnsTargets, ingressHost: site && site.slug && site.subdomainEnabled !== false && dnsTargets.baseDomain ? `${site.slug}.${dnsTargets.baseDomain}` : null }} disabled={isPublishing || !domainSupport.available} onInfo={setTypedCheck}>
             {customOn && domainSupport.available && (
               <div className="space-y-2">
                 <DnsSetupPicker value={dnsMode} onChange={setDnsMode} onAccounts={setDnsAccounts} disabled={isPublishing} />

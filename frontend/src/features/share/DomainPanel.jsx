@@ -13,7 +13,7 @@ export function DomainPanel({ project }) {
 
   return (
     <div className="space-y-4">
-      {site ? <DomainSection projectId={projectId} /> : <p className="text-[11px] text-zinc-500">Publish the project (Publish tab) to connect a domain you already own.</p>}
+      {site ? <DomainSection projectId={projectId} site={site} /> : <p className="text-[11px] text-zinc-500">Publish the project (Publish tab) to connect a domain you already own.</p>}
     </div>
   );
 }

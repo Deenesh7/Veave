@@ -50,7 +50,7 @@ export function DomainSetupFields({ type, onType, value, onValue, includeWww, on
 
       <DnsRecordTable records={records} />
       {targetsMissing && <p className="text-[11px] text-amber-700" role="status">This server has no publishing address configured, so a domain cannot be connected here yet.</p>}
-      {type === 'subdomain' && !targets?.cnameTarget && !targetsMissing && <p className="text-[11px] text-zinc-500">On this server a subdomain is connected with an A record to the same address as a root domain.</p>}
+      {type === 'subdomain' && !targets?.cnameTarget && !targets?.ingressHost && !targetsMissing && <p className="text-[11px] text-zinc-500">No CNAME target is configured for this site yet, so a subdomain is connected with an A record to the server, the same address as a root domain.</p>}
 
       <label className="block space-y-1">
         <span className="block text-[11px] font-semibold text-zinc-700">{TYPE_TEXT[type].inputLabel}</span>

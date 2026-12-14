@@ -116,11 +116,12 @@ async function endpoint(connection, site, deps) {
   const config = domainConfig();
   // A name that only exists on one machine (localhost...) is never handed to a customer's DNS.
   const target = ingressHost(site);
-  // A subdomain follows the operator's neutral CNAME target when one is configured (PUBLISH_CNAME_TARGET). Everything else is an A record to the
-  // server address (that is what gets verified); a CNAME to the site's own address is only the fallback when there is no server address.
-  const explicit = config.cnameTarget && isPublicHost(config.cnameTarget) ? config.cnameTarget : null;
-  const fallback = !config.ipv4 && target && isPublicHost(target) ? target : null;
-  return { ipv4: config.ipv4, ipv6: config.ipv6, cnameTarget: connection.kind === 'subdomain' && explicit ? explicit : fallback };
+  // A subdomain is a CNAME: to the operator's neutral target (PUBLISH_CNAME_TARGET) or, without one, to this site's own Veave address.
+  // The root domain is an A record to the server (a CNAME cannot sit at the root). Only when a subdomain has no target at all (no neutral
+  // target and no Veave address for the site) does it fall back to an A record to the server; a root domain without a server address
+  // uses the CNAME for its www name.
+  const usable = target && isPublicHost(target) ? target : null;
+  return { ipv4: config.ipv4, ipv6: config.ipv6, cnameTarget: connection.kind === 'subdomain' ? usable : (!config.ipv4 ? usable : null) };
 }
 
 // The addresses visitors must be sent to: the configured ingress, or (development) wherever the platform host resolves.
