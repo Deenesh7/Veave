@@ -339,3 +339,41 @@ export function resolveBusySections({ focusSection = '', focusSections = null, i
     return matched ? toTarget(matched, list.indexOf(matched)) : { id: null, name: part, domId: null, index: -1, total: list.length };
   });
 }
+
+
+/** The stand-in code location of a text or picture added in the Section Edit window (it is not in the page's code until Save). */
+export const PENDING_FILE = '__pending__';
+export const pendingIdOf = (ref) => (ref && ref.file === PENDING_FILE ? `n${ref.line}` : null);
+
+/**
+ * What a change made to a not-yet-saved text or picture does to the list of additions waiting for Save: its size, place and rounding
+ * (style), a replaced picture (src) and its alt text are kept with it, so Save writes the picture the owner chose, as they left it.
+ * `toCode` turns an address shown in the window into the address written in the code. Returns the same list when nothing applies.
+ */
+export function applyPendingOp(inserts, data, { desktop = true, toCode = (value) => value } = {}) {
+  const id = pendingIdOf(data && data.ref);
+  if (!id) return inserts;
+  const patch = (change) => inserts.map((item) => (item.id === id ? change(item) : item));
+  if (data.kind === 'style' && data.property && !data.bp && desktop) {
+    return patch((item) => {
+      const style = { ...(item.style || {}) };
+      style[data.property] = data.next === '' || data.next === null || data.next === undefined ? '' : String(data.next);
+      return { ...item, style };
+    });
+  }
+  if (data.kind === 'attr' && (data.attr === 'src' || data.attr === 'alt')) {
+    const value = data.attr === 'src' ? toCode(String(data.next ?? '')) : String(data.next ?? '');
+    return patch((item) => ({ ...item, [data.attr]: value }));
+  }
+  return inserts;
+}
+
+/** A moved addition: it is written next to (before, after) or inside the element it was dropped on. */
+export const movePending = (inserts, pendId, ref, placement) => inserts.map((item) => (item.id === pendId && ref ? { ...item, ref, placement } : item));
+
+/**
+ * The address of a library picture as it is written in the page's code: exactly one slash in front, whatever the library stored
+ * ("/assets/images/x.jpg", "assets/images/x.jpg", "public/assets/images/x.jpg", "/public/assets/..."). Two slashes would be read by the
+ * browser as another website's address.
+ */
+export const codePathOfImage = (image) => `/${String(image?.path || '').replace(/^\/+/, '').replace(/^public\//, '').replace(/^\/+/, '')}`;

@@ -315,6 +315,19 @@ export function penScript() {
         });
       }
       var every = Array.prototype.slice.call(blocks().all());
+      // The page's blocks are only its top-level pieces: a section nested in a wrapper, or whose title is not the first heading of its
+      // block, is found among every <section> and by any heading inside, innermost first, before anything looser is tried.
+      if (!open && want0(d.name)) {
+        var nameKey = function (t) { return norm(t).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); };
+        var wantKey = nameKey(d.name);
+        var pool = every.concat(Array.prototype.slice.call(document.querySelectorAll('section,[aria-label]'))).filter(function (el, i, arr) { return arr.indexOf(el) === i && !el.hasAttribute('data-studio-pen'); });
+        var hits = pool.filter(function (el) {
+          if (nameKey(el.getAttribute('aria-label')) === wantKey) return true;
+          return Array.prototype.some.call(el.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]'), function (h) { return nameKey(h.textContent) === wantKey; });
+        });
+        // The innermost one: the one that contains no other hit.
+        open = hits.filter(function (el) { return !hits.some(function (o) { return o !== el && el.contains(o); }); })[0] || null;
+      }
       if (!open && want0(d.name)) {
         var loose = want0(d.name);
         open = every.filter(function (sec) {
@@ -324,7 +337,23 @@ export function penScript() {
         })[0] || null;
       }
       if (!open && typeof d.index === 'number' && every.length === d.total) open = every[d.index] || null;
-      if (!open) return;
+      // The list's name comes from the page's code and can differ from the text the page shows (a heading built from data, a shortened
+      // or reworded title): the section sharing the most words with the name is used when it is clearly the best match.
+      if (!open && want0(d.name)) {
+        var words = function (t) { return norm(t).toLowerCase().split(/[^a-z0-9]+/).filter(function (w) { return w.length > 2; }); };
+        var wantWords = words(d.name);
+        var best = null; var bestScore = 0; var tie = false;
+        every.forEach(function (sec) {
+          var hd = sec.querySelector('h1,h2,h3,h4,h5,h6,[role="heading"]');
+          var pool = words((hd && hd.textContent) + ' ' + sec.getAttribute('aria-label') + ' ' + sec.id);
+          var score = wantWords.filter(function (w) { return pool.indexOf(w) >= 0; }).length / Math.max(wantWords.length, 1);
+          if (score > bestScore) { best = sec; bestScore = score; tie = false; } else if (score === bestScore && score > 0) tie = true;
+        });
+        if (best && bestScore >= 0.5 && !tie) open = best;
+      }
+      // Still nothing: the section at the same place in the list, when the page has about as many blocks as the list has rows.
+      if (!open && typeof d.index === 'number' && d.index >= 0 && Math.abs(every.length - d.total) <= 1) open = every[Math.min(d.index, every.length - 1)] || null;
+      if (!open) { window.parent.postMessage({ type: 'studio-section-missing', name: d.name || '' }, '*'); return; }
       unlift();
       cur = open;
       openEditor();
@@ -708,7 +737,30 @@ export function sectionVisualScript() {
       computedStyles: styles(el)
     };
   }
+  // A dropdown that opens on hover closes, and slides back, as soon as the pointer leaves it, hiding what is being edited. While the
+  // selected element is its trigger or inside it, it is held open. Found by the classes that open it, so nothing in the site's code changes.
+  var OPENS_ON_HOVER = /(?:^|\s)(?:group-hover|group-focus-within|group-focus|peer-hover|peer-focus)(?:\/[\w-]+)?:(visible|opacity-100|block|flex|grid)(?=\s|$)/;
+  function holdMenus(el) {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-studio-held]'), function (n) {
+      ['data-studio-held', 'data-studio-held-x', 'data-studio-held-y'].forEach(function (a) { n.removeAttribute(a); });
+    });
+    if (!el) return;
+    var panels = [];
+    for (var up = el; up && up !== document.body; up = up.parentElement) {
+      panels.push(up);
+      if (/(?:^|\s)(?:group|peer)(?:\/[\w-]+)?(?=\s|$)/.test(up.getAttribute('class') || '')) Array.prototype.push.apply(panels, up.querySelectorAll('[class*="group-"],[class*="peer-"]'));
+    }
+    panels.forEach(function (n) {
+      var cls = n.getAttribute('class') || '';
+      var opens = OPENS_ON_HOVER.exec(cls);
+      if (!opens) return;
+      n.setAttribute('data-studio-held', /^(block|flex|grid)$/.test(opens[1]) ? opens[1] : 'shown');
+      // Only a slide that hovering itself undoes is undone: a panel centred with -translate-x-1/2 must stay where it is.
+      ['x', 'y'].forEach(function (axis) { if (new RegExp('(?:group|peer)-(?:hover|focus-within|focus)(?:/[\\w-]+)?:translate-' + axis + '-0(?=\\s|$)').test(cls)) n.setAttribute('data-studio-held-' + axis, ''); });
+    });
+  }
   function select(el, quiet) {
+    holdMenus(el);
     if (sel && sel !== el) sel.removeAttribute('data-studio-selected');
     if (!el) { sel = null; place(); paintGrid(); window.parent.postMessage({ type: 'clear-inspect-selection' }, '*'); return; }
     sel = el;
@@ -803,7 +855,7 @@ export function sectionVisualScript() {
   var committing = false;
   var commitSeq = 0;
   var injected = document.createElement('style');
-  injected.textContent = '[data-studio-edit]:not([data-studio-typing]){cursor:default!important;-webkit-user-select:none!important;user-select:none!important}[data-studio-edit][data-studio-typing]{cursor:text!important}[data-studio-selected]{cursor:move!important}[data-studio-dragging]{opacity:.35!important}body[data-studio-busy-drag],body[data-studio-busy-drag] *{cursor:grabbing!important;-webkit-user-select:none!important;user-select:none!important}';
+  injected.textContent = '[data-studio-edit]:not([data-studio-typing]){cursor:default!important;-webkit-user-select:none!important;user-select:none!important}[data-studio-edit][data-studio-typing]{cursor:text!important}[data-studio-selected]{cursor:move!important}[data-studio-held]{visibility:visible!important;opacity:1!important;pointer-events:auto!important;transition:none!important}[data-studio-held-x]{--tw-translate-x:0px!important}[data-studio-held-y]{--tw-translate-y:0px!important}[data-studio-held="block"]{display:block!important}[data-studio-held="flex"]{display:flex!important}[data-studio-held="grid"]{display:grid!important}[data-studio-dragging]{opacity:.35!important}body[data-studio-busy-drag],body[data-studio-busy-drag] *{cursor:grabbing!important;-webkit-user-select:none!important;user-select:none!important}';
   document.head.appendChild(injected);
   var ghost = make('studio-vghost', 'position:absolute;display:none;pointer-events:none;z-index:2147483001;border:2px dashed ' + COLOR + ';background:rgba(94,123,95,.16);box-sizing:border-box;border-radius:3px');
   var dropLine = make('studio-vdrop', 'position:absolute;display:none;pointer-events:none;z-index:2147483002;background:#2F7BFF;border-radius:2px');
@@ -879,6 +931,9 @@ export function sectionVisualScript() {
   // A drag that moved the element less than this is a click, not a placement.
   var FREE_MIN = 8;
   function beginDrag(el, x, y) {
+    // A picture that fills a frame (a card's picture slot, clipped by it) moves WITH its frame, as it is resized with it: moved alone it
+    // would slide out of the clipping frame and vanish, and be placed from the wrong box.
+    try { var frameOf = L.imageBlock(el); if (frameOf && frameOf !== el && frameOf.parentElement) el = frameOf; } catch (err) { /* the picture itself moves */ }
     var parent = el.parentElement;
     if (!parent) return;
     var info = L.infoOf(el);
@@ -1251,6 +1306,60 @@ export function sectionVisualScript() {
     startTyping(t, e.clientX, e.clientY);
   }, true);
 
+  // ---- A text or picture added in this window (not in the page's code yet) is moved by dragging it ----------------------------------
+  // It has no place in the code to be found by, so it is moved to a spot next to (before or after) or inside an element that has one, and
+  // the studio is told that spot: Save then writes it there.
+  var PENDING_BOXES = /^(DIV|SECTION|MAIN|ARTICLE|ASIDE|HEADER|FOOTER|NAV|UL|OL|FORM|FIGURE|LI)$/;
+  var pendDrag = null;
+  function pendingSpot(x, y, made) {
+    var stack = document.elementsFromPoint(x, y);
+    var t = null;
+    for (var i = 0; i < stack.length && !t; i += 1) { if (stack[i] === made || made.contains(stack[i]) || stack[i].closest('[data-studio-ui]')) continue; t = pick(stack[i]); }
+    if (!t || t === made || made.contains(t)) return null;
+    var r = t.getBoundingClientRect();
+    var rel = r.height > 0 ? (y - r.top) / r.height : 0.5;
+    if (PENDING_BOXES.test(t.tagName) && rel > 0.25 && rel < 0.75) return { el: t, place: 'inside', rect: r };
+    return { el: t, place: rel < 0.5 ? 'before' : 'after', rect: r };
+  }
+  document.addEventListener('mousedown', function (e) {
+    if (e.button !== 0 || !e.target || !e.target.closest) return;
+    var made = e.target.closest('[data-studio-pending-new]');
+    if (!made) return;
+    // Free placement and the resize boxes work on it as on any element; only in the flow is it moved to another place among the others.
+    if (snapCfg.place || getComputedStyle(made).position === 'absolute') return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (sel !== made) select(made); else refresh();
+    pendDrag = { el: made, x: e.clientX, y: e.clientY, moved: false, spot: null };
+    try { window.focus(); } catch (err) { /* keys go to the frame once it has focus */ }
+  }, true);
+  document.addEventListener('mousemove', function (e) {
+    if (!pendDrag) return;
+    if (!(e.buttons & 1)) { pendDrag = null; dropLine.style.display = 'none'; showTarget(null); return; }
+    if (!pendDrag.moved && Math.abs(e.clientX - pendDrag.x) + Math.abs(e.clientY - pendDrag.y) < 6) return;
+    pendDrag.moved = true; e.preventDefault();
+    document.body.setAttribute('data-studio-busy-drag', '');
+    var spot = pendingSpot(e.clientX, e.clientY, pendDrag.el);
+    pendDrag.spot = spot;
+    if (!spot) { dropLine.style.display = 'none'; showTarget(null); return; }
+    if (spot.place === 'inside') { dropLine.style.display = 'none'; showTarget(spot.el); return; }
+    showTarget(null);
+    var q = spot.rect;
+    dropLine.style.display = 'block'; dropLine.style.left = q.left + window.scrollX + 'px'; dropLine.style.width = q.width + 'px'; dropLine.style.height = '3px';
+    dropLine.style.top = (spot.place === 'before' ? q.top - 2 : q.bottom - 1) + window.scrollY + 'px';
+  }, true);
+  document.addEventListener('mouseup', function () {
+    if (!pendDrag) return;
+    var d = pendDrag; pendDrag = null;
+    dropLine.style.display = 'none'; showTarget(null); document.body.removeAttribute('data-studio-busy-drag');
+    if (!d.moved || !d.spot) return;
+    var t = d.spot.el;
+    if (d.spot.place === 'inside') t.appendChild(d.el);
+    else if (d.spot.place === 'before') t.parentNode.insertBefore(d.el, t);
+    else t.parentNode.insertBefore(d.el, t.nextSibling);
+    window.parent.postMessage({ type: 'studio-insert-moved', pendId: d.el.getAttribute('data-studio-pending-id') || '', ref: refOf(t), elementId: vid(t), placement: d.spot.place }, '*');
+    window.parent.postMessage({ type: 'sec-edit-height', height: Math.ceil(window.__secNatural ? window.__secNatural(root) : root.getBoundingClientRect().height) }, '*');
+    refresh();
+  }, true);
   document.addEventListener('mousedown', function (e) {
     if (e.button !== 0) return;
     var t = e.target;
@@ -1317,9 +1426,27 @@ export function sectionVisualScript() {
       if (d.kind === 'image') { made = document.createElement('img'); made.src = String(d.src || ''); made.alt = String(d.alt || ''); // The same size the code gets on Save.
         if (d.compact) { made.style.height = '40px'; made.style.width = 'auto'; made.style.maxWidth = '160px'; made.style.objectFit = 'contain'; } else { made.style.width = '100%'; made.style.maxWidth = '480px'; made.style.height = 'auto'; } }
       else { made = document.createElement('p'); made.textContent = String(d.text || 'New text'); }
-      made.setAttribute('data-studio-pending-new', '');
+      made.setAttribute('data-studio-pending-new', ''); made.setAttribute('data-studio-pending-id', String(d.pendId || ''));
+      // A new element has no place in the code yet: it is given a stand-in one, so it is selected, resized and moved like any other element
+      // (its changes are kept with the new element by the studio and written with it on Save).
+      made.setAttribute('data-veave-src', '__pending__:' + (String(d.pendId || '').replace(/\D/g, '') || '1') + ':1');
       made.style.outline = '1px dashed #5E7B5F'; made.style.outlineOffset = '2px';
       if (d.placement === 'inside') el.appendChild(made); else el.parentNode.insertBefore(made, el.nextSibling);
+      // A new picture is sized to the room there is, in its own shape: never wider than its container, never taller than the section can
+      // hold (a tall picture would otherwise push a large empty area into the page). The size is reported, so Save writes it too.
+      if (d.kind === 'image' && !d.compact) {
+        var fit = function () {
+          var nw = made.naturalWidth; var nh = made.naturalHeight; if (!nw || !nh || !made.parentNode) return;
+          var host = made.parentNode; var hw = host.clientWidth || root.clientWidth;
+          var room = Math.max(160, Math.min(320, Math.round(root.getBoundingClientRect().height - (made.getBoundingClientRect().height || 0)) || 320));
+          var w = Math.min(480, nw, hw || 480); var h = w * nh / nw;
+          if (h > room) { w = Math.round(room * nw / nh); }
+          if (w < 1) return;
+          setStyle(made, 'width', Math.round(w) + 'px');
+          window.parent.postMessage({ type: 'sec-edit-height', height: Math.ceil(window.__secNatural ? window.__secNatural(root) : root.getBoundingClientRect().height) }, '*');
+        };
+        if (made.complete && made.naturalWidth) fit(); else made.addEventListener('load', fit, { once: true });
+      }
       try { made.scrollIntoView({ block: 'nearest' }); } catch (err) { /* ignore */ }
       window.parent.postMessage({ type: 'sec-edit-height', height: Math.ceil(window.__secNatural ? window.__secNatural(root) : root.getBoundingClientRect().height) }, '*');
     }

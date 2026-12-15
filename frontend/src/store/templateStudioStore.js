@@ -97,6 +97,7 @@ const isConflictError = (error) => (
   error?.response?.status === 409 && error?.response?.data?.error?.code !== 'AMBIGUOUS_TEXT'
 );
 
+let sectionRefreshTimer = null;
 let textSaveTimer = null;
 let textSaving = null;
 let textSaveAgain = false;
@@ -426,6 +427,9 @@ export const useTemplateStudioStore = create((set, get) => ({
             get().flash?.('success', snapshot.isLink ? 'The link was deleted.' : 'The text was deleted.');
           } else {
             savedBaselineById.set(snapshot.key, { saved: snapshot.newText, previewKey: get().previewKey });
+            // A section's name comes from its heading in the code: after a text change the list is read again so a renamed title shows.
+            clearTimeout(sectionRefreshTimer);
+            sectionRefreshTimer = setTimeout(() => { if (get().activePageId === snapshot.pageId) get().loadSections(snapshot.pageId); }, 600);
             const latest = pendingTextSaves.get(snapshot.key);
             if (latest && latest.newText === snapshot.newText && latest.oldText === snapshot.oldText) {
               pendingTextSaves.delete(snapshot.key);

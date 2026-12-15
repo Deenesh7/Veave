@@ -92,7 +92,7 @@ export default function TextToolbar({ element, onStyle, onDelete, canDelete, dis
 const RADII = [['0px', 'Square corners', Square], ['12px', 'Rounded corners', null], ['9999px', 'Round', Circle]];
 
 /** The floating bar over a selected picture: replace it, make it fill its frame, round its corners, delete it. */
-export function ImageToolbar({ element, onStyle, onSwap, onDelete, canDelete, disabled }) {
+export function ImageToolbar({ element, onStyle, onSwap, onReplace = null, onDelete, canDelete, disabled }) {
   const [picking, setPicking] = useState(false);
   const siteId = useTemplateStudioStore((state) => state.activeSiteId);
   const images = useTemplateStudioStore((state) => state.images);
@@ -108,7 +108,7 @@ export function ImageToolbar({ element, onStyle, onSwap, onDelete, canDelete, di
   return (
     <div className="flex flex-col items-start gap-2">
     <div className="flex items-center gap-1 rounded-xl bg-[#1E1D1B] p-1.5 text-white shadow-xl">
-      <button type="button" disabled={disabled} aria-expanded={picking} onClick={() => setPicking((open) => !open)} className={`inline-flex h-8 items-center gap-2 rounded-md px-2.5 text-sm hover:bg-white/10 disabled:opacity-40 ${picking ? 'bg-white !text-zinc-900 hover:!bg-white' : 'text-zinc-100'}`}><ImagePlus className="h-4 w-4" />Replace</button>
+      <button type="button" disabled={disabled} aria-expanded={onReplace ? undefined : picking} onClick={() => (onReplace ? onReplace() : setPicking((open) => !open))} className={`inline-flex h-8 items-center gap-2 rounded-md px-2.5 text-sm hover:bg-white/10 disabled:opacity-40 ${picking ? 'bg-white !text-zinc-900 hover:!bg-white' : 'text-zinc-100'}`}><ImagePlus className="h-4 w-4" />Replace</button>
       <span className="mx-1 h-5 w-px bg-white/15" />
       {[['contain', 'Fit', Minimize2], ['cover', 'Fill', Maximize2]].map(([mode, label, Icon]) => (
         <button key={mode} type="button" disabled={disabled} onClick={() => set('objectFit', mode)} aria-pressed={(styles.objectFit || 'fill') === mode} className={`inline-flex h-8 items-center gap-2 rounded-md px-2.5 text-sm text-zinc-100 hover:bg-white/10 disabled:opacity-40 ${(styles.objectFit || 'fill') === mode ? 'bg-white/15' : ''}`}><Icon className="h-4 w-4" />{label}</button>

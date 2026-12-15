@@ -106,6 +106,15 @@ export default function ContentEditorPanel({ className = '' }) {
     if (activePageId && pageSections[activePageId] === undefined) loadSections(activePageId);
   }, [activePageId, pageSections, loadSections]);
 
+  // Whatever changed the page (AI, a section edit, an image, undo, a restored version) reloads the preview; the list of sections is read
+  // again with it, so a new title shows without pressing refresh.
+  const reloadKey = useTemplateStudioStore((state) => state.previewKey);
+  useEffect(() => {
+    if (!activePageId) return undefined;
+    const timer = setTimeout(() => loadSections(activePageId), 500);
+    return () => clearTimeout(timer);
+  }, [reloadKey, activePageId, loadSections]);
+
   // The sections are exactly what the server found in this page's source: no invented names, no forced Navigation / Footer.
   const loaded = activePageId ? pageSections[activePageId] : undefined;
   const sections = Array.isArray(loaded) ? loaded : [];

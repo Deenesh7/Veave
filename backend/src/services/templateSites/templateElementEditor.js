@@ -727,10 +727,34 @@ const NEW_IMAGE_STYLE = {
 };
 
 /** New JSX for the Text and Image buttons of the editor. */
+// What the owner did to a new picture in the editor (resized it, placed it, rounded it) is written as its style, on top of the default one.
+const NEW_IMAGE_STYLE_KEYS = new Set(['width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight', 'position', 'left', 'top', 'right', 'bottom', 'margin', 'marginLeft', 'marginTop', 'marginRight', 'marginBottom', 'objectFit', 'objectPosition', 'borderRadius', 'aspectRatio', 'zIndex', 'flex', 'flexBasis', 'flexGrow', 'flexShrink', 'gridColumn', 'gridRow', 'display']);
+function newImageStyle(op) {
+  const base = op.compact ? { height: 40, width: 'auto', maxWidth: 160, objectFit: 'contain' } : { width: '100%', maxWidth: 480, height: 'auto' };
+  for (const [key, raw] of Object.entries(op.style || {})) {
+    if (!NEW_IMAGE_STYLE_KEYS.has(key)) continue;
+    const value = String(raw ?? '').trim();
+    if (value === '') { delete base[key]; continue; }
+    if (!/^[\w\s%.,()#/+-]{1,80}$/.test(value)) continue;
+    base[key] = /^-?\d+(\.\d+)?px$/.test(value) ? Number.parseFloat(value) : value;
+  }
+  const body = Object.entries(base).map(([key, value]) => `${key}: ${typeof value === 'number' ? value : `'${String(value).replace(/'/g, '')}'`}`).join(', ');
+  return `{{ ${body} }}`;
+}
+
+// "//assets/x.png" is read by the browser as the address of another website ("assets"): a picture of this site is always "/assets/x.png".
+// A real protocol-relative address names a host (it has a dot, or is localhost) and is left alone.
+function localAddress(src) {
+  const m = /^\/\/+([^/?#]*)(.*)$/.exec(src);
+  if (!m) return src;
+  return /\.|^localhost(?::\d+)?$/i.test(m[1]) ? src : `/${m[1]}${m[2]}`;
+}
+
 function newMarkup(op) {
   if (op.kind === 'image') {
-    const src = op.src === undefined || op.src === null || op.src === '' ? SVG_PLACEHOLDER : String(op.src);
-    return `<img src=${attributeValue(src)} alt=${attributeValue(op.alt || '')} style=${NEW_IMAGE_STYLE[op.compact ? 'compact' : 'normal']} />`;
+    const src = op.src === undefined || op.src === null || op.src === '' ? SVG_PLACEHOLDER : localAddress(String(op.src));
+    const style = op.style && typeof op.style === 'object' ? newImageStyle(op) : NEW_IMAGE_STYLE[op.compact ? 'compact' : 'normal'];
+    return `<img src=${attributeValue(src)} alt=${attributeValue(op.alt || '')} style=${style} />`;
   }
   if (op.kind !== 'text') throw new ValidationError('Only text and images can be added here.');
   const text = String(op.text || 'New text').slice(0, 2000).replace(/\s*\n\s*/g, ' ');
@@ -757,6 +781,12 @@ function insertEdit(ctx, op, info, map, guard = null) {
       : { path, start: closeStart - (content.slice(openEnd, closeStart).length - content.slice(openEnd, closeStart).trimEnd().length), end: closeStart - (content.slice(openEnd, closeStart).length - content.slice(openEnd, closeStart).trimEnd().length), text: `\n${childIndent}${markup}` }];
   }
   if (!info.parent) throw new ValidationError('Nothing can be added next to this element. Select its container and add inside it.');
+  if (op.placement === 'before') {
+    const from = at(info.hit.node.start);
+    const lineStart = content.lastIndexOf('\n', from - 1) + 1;
+    const lead = content.slice(lineStart, from);
+    return [{ path, start: from, end: from, text: /^\s*$/.test(lead) ? `${markup}\n${lead}` : `${markup} ` }];
+  }
   const end = at(info.hit.node.end);
   const start = at(info.hit.node.start);
   const indent = lineIndent(content, start);

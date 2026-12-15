@@ -242,6 +242,7 @@ export default function SitePreviewPanel({ className = '' }) {
         if (picked && picked.id === event.data.id) useTemplateStudioStore.getState().setSelectedPart(String(event.data.part || ''));
       }
       if (event.data?.type === 'studio-text-deselected') useTemplateStudioStore.getState().setSelectedText(null);
+      if (event.data?.type === 'studio-section-missing') useTemplateStudioStore.getState().flash('error', `The section${event.data.name ? ` “${String(event.data.name).slice(0, 60)}”` : ''} could not be found in the preview. Press refresh in the preview and try again.`);
       if (event.data?.type === 'studio-chrome-missing') useTemplateStudioStore.getState().flash('error', `The ${event.data.chrome === 'footer' ? 'footer' : 'header'} is not on screen in the preview. Open the page it belongs to, or add one.`);
       if (event.data?.type === 'studio-section-edit' && window.__sectionEditDirty && sectionEditRef.current && window.__sectionEditFlush) {
         // Another section's pen was clicked while this one has unsaved changes: they are saved, then the other section opens.

@@ -31,6 +31,21 @@ export function sectionLayoutScript() {
   });
   function num(v) { return parseFloat(v) || 0; }
 
+  // Hover effects that move or zoom things (a card that lifts, a picture that grows on hover) are switched off while the section is
+  // edited: the pointer is over what is being dragged or resized, so the effect would be on while measuring and would come and go as the
+  // size changes, and the element would flash and be measured larger than it really is. Only the editing copy is changed.
+  (function calmHover() {
+    var MOTION = ['transform', 'translate', 'scale', 'rotate'];
+    var walk = function (rules) {
+      Array.prototype.forEach.call(rules || [], function (rule) {
+        if (rule.cssRules && !rule.selectorText) { walk(rule.cssRules); return; }
+        if (!rule.style || !/:(hover|focus|focus-within|active)\b/.test(rule.selectorText || '')) return;
+        MOTION.forEach(function (prop) { if (rule.style.getPropertyValue(prop)) rule.style.removeProperty(prop); });
+      });
+    };
+    Array.prototype.forEach.call(document.styleSheets, function (sheet) { try { walk(sheet.cssRules); } catch (err) { /* a sheet from another site cannot be read */ } });
+  })();
+
   // The parent that really has a box: a display:contents wrapper has none, so its own parent is used.
   function boxParent(el) {
     var p = el.parentElement;
@@ -331,15 +346,19 @@ export function sectionLayoutScript() {
   function imageBlock(el) {
     if (!el || !/^(IMG|PICTURE|VIDEO)$/.test(el.tagName)) return el;
     var t = el;
-    for (var depth = 0; depth < 4; depth += 1) {
+    var sized = el; // what is compared with the frame: the picture itself while only inline wrappers (a link around it) are passed
+    for (var depth = 0; depth < 5; depth += 1) {
       var p = boxParent(t);
       if (!p || p === root || !p.getAttribute('data-veave-src')) break;
-      var kids = Array.prototype.filter.call(p.children, function (k) { return !isAbsolute(k) && getComputedStyle(k).display !== 'none' && k.offsetWidth > 0; });
+      var kids = Array.prototype.filter.call(p.children, function (k) { return !isAbsolute(k) && getComputedStyle(k).display !== 'none' && (k.offsetWidth > 0 || k === t); });
+      // An inline wrapper (<a> around the picture) has no box of its own: it is looked through, to the frame that holds it.
+      if (kids.length === 1 && kids[0] === t && getComputedStyle(p).display === 'inline') { t = p; continue; }
       // Layout sizes, not what is on screen: a hover zoom (transform: scale) makes the picture look larger than its frame.
-      if (kids.length !== 1 || kids[0] !== t || Math.abs(t.offsetWidth - p.clientWidth) > 3 || Math.abs(t.offsetHeight - p.clientHeight) > 3) break;
-      t = p;
+      if (kids.length !== 1 || kids[0] !== t || Math.abs(sized.offsetWidth - p.clientWidth) > 3 || Math.abs(sized.offsetHeight - p.clientHeight) > 3) break;
+      t = p; sized = p;
     }
-    return t;
+    // A link left as the outermost wrapper is not a frame: the picture itself is what moves then.
+    return getComputedStyle(t).display === 'inline' ? el : t;
   }
   // Whether a parent's height comes from its content (it grows with a child that grows) rather than being fixed. Checked by growing the
   // child for a moment.
@@ -410,10 +429,11 @@ export function sectionLayoutScript() {
     // Taking the element out of the flow must not make its parent shrink (and move, in a centred row): the parent keeps its height.
     var hcs = getComputedStyle(holder);
     var ph = holder.getBoundingClientRect().height - (hcs.boxSizing === 'border-box' ? 0 : num(hcs.paddingTop) + num(hcs.paddingBottom) + num(hcs.borderTopWidth) + num(hcs.borderBottomWidth));
-    if (ph > 0 && !holder.style.minHeight && holder !== root) { changes.push([holder, 'minHeight', Math.round(ph) + 'px']); holder.setAttribute('data-studio-free-minh', ''); }
-    changes.push([el, 'position', 'absolute'], [el, 'left', Math.round((r.left - pb.left) / pw * 10000) / 100 + '%'], [el, 'top', Math.round(r.top - pb.top) + 'px'], [el, 'width', Math.round(r.width) + 'px'], [el, 'margin', '0px']);
+    // (not for a picture or text just added: its own space is not worth keeping, it would stay behind as an empty area)
+    if (ph > 0 && !holder.style.minHeight && holder !== root && !el.hasAttribute('data-studio-pending-new')) { changes.push([holder, 'minHeight', Math.round(ph) + 'px']); holder.setAttribute('data-studio-free-minh', ''); }
+    changes.push([el, 'position', 'absolute'], [el, 'left', Math.round((r.left - pb.left) / pw * 10000) / 100 + '%'], [el, 'top', Math.round(r.top - pb.top) + 'px'], [el, 'width', Math.round(el.offsetWidth || r.width) + 'px'], [el, 'margin', '0px']);
     // A picture styled "height: 100%" (filling its card) would, once absolute, fill the whole section instead: it keeps its own size.
-    if (/^(IMG|PICTURE|VIDEO|CANVAS|SVG|IFRAME)$/i.test(el.tagName) && r.height > 0) changes.push([el, 'height', Math.round(r.height) + 'px']);
+    if (/^(IMG|PICTURE|VIDEO|CANVAS|SVG|IFRAME)$/i.test(el.tagName) && r.height > 0) changes.push([el, 'height', Math.round(el.offsetHeight || r.height) + 'px']);
     return changes;
   }
   // Back into the flow: what Free position and dragging wrote is taken off again (what the element had before, when that is known).
@@ -439,8 +459,10 @@ export function sectionLayoutScript() {
   function planAbsolute(el, start, dx, dy) {
     var host = hostOf(el); var box = paddingBox(host);
     var nx = start.left + dx; var ny = start.top + dy;
-    if (box.right - box.left >= start.width) nx = Math.max(box.left, Math.min(box.right - start.width, nx));
-    if (box.bottom - box.top >= start.height) ny = Math.max(box.top, Math.min(box.bottom - start.height, ny));
+    // A box that is as wide as the element (a picture filling its frame) differs from it by a fraction of a pixel: it still fits, and the
+    // element must not be allowed out of it (a clipping box would cut off what leaves it, and the picture would vanish).
+    nx = Math.max(box.left, Math.min(Math.max(box.left, box.right - start.width), nx));
+    ny = Math.max(box.top, Math.min(Math.max(box.top, box.bottom - start.height), ny));
     var anchor = el.offsetParent || document.body;
     var ab = anchor === document.body || anchor === document.documentElement ? { left: -window.scrollX, top: -window.scrollY, right: window.innerWidth, bottom: 0 } : paddingBox(anchor);
     var cs = getComputedStyle(el);

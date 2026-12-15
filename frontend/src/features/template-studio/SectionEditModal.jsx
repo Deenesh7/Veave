@@ -15,7 +15,7 @@ import TextToolbar, { ImageToolbar } from './TextToolbar';
 import { GridGuide, GridMenu, DEFAULT_GRID, snapOf } from './SectionGuides';
 
 const isTextElement = (element) => Boolean(element.leafText) || ['p', 'span', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'a', 'button', 'label', 'li'].includes(element.tagName);
-import { pagePhotos, matchSection, parseYouTubeUrl, cleanSource, pageAnchorLine } from './panelLogic';
+import { pagePhotos, matchSection, parseYouTubeUrl, cleanSource, pageAnchorLine, PENDING_FILE, applyPendingOp, movePending, codePathOfImage } from './panelLogic';
 import { useImageSrc } from './imageUtils';
 import { YOUTUBE_STILL_SCRIPT } from './previewScripts';
 import ImageChangeModal, { pathInCode } from './ImageChangeModal';
@@ -100,6 +100,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const chosenPhotos = pagePhotos((activePageId && selection[activePageId]) || {}, images).ids.map((id) => images.find((image) => image.id === id));
   const pageUploads = uploads.filter((item) => item.pageId === activePageId && (item.status === 'queued' || item.status === 'uploading' || item.status === 'error'));
   const uploading = pageUploads.some((item) => item.status === 'queued' || item.status === 'uploading');
+  const [swapPicker, setSwapPicker] = useState(false); // the library opened by Replace on a selected picture
   const [imageEdit, setImageEdit] = useState(null);   // a picture of this section opened with its image button
   const [bgPicker, setBgPicker] = useState(false);     // choosing a picture or video to play behind this section
   const [bgItems, setBgItems] = useState([]);           // the backgrounds this section has now (several play one after the other)
@@ -131,6 +132,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const [working, setWorking] = useState(false);          // a copy, move, delete or save of element changes is running
   const [sharedAsk, setSharedAsk] = useState(null);       // { files, retry }: the change reaches shared code and needs a yes
   const [deleteAsk, setDeleteAsk] = useState(null);
+  const pendCount = useRef(0);
   const [inserts, setInserts] = useState([]);                // texts and pictures added on the canvas, waiting for Save: [{ ref, kind, src, alt, text, placement }]
   const [deletes, setDeletes] = useState([]);                // elements deleted on the canvas, waiting for Save: [{ ref, elementId }]
   const selected = useVisualEditorStore((state) => state.selectedElement);
@@ -169,6 +171,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       }
       if (data.type === 'sec-guides' && data.box) setGuideBox(data.box);
       if (data.type === 'sec-dragging') setDragging(Boolean(data.on));
+      if (data.type === 'studio-insert-moved' && data.pendId && data.ref) setInserts((list) => movePending(list, data.pendId, data.ref, data.placement));
       if (data.type === 'sec-edit-height') setHeight(Math.max(120, Math.min(Number(data.height) || 160, 4000)));
       if (data.type === 'sec-edit-ready') { setReady(true); frame.current?.contentWindow?.postMessage({ type: 'sec-snap', snap: snapOf(gridRef.current) }, '*'); setTimeout(() => frame.current?.contentWindow?.postMessage({ type: 'describe-section-root' }, '*'), 60); }
       if (data.type === 'section-root' && data.element) { refs.current.set(data.element.elementId, data.element.ref); setSectionRoot(data.element); }
@@ -182,6 +185,11 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       if (data.type === 'sec-group') { setGroupCount(Number(data.count) || 0); if (Array.isArray(data.items) && data.items.length) setAiTargets(data.items); }
       if (data.type === 'sec-layout-problem' && data.text) flashRef.current?.('error', String(data.text).slice(0, 200));
       if (data.type === 'sec-key') keyActions.current[data.key]?.();
+      if (data.type === 'sec-op' && data.ref?.file === PENDING_FILE) {
+        // A text or picture added in this window and not saved yet: its size, place, picture and alt text are kept with it and written when it is.
+        setInserts((list) => applyPendingOp(list, data, { desktop: deviceRef.current === 'desktop', toCode: (value) => swapPaths.current.get(value) || pathInCode(value) }));
+        return;
+      }
       if (data.type === 'sec-op') {
         // A group change names each element's place in the code itself: those elements were never selected one by one.
         if (data.ref) refs.current.set(data.elementId, data.ref);
@@ -312,10 +320,10 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   }, []);
   const requestClose = () => { if (dirty) setDiscardAsk(true); else onClose(); };
   useEffect(() => {
-    const onKey = (event) => { if (event.key === 'Escape' && !saving && !applying && !imageEdit && !bgPicker && !discardAsk) requestClose(); };
+    const onKey = (event) => { if (event.key === 'Escape' && !saving && !applying && !imageEdit && !swapPicker && !insertPicker && !bgPicker && !discardAsk) requestClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, saving, applying, imageEdit, bgPicker, discardAsk, dirty]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [onClose, saving, applying, imageEdit, swapPicker, insertPicker, bgPicker, discardAsk, dirty]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A YouTube link typed or pasted into the instruction bar becomes the section's background (shown as a chip) instead of staying as text.
   const youtubeIn = (text) => {
@@ -430,7 +438,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     // Deleted elements go last, the later ones of a repeated list first, so each one still points at the right item.
     [...deletes].sort((x, y) => (y.ref.repeatIndex ?? 0) - (x.ref.repeatIndex ?? 0)).forEach((item) => ops.push({ op: 'delete', ref: item.ref }));
     // Added texts and pictures are written last, in the order they were added.
-    inserts.forEach((item) => ops.push({ op: 'insert', ref: item.ref, kind: item.kind, text: item.text, src: item.src, alt: item.alt, placement: item.placement, compact: item.compact }));
+    inserts.forEach((item) => ops.push({ op: 'insert', ref: item.ref, kind: item.kind, text: item.text, src: item.src, alt: item.alt, placement: item.placement, compact: item.compact, style: item.style && Object.keys(item.style).length ? item.style : undefined }));
     return ops;
   }, [log, deletes, inserts]);
   const busyAny = saving || applying || running || working || refreshing;
@@ -604,6 +612,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
 
   // What the selected element allows (copy, move, delete) and which shared files it touches, asked from the website's source.
   useEffect(() => {
+    if (selected?.ref?.file === PENDING_FILE) { setCaps({ canDuplicate: false, canDelete: true, canMove: false, shared: null, reason: '' }); setCapsLoading(false); return undefined; }
     if (!selected?.ref || !activeSiteId || !activePageId) { setCaps(null); return undefined; }
     let stop = false;
     setCapsLoading(true);
@@ -753,6 +762,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const queueDelete = () => {
     const target = useVisualEditorStore.getState().selectedElement;
     if (!target?.ref || busyAny) return;
+    if (target.ref.file === PENDING_FILE) { setInserts((list) => list.filter((item) => item.id !== `n${target.ref.line}`)); post({ type: 'studio-hide-element', elementId: target.elementId }); useVisualEditorStore.setState({ selectedElement: null }); return; }
     setDeletes((list) => [...list, { ref: target.ref, elementId: target.elementId }]);
     post({ type: 'studio-hide-element', elementId: target.elementId });
     useVisualEditorStore.setState({ selectedElement: null });
@@ -769,19 +779,26 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   // The picture shows in the section at once; it is written into the page when Save is pressed.
   // A picture chosen with Replace: the preview's snapshot of the site may not contain it yet (it answers 404), so the picture is shown
   // from the library file itself; what is saved in the code is still its normal address.
+  // How a library picture is shown inside this window: its own file (the website's copy of it may not exist in the preview yet, and a
+  // bare "/assets/..." address does not load here, which left only the alt text and a broken-picture icon).
+  const shownLibraryImage = async (image, fallback) => {
+    try {
+      const res = await templateSiteService.getImageFile(activeSiteId, image.id, { version: 'original' });
+      return await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsDataURL(res.data); });
+    } catch { return fallback; /* the library file could not be read: the website's own address is used */ }
+  };
   const swapTo = async (image) => {
     if (!selected || busyAny) return;
     const current = selected.attributes?.src || '';
     const prefix = /^(.*\/api\/preview-assets\/[a-f0-9]+)\//i.exec(current)?.[1] || '';
     // A library picture's path already starts with a slash ("/assets/images/x.png"): exactly one slash goes in front, never "//".
-    const path = `/${String(image.path || '').replace(/^\/+/, '').replace(/^public\//, '')}`;
-    let shown = `${prefix}${path}`;
-    try {
-      const res = await templateSiteService.getImageFile(activeSiteId, image.id, { version: 'original' });
-      shown = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsDataURL(res.data); });
-    } catch { /* the library file could not be read: the website's own address is used */ }
+    const path = codePathOfImage(image);
+    const shown = await shownLibraryImage(image, `${prefix}${path}`);
     swapPaths.current.set(shown, path);
     onAttr('src', shown);
+    // The picture's own description goes with it, so the alt text is never left describing the previous picture.
+    const alt = String(image.alt || image.name || '').trim();
+    if (alt) onAttr('alt', alt);
   };
   const actions = {
     onSelectParent: () => onSelect({ type: 'select-parent-element' }),
@@ -800,25 +817,26 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
 
   const CONTAINER_TAGS = new Set(['div', 'section', 'main', 'article', 'aside', 'header', 'footer', 'nav', 'ul', 'ol', 'form', 'figure', 'li']);
   // Text and Image buttons: a new element is written into the source next to the selected one (or inside a selected container).
-  const queueInsert = (target, kind, src, alt) => {
+  const queueInsert = (target, kind, src, alt, shown = '') => {
     const placement = CONTAINER_TAGS.has(target.tagName) ? 'inside' : 'after';
     const text = kind === 'text' ? 'New text' : undefined;
     const compact = Boolean(payload.chrome); // the site's header or footer: a picture there is logo-sized
-    setInserts((list) => [...list, { ref: target.ref, kind, src, alt, text, placement, compact }]);
-    post({ type: 'studio-insert-element', elementId: target.elementId, kind, src, alt, text, placement, compact });
+    const pendId = `n${(pendCount.current += 1)}`;
+    setInserts((list) => [...list, { id: pendId, ref: target.ref, kind, src, alt, text, placement, compact }]);
+    post({ type: 'studio-insert-element', pendId, elementId: target.elementId, kind, src: shown || src, alt, text, placement, compact });
   };
   // The new element shows in the section at once; it is written into the code when Save is pressed.
-  const insertNew = (kind, src = '', alt = '') => {
+  const insertNew = (kind, src = '', alt = '', shown = '') => {
     if (busyAny) return;
     const target = useVisualEditorStore.getState().selectedElement;
-    if (!target?.ref) { pendingInsert.current = { kind, src, alt }; post({ type: 'select-section-root' }); return; }
-    queueInsert(target, kind, src, alt);
+    if (!target?.ref) { pendingInsert.current = { kind, src, alt, shown }; post({ type: 'select-section-root' }); return; }
+    queueInsert(target, kind, src, alt, shown);
   };
   const insertPending = (element) => {
     const wanted = pendingInsert.current;
     if (!wanted || !element?.ref) return;
     pendingInsert.current = null;
-    queueInsert({ ...element, tagName: 'div' }, wanted.kind, wanted.src, wanted.alt);
+    queueInsert({ ...element, tagName: 'div' }, wanted.kind, wanted.src, wanted.alt, wanted.shown || '');
   };
 
   // Section-level controls change the section's own outermost element, nothing inside it.
@@ -1081,7 +1099,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
                   </div>
                 ) : selected.tagName === 'img' ? (
                   <div className="pointer-events-none absolute z-20" style={{ top: selected.rect.top >= 60 ? selected.rect.top - 56 : selected.rect.top + 14, left: Math.max(4, selected.rect.left) }}>
-                    <div className="pointer-events-auto"><ImageToolbar element={selected} onStyle={onStyle} onSwap={swapTo} onDelete={actions.onDelete} canDelete={Boolean(caps?.canDelete) && !capsLoading} disabled={busyAny} /></div>
+                    <div className="pointer-events-auto"><ImageToolbar element={selected} onStyle={onStyle} onSwap={swapTo} onReplace={() => setSwapPicker(true)} onDelete={actions.onDelete} canDelete={Boolean(caps?.canDelete) && !capsLoading} disabled={busyAny} /></div>
                   </div>
                 ) : (
                 <div className="pointer-events-none absolute z-20" style={{ top: selected.rect.top >= 50 ? selected.rect.top - 46 : selected.rect.height <= 120 ? selected.rect.top + selected.rect.height + 14 : selected.rect.top + 14, left: Math.max(4, selected.rect.left + selected.rect.width - 196) }}>
@@ -1163,7 +1181,8 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       <ConfirmModal open={Boolean(deleteAsk)} zClass="z-[90]" title="Delete this element?" confirmLabel="Delete" danger message={deleteAsk?.text || ''}
         onConfirm={() => { setDeleteAsk(null); queueDelete(); }} onClose={() => setDeleteAsk(null)} />
       {imageEdit ? <ImageChangeModal key={`${imageEdit.src}|${imageEdit.alt}`} target={imageEdit} zClass="z-[90]" onClose={() => setImageEdit(null)} onDone={() => setReloading((n) => n + 1)} onVideo={(media) => chooseBackground(media || null)} /> : null}
-      {insertPicker ? <ImageChangeModal key="ins" target={{ src: '' }} zClass="z-[90]" onClose={() => setInsertPicker(false)} onChoose={(image) => insertNew('image', `/${String(image.path || '').replace(/^\/?public\//, '')}`, image.alt || image.name || '')} /> : null}
+      {swapPicker ? <ImageChangeModal key="swap" target={{ src: selected?.attributes?.src || '', width: selected?.imageInfo?.width || 0, height: selected?.imageInfo?.height || 0 }} title="Replace this picture" zClass="z-[90]" onClose={() => setSwapPicker(false)} onChoose={(image) => swapTo(image)} /> : null}
+      {insertPicker ? <ImageChangeModal key="ins" target={{ src: '' }} zClass="z-[90]" onClose={() => setInsertPicker(false)} onChoose={async (image) => { const path = codePathOfImage(image); insertNew('image', path, image.alt || image.name || '', await shownLibraryImage(image, path)); }} /> : null}
       {bgPicker ? <ImageChangeModal key="bg" target={{ src: '' }} mode="background" zClass="z-[90]" onClose={() => setBgPicker(false)} onPick={(media) => chooseBackground(media || null)} /> : null}
     </div>,
     document.body

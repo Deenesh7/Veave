@@ -342,7 +342,8 @@ export function sectionResizeScript() {
     if (!t) return;
     var handle = t.closest('[data-studio-handle]');
     if (handle) {
-      var els = group.length > 1 ? group : (single() ? [single()] : []);
+      // A picture that fills a frame (a card's picture slot) is resized through that frame, so the picture keeps filling it and is never cut off.
+      var els = group.length > 1 ? group : (single() ? [L.imageBlock(single())] : []);
       if (!els.length) return;
       own(e);
       var units = els.map(unit);
@@ -352,7 +353,7 @@ export function sectionResizeScript() {
       gesture = { kind: 'resize', dir: handle.getAttribute('data-studio-handle'), x: e.clientX, y: e.clientY, units: units, box: union(units.map(function (u) { return u.start; })) };
       return;
     }
-    if (t.closest('[data-studio-ui]') || t.closest('[data-studio-typing]') || t.closest('#studio-img-btn')) return;
+    if (t.closest('[data-studio-ui]') || t.closest('[data-studio-typing]') || t.closest('#studio-img-btn') || t.closest('[data-studio-pending-new]')) return;
     var el = pick(t);
     if (e.shiftKey) {
       own(e);
