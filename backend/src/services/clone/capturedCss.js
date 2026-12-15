@@ -112,6 +112,34 @@ function prefixClassList(value, prefix = CLASS_PREFIX) {
   return String(value || '').split(/\s+/).filter(Boolean).map((name) => prefix + name).join(' ');
 }
 
+
+// The capture keeps the section theme as a class (black-bold) but not as the data-section-theme attribute the source stylesheet
+// matches on, so every themed section lost its colours. Each such selector gets a twin that matches the class.
+function withThemeClassTwin(selector, classPrefix = CLASS_PREFIX) {
+  const pattern = /\[data-section-theme=(["']?)([\w-]+)\1\]/g;
+  if (!pattern.test(selector)) return [selector];
+  return [selector, selector.replace(pattern, (match, quote, theme) => `.${classPrefix || ''}${theme}`)];
+}
+
+// <body> carries the button and form-field style classes (primary-button-style-solid ...), and the source stylesheet reads them as
+// ".primary-button-style-solid .button". The rebuilt page keeps the body's classes on its own root, so a selector that starts with
+// such a class (right after the root scope) also gets the form where the class sits on the root itself.
+const BODY_STYLE_CLASS = '\\.(?:cx-)?(?:(?:primary|secondary|tertiary)-button-(?:style|shape)-[\\w-]+|form-field-[\\w-]+)';
+function withBodyClassTwin(selector, scope = '.veave-fallback') {
+  const escaped = scope.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`^(${escaped})\\s+((?:${BODY_STYLE_CLASS})+)(?=[\\s:.,>+~]|$)`);
+  const match = selector.match(pattern);
+  if (!match) return [selector];
+  return [selector, selector.replace(pattern, '$1$2')];
+}
+
+/** The data-* attribute names a stylesheet selects on ([data-section-theme="..."], [data-width] ...). */
+function dataAttributesIn(css) {
+  const names = new Set();
+  for (const match of String(css || '').matchAll(/\[\s*(data-[\w-]+)/gi)) names.add(match[1].toLowerCase());
+  return names;
+}
+
 // "a, b > c" -> ["a", "b > c"] without splitting inside :is(a, b) or [attr="a,b"].
 function splitSelectors(selector) {
   const parts = [];
@@ -200,7 +228,7 @@ function buildScopedCss(sheets, { scope = '.veave-fallback', localize = (value) 
         if (sizes.length) { const added = postcss.rule({ selector: 'html', nodes: sizes }); added.__veaveRoot = true; rule.after(added); }
       }
       if (rule.__veaveRoot) return;
-      rule.selector = splitSelectors(rule.selector).map((selector) => scopeSelector(classPrefix ? prefixSelectorClasses(selector, classPrefix) : selector, scope)).join(', ');
+      rule.selector = splitSelectors(rule.selector).map((selector) => scopeSelector(classPrefix ? prefixSelectorClasses(selector, classPrefix) : selector, scope)).flatMap((selector) => withThemeClassTwin(selector, classPrefix)).flatMap((selector) => withBodyClassTwin(selector, scope)).join(', ');
     });
     const css = root.toString();
     if (size + css.length > maxBytes) break;
@@ -228,4 +256,4 @@ function revealRulesFor(selectors, scope = '.veave-fallback') {
     .map((selector) => `${scope} ${selector} { opacity: 1 !important; visibility: visible !important; transform: none !important; }`).join('\n');
 }
 
-module.exports = { CLASS_PREFIX, prefixSelectorClasses, prefixHtmlClasses, prefixClassList, revealRulesFor, collectPageStylesheets, buildScopedCss, revealOverrides, splitSelectors, scopeSelector, absolutizeUrls };
+module.exports = { dataAttributesIn, withBodyClassTwin, withThemeClassTwin, CLASS_PREFIX, prefixSelectorClasses, prefixHtmlClasses, prefixClassList, revealRulesFor, collectPageStylesheets, buildScopedCss, revealOverrides, splitSelectors, scopeSelector, absolutizeUrls };

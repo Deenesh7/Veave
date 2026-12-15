@@ -49,10 +49,16 @@ function inspectSpace() {
   const child = (el) => `${el.tagName.toLowerCase()}${cleanClasses(el).slice(0, 3).map((n) => `.${CSS.escape(n)}`).join('')}:nth-child(${[...el.parentElement.children].indexOf(el) + 1})`;
   // All pages share one stylesheet, so a rule must name something that exists on ONE page only: the nearest ancestor with an id that
   // is unique in the document (blocks and sections of the source site have them), then the exact child path from it.
-  const uniqueSelector = (el) => {
+  // The page frame (siteWrapper, page, page-regions...) has the same id on every page, so a rule anchored on it would resize every other page too.
+  const STRUCTURAL_ID = /^(siteWrapper|page|page-regions|canvas|header|headerWrapper|footer-sections|footer|content|main|root)$/i;
+  const anchorOf = (el) => {
     let anchor = el;
-    while (anchor && anchor !== root && !(anchor.id && /^[\w:.-]+$/.test(anchor.id) && document.querySelectorAll(`[id="${anchor.id}"]`).length === 1)) anchor = anchor.parentElement;
-    if (!anchor || anchor === root) return null;
+    while (anchor && anchor !== root && !(anchor.id && /^[\w:.-]+$/.test(anchor.id) && !STRUCTURAL_ID.test(anchor.id) && document.querySelectorAll(`[id="${anchor.id}"]`).length === 1)) anchor = anchor.parentElement;
+    return !anchor || anchor === root ? null : anchor;
+  };
+  const uniqueSelector = (el) => {
+    const anchor = anchorOf(el);
+    if (!anchor) return null;
     const chain = [];
     for (let node = el; node && node !== anchor; node = node.parentElement) chain.unshift(child(node));
     return `.veave-fallback [id="${anchor.id}"]${chain.length ? ` > ${chain.join(' > ')}` : ''}`;
@@ -93,7 +99,7 @@ function inspectSpace() {
     const imageSelector = `${frameSelector} > ${img.tagName.toLowerCase()}${classesOf(img, 2)}`;
     // Slides that show the whole picture ("fit") keep it whole; slides that fill their frame crop it.
     const fit = /(?:^|[-_\s])fit(?:$|[-_\s])/.test(frame.className) ? 'contain' : 'cover';
-    if (!cleanClasses(frame).length) { const own = uniqueSelector(img); if (own) undersized.push({ selector: own, fit, frame: null }); continue; }
+    if (!cleanClasses(frame).length) { const own = uniqueSelector(img); if (own) undersized.push({ selector: own, fit, frame: null, anchor: anchorOf(img)?.id || null }); continue; }
     undersized.push({ selector: imageSelector, fit, frame: getComputedStyle(frame).position === 'static' ? frameSelector : null });
   }
 
@@ -113,10 +119,10 @@ function inspectSpace() {
     if (getComputedStyle(el).position === 'fixed' || getComputedStyle(el).position === 'sticky') continue;
     const selector = uniqueSelector(el);
     if (!selector) continue;
-    dead.push({ selector, height: Math.round(r.height), trailing: Math.round(trailing), newHeight: Math.max(48, Math.round(lastContent - top + 16)) });
+    dead.push({ selector, anchor: anchorOf(el)?.id || null, height: Math.round(r.height), trailing: Math.round(trailing), newHeight: Math.max(48, Math.round(lastContent - top + 16)) });
   }
   const trailingTotal = dead.reduce((sum, item) => sum + item.trailing, 0);
-  return { undersized, dead: dead.slice(0, 200), deadPx: trailingTotal, textLength, imageCount };
+  return { undersized, dead: dead.slice(0, 200), deadPx: trailingTotal, textLength, imageCount, ids: [...root.querySelectorAll('[id]')].map((node) => node.id).slice(0, 5000) };
 }
 
 function guardBlock({ undersized = [], dead = [] }) {
@@ -147,10 +153,26 @@ const withBlock = (css, block) => {
   return block ? `${base}\n\n${block}` : `${base}\n`;
 };
 
-const totals = (results) => results.reduce((t, r) => ({
-  undersized: [...t.undersized, ...(r?.undersized || [])], dead: [...t.dead, ...(r?.dead || [])], deadPx: t.deadPx + (r?.deadPx || 0),
-  textLength: t.textLength + (r?.textLength || 0), imageCount: t.imageCount + (r?.imageCount || 0)
-}), { undersized: [], dead: [], deadPx: 0, textLength: 0, imageCount: 0 });
+/** Ids that exist on two or more pages: all pages share one stylesheet, so a rule anchored on such an id would change every page that has it. */
+function sharedIds(results) {
+  const seen = new Map();
+  for (const r of results) for (const id of new Set(r?.ids || [])) seen.set(id, (seen.get(id) || 0) + 1);
+  return new Set([...seen].filter(([, count]) => count > 1).map(([id]) => id));
+}
+
+const totals = (results) => {
+  const shared = sharedIds(results);
+  const own = (item) => !item.anchor || !shared.has(item.anchor);
+  return results.reduce((t, r) => {
+    const dead = (r?.dead || []).filter(own);
+    const droppedPx = (r?.dead || []).filter((item) => !own(item)).reduce((sum, item) => sum + (item.trailing || 0), 0);
+    return {
+      undersized: [...t.undersized, ...(r?.undersized || []).filter(own)], dead: [...t.dead, ...dead],
+      deadPx: t.deadPx + (r?.deadPx || 0) - droppedPx,
+      textLength: t.textLength + (r?.textLength || 0), imageCount: t.imageCount + (r?.imageCount || 0)
+    };
+  }, { undersized: [], dead: [], deadPx: 0, textLength: 0, imageCount: 0 });
+};
 
 /**
  * @param files   project files
@@ -208,4 +230,4 @@ async function ensureNoDeadSpace(files, { signal, render = null, routes = null }
   return { files: current, applied: true, before, after: state, routes: list, report };
 }
 
-module.exports = { ensureNoDeadSpace, inspectSpace, guardBlock, routesOf, SITE_CSS_PATH };
+module.exports = { ensureNoDeadSpace, inspectSpace, guardBlock, routesOf, sharedIds, totals, SITE_CSS_PATH };

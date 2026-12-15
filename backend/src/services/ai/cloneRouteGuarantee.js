@@ -12,19 +12,20 @@ const SITE_CSS_PATH = 'src/styles/captured-site.css';
 // With the site's own stylesheet the page needs no layout of its own; without it, a readable column is the best we can do.
 // The project's Tailwind "preflight" resets browser defaults (box-sizing, heading sizes, list styles, margins, image display, link
 // colours ...). A captured page was written against the browser's own defaults, so inside the rebuilt page they are restored
-// with `revert`. Specificity (0,1,x) beats preflight's but loses to the site's own scoped rules, which come later.
+// with `revert`. Specificity (0,1,0), through :where(), beats preflight's (0,0,1) and always loses to the site's own scoped rules
+// such as `.veave-fallback figure { margin: 0 }` (0,1,1), whatever their order in the sheet.
 const RESTORE_BROWSER_DEFAULTS = `
 .veave-fallback { font-family: initial; line-height: normal; font-size: 16px; -webkit-text-size-adjust: auto; }
 .veave-fallback *, .veave-fallback *::before, .veave-fallback *::after { box-sizing: revert; border-color: currentColor; }
-.veave-fallback blockquote, .veave-fallback dl, .veave-fallback dd, .veave-fallback h1, .veave-fallback h2, .veave-fallback h3, .veave-fallback h4, .veave-fallback h5, .veave-fallback h6, .veave-fallback hr, .veave-fallback figure, .veave-fallback p, .veave-fallback pre { margin: revert; }
-.veave-fallback h1, .veave-fallback h2, .veave-fallback h3, .veave-fallback h4, .veave-fallback h5, .veave-fallback h6 { font-size: revert; font-weight: revert; }
-.veave-fallback ol, .veave-fallback ul, .veave-fallback menu { list-style: revert; margin: revert; padding: revert; }
-.veave-fallback a { color: revert; text-decoration: revert; }
-.veave-fallback img, .veave-fallback svg, .veave-fallback video, .veave-fallback canvas, .veave-fallback audio, .veave-fallback iframe, .veave-fallback embed, .veave-fallback object { display: revert; vertical-align: revert; }
-.veave-fallback table { border-collapse: revert; text-indent: revert; }
-.veave-fallback button, .veave-fallback input, .veave-fallback optgroup, .veave-fallback select, .veave-fallback textarea { font: revert; color: revert; margin: revert; padding: revert; letter-spacing: revert; }
+.veave-fallback :where(blockquote, dl, dd, h1, h2, h3, h4, h5, h6, hr, figure, p, pre) { margin: revert; }
+.veave-fallback :where(h1, h2, h3, h4, h5, h6) { font-size: revert; font-weight: revert; }
+.veave-fallback :where(ol, ul, menu) { list-style: revert; margin: revert; padding: revert; }
+.veave-fallback :where(a) { color: revert; text-decoration: revert; }
+.veave-fallback :where(img, svg, video, canvas, audio, iframe, embed, object) { display: revert; vertical-align: revert; }
+.veave-fallback :where(table) { border-collapse: revert; text-indent: revert; }
+.veave-fallback :where(button, input, optgroup, select, textarea) { font: revert; color: revert; margin: revert; padding: revert; letter-spacing: revert; }
 `;
-const STYLED_BASE_CSS = `\n/* Rebuilt pages use the site's own CSS (src/styles/captured-site.css) */${RESTORE_BROWSER_DEFAULTS}.veave-fallback { overflow-wrap: anywhere; position: relative; isolation: isolate; }\n.veave-fallback img, .veave-fallback video { max-width: 100%; }\n`;
+const STYLED_BASE_CSS = `\n/* Rebuilt pages use the site's own CSS (src/styles/captured-site.css) */${RESTORE_BROWSER_DEFAULTS}.veave-fallback { overflow-wrap: anywhere; position: relative; isolation: isolate; }\n.veave-fallback img, .veave-fallback video { max-width: 100%; }\n/* a gallery tile gets its height from its picture's aspect box (padding-bottom); the height measured at capture time must not be added to it */\n.veave-fallback .cx-gallery-grid-item, .veave-fallback .cx-gallery-grid-item-wrapper, .veave-fallback .cx-gallery-grid-item-wrapper img { min-height: 0 !important; }\n`;
 
 // <html class="..."> and <body class="..."> carry state the site's CSS keys on (body.home, html.js ...). They live on the wrapper.
 function rootClasses(html) {
@@ -381,7 +382,7 @@ function isDedicatedComponent(files, componentPath) {
 function buildCapturedRoute(files, page, { localize = (html) => html, assets = [], siteCss = null, stripChrome = false } = {}) {
   const rawHtml = capturedHtmlOf(page);
   const unrecovered = [];
-  let html = cleanCapturedHtml(localize(sanitizeCapturedHtml(applyMeasuredBoxes(rawHtml), { keepChrome: Boolean(siteCss) && !stripChrome && !shellHasChrome(files) })), assets, { unrecovered });
+  let html = cleanCapturedHtml(localize(sanitizeCapturedHtml(applyMeasuredBoxes(rawHtml), { keepChrome: Boolean(siteCss) && !stripChrome && !shellHasChrome(files), keepData: capturedCss.dataAttributesIn(siteCss) })), assets, { unrecovered });
   // Same renaming as the site CSS received (see capturedCss.CLASS_PREFIX), so the two keep matching and Tailwind cannot interfere.
   if (siteCss) html = capturedCss.prefixHtmlClasses(html);
   // A page that really has little text (the real page is nearly empty) is still rebuilt: leaving the generic template page there would keep invented text.
@@ -877,7 +878,7 @@ function overrideRoutes(files, pages, routes, { localize = (html) => html, asset
   const overrides = {};
   for (const page of pages.filter((item) => item.captureStatus === 'captured' && routes.includes(item.path))) {
     const rawHtml = capturedHtmlOf(page);
-    let html = cleanCapturedHtml(localize(sanitizeCapturedHtml(applyMeasuredBoxes(rawHtml), { keepChrome: true })), assets);
+    let html = cleanCapturedHtml(localize(sanitizeCapturedHtml(applyMeasuredBoxes(rawHtml), { keepChrome: true, keepData: capturedCss.dataAttributesIn(siteCss) })), assets);
     if (siteCss) html = capturedCss.prefixHtmlClasses(html);
     if (stripTags(html).length < 60) { report.push({ route: page.path, applied: false, failure: 'captured content too small' }); continue; }
     const name = `${pascal(page.path === '/' ? 'home' : page.path)}Route`;

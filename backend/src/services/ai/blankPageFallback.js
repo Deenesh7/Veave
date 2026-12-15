@@ -41,13 +41,16 @@ function findRouteComponentPath(files = [], routePath = '/') {
   return files.map((file) => file.path).find((filePath) => new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.(?:jsx?|tsx?)$`, 'i').test(filePath)) || null;
 }
 
-function sanitizeCapturedHtml(html = '', { keepChrome = false } = {}) {
+// `keepData`: data-* attributes the site's own stylesheet selects on (data-section-theme, data-width ...). Without them those rules no longer match
+// and themed sections, gallery grids and buttons lose their styling; every other data-* attribute is still removed.
+function sanitizeCapturedHtml(html = '', { keepChrome = false, keepData = null } = {}) {
+  const keep = keepData instanceof Set ? keepData : new Set(keepData || []);
   return String(html)
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<(script|style|noscript|iframe|object|embed|template)\b[\s\S]*?<\/\1>/gi, '')
     .replace(keepChrome ? /$^/ : /<(header|nav|footer)\b[\s\S]*?<\/\1>/gi, '')
     .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*')/gi, '')
-    .replace(/\s(?:srcset|sizes|loading|data-[\w-]+)\s*=\s*("[^"]*"|'[^']*')/gi, '')
+    .replace(/\s(srcset|sizes|loading|data-[\w-]+)\s*=\s*("[^"]*"|'[^']*')/gi, (match, name) => (keep.has(name.toLowerCase()) ? match : ''))
     .replace(/href\s*=\s*(["'])\s*javascript:[^"']*\1/gi, 'href="#"')
     .replace(/<body\b[^>]*>/i, '<div>').replace(/<\/body>/i, '</div>').replace(/<\/?(?:html|head)\b[^>]*>/gi, '');
 }
