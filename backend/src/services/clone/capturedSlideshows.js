@@ -104,6 +104,8 @@ function setup(parent, slides) {
 // Pages written by hand (not copied as HTML) show a gallery as a plain list of pictures. A column of several full-width pictures that
 // together are far taller than the screen is what a slideshow looks like once its behaviour is missing, so it gets the behaviour back.
 function pictureOf(child) {
+  // A picture that is a link to another page is navigation (a grid of institutions, a list of partners), not a slide.
+  if (child.tagName === 'A' && /^(?!#|$|javascript:)/i.test(child.getAttribute('href') || '')) return null;
   if (child.tagName === 'IMG' || child.tagName === 'PICTURE') return child;
   const pictures = child.querySelectorAll('img, picture');
   return pictures.length === 1 && child.textContent.trim().length < 40 ? pictures[0] : null;
