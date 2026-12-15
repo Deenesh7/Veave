@@ -109,6 +109,18 @@ function defectInspector(options) {
     if (!(node instanceof Element) || SKIP.has(node.tagName.toUpperCase())) continue;
     const textNodes = [...node.childNodes].filter((child) => child.nodeType === 3 && child.textContent.trim().length > 1);
     if (!textNodes.length || !rendered(node)) continue;
+    // Text kept only for screen readers (a 1px clipped box, "visually-hidden", "sr-only") is hidden on purpose: it is neither cut off nor overlapping.
+    const hiddenOnPurpose = (() => {
+      for (let el = node, depth = 0; el && el !== document.body && depth < 4; el = el.parentElement, depth += 1) {
+        const cs = getComputedStyle(el);
+        if (/(?:^|[-_\s])(?:visually-hidden|sr-only|screen-reader-text|screenreader)(?:$|[-_\s])/i.test(typeof el.className === 'string' ? el.className : '')) return true;
+        const r = el.getBoundingClientRect();
+        if (cs.position === 'absolute' && r.width <= 2 && r.height <= 2 && cs.overflow !== 'visible') return true;
+        if (cs.clip && cs.clip !== 'auto' && /rect\(\s*1px/i.test(cs.clip)) return true;
+      }
+      return false;
+    })();
+    if (hiddenOnPurpose) continue;
     const rects = [];
     for (const textNode of textNodes) {
       const range = document.createRange();

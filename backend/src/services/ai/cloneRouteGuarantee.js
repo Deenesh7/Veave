@@ -64,6 +64,9 @@ function mergeSiteCss(existing, incoming) {
   return `${text.slice(0, into).replace(/\s+$/, '')}\n\n${NEW_PAGE_CSS_MARK}\n${block}\n${text.slice(into)}`;
 }
 
+const ITEM_PAGINATION_CSS = `/* previous/next links of an article page: stacked on phones, long titles wrap */
+#itemPagination a, #itemPagination h2 { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 767px) { #itemPagination { flex-direction: column; gap: 16px; } #itemPagination > a { width: 100% !important; } }`;
 const MEASURED_BOX_CSS = '@media (min-width: 1024px) { .veave-fallback [style*="--veave-box"] { min-height: var(--veave-box); box-sizing: border-box; } }';
 const MEASURED_BOX_CSS_OLD = '@media (min-width: 1024px) { .veave-fallback [style*="--veave-box"] { min-height: var(--veave-box); } }';
 /** A project that got its base CSS from an earlier version receives the rules added since (measured heights on desktop only, no sideways scroll). */
@@ -72,6 +75,7 @@ function upgradeBaseCss(files) {
   if (!css || !String(css.content).includes('.veave-fallback')) return files;
   let content = String(css.content).split(MEASURED_BOX_CSS_OLD).join(MEASURED_BOX_CSS);
   if (!content.includes('[style*="--veave-box"]')) content += `\n${MEASURED_BOX_CSS}`;
+  if (!content.includes('#itemPagination')) content += `\n${ITEM_PAGINATION_CSS}`;
   if (!/\.veave-fallback\s*\{[^}]*overflow-x:\s*clip/.test(content)) content += '\n.veave-fallback { overflow-x: clip; }';
   return content === css.content ? files : files.map((file) => (file === css ? { ...file, content } : file));
 }
