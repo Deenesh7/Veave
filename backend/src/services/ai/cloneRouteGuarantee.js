@@ -25,17 +25,47 @@ const RESTORE_BROWSER_DEFAULTS = `
 .veave-fallback :where(table) { border-collapse: revert; text-indent: revert; }
 .veave-fallback :where(button, input, optgroup, select, textarea) { font: revert; color: revert; margin: revert; padding: revert; letter-spacing: revert; }
 `;
-const MEASURED_BOX_CSS = '@media (min-width: 1024px) { .veave-fallback [style*="--veave-box"] { min-height: var(--veave-box); } }';
+// border-box: the measured height includes the box's padding (an aspect-ratio box is all padding), so it is not added on top of it.
+const NEW_PAGE_CSS_MARK = '/* veave-new-page-css */';
+/**
+ * Pages added later bring stylesheets of their own (a blog post page has rules the home page never needed). Their rules that the project's
+ * captured stylesheet does not have yet are appended to it; every rule is scoped to .veave-fallback, so older pages are not affected.
+ */
+function mergeSiteCss(existing, incoming) {
+  const postcss = require('postcss');
+  let base; let extra;
+  try { base = postcss.parse(String(existing)); extra = postcss.parse(String(incoming)); } catch { return String(existing); }
+  const normal = (node) => node.toString().replace(/\s+/g, ' ').trim();
+  const known = new Set();
+  base.walk((node) => { if (node.type === 'rule' || node.type === 'atrule') known.add(normal(node)); });
+  const added = [];
+  for (const node of extra.nodes || []) {
+    if (node.type === 'comment') continue;
+    if (known.has(normal(node))) continue;
+    if (node.type === 'rule' || node.type === 'atrule') {
+      // A media block is added whole when any rule inside it is new, except rules already present.
+      if (node.type === 'atrule' && node.nodes) { node.walkRules((rule) => { if (known.has(normal(rule))) rule.remove(); }); if (!node.nodes.length) continue; }
+      added.push(node.toString());
+    }
+  }
+  if (!added.length) return String(existing);
+  const text = String(existing);
+  const at = text.indexOf(NEW_PAGE_CSS_MARK);
+  return at >= 0 ? `${text}\n${added.join('\n')}\n` : `${text}\n\n${NEW_PAGE_CSS_MARK}\n${added.join('\n')}\n`;
+}
+
+const MEASURED_BOX_CSS = '@media (min-width: 1024px) { .veave-fallback [style*="--veave-box"] { min-height: var(--veave-box); box-sizing: border-box; } }';
+const MEASURED_BOX_CSS_OLD = '@media (min-width: 1024px) { .veave-fallback [style*="--veave-box"] { min-height: var(--veave-box); } }';
 /** A project that got its base CSS from an earlier version receives the rules added since (measured heights on desktop only, no sideways scroll). */
 function upgradeBaseCss(files) {
   const css = files.find((file) => file.path === 'src/index.css');
   if (!css || !String(css.content).includes('.veave-fallback')) return files;
-  let content = String(css.content);
+  let content = String(css.content).split(MEASURED_BOX_CSS_OLD).join(MEASURED_BOX_CSS);
   if (!content.includes('[style*="--veave-box"]')) content += `\n${MEASURED_BOX_CSS}`;
   if (!/\.veave-fallback\s*\{[^}]*overflow-x:\s*clip/.test(content)) content += '\n.veave-fallback { overflow-x: clip; }';
   return content === css.content ? files : files.map((file) => (file === css ? { ...file, content } : file));
 }
-const STYLED_BASE_CSS = `\n/* Rebuilt pages use the site's own CSS (src/styles/captured-site.css) */${RESTORE_BROWSER_DEFAULTS}.veave-fallback { overflow-wrap: anywhere; position: relative; isolation: isolate; overflow-x: clip; }\n@media (min-width: 1024px) { .veave-fallback [style*="--veave-box"] { min-height: var(--veave-box); } }\n.veave-fallback img, .veave-fallback video { max-width: 100%; }\n/* a gallery tile gets its height from its picture's aspect box (padding-bottom); the height measured at capture time must not be added to it */\n.veave-fallback .cx-gallery-grid-item, .veave-fallback .cx-gallery-grid-item-wrapper, .veave-fallback .cx-gallery-grid-item-wrapper img { min-height: 0 !important; }\n`;
+const STYLED_BASE_CSS = `\n/* Rebuilt pages use the site's own CSS (src/styles/captured-site.css) */${RESTORE_BROWSER_DEFAULTS}.veave-fallback { overflow-wrap: anywhere; position: relative; isolation: isolate; overflow-x: clip; }\n@media (min-width: 1024px) { .veave-fallback [style*="--veave-box"] { min-height: var(--veave-box); box-sizing: border-box; } }\n.veave-fallback img, .veave-fallback video { max-width: 100%; }\n/* a gallery tile gets its height from its picture's aspect box (padding-bottom); the height measured at capture time must not be added to it */\n.veave-fallback .cx-gallery-grid-item, .veave-fallback .cx-gallery-grid-item-wrapper, .veave-fallback .cx-gallery-grid-item-wrapper img { min-height: 0 !important; }\n`;
 
 // <html class="..."> and <body class="..."> carry state the site's CSS keys on (body.home, html.js ...). They live on the wrapper.
 function rootClasses(html) {
@@ -302,6 +332,20 @@ function applyMeasuredBoxes(html) {
 }
 
 /**
+ * A source site's script sized its pictures in pixels for the screen it was captured on (style="width:1354px;height:762px"). On a narrower screen the
+ * width is held back by max-width and the fixed height stretched the picture. The same size is kept, as a proportion.
+ */
+function keepPictureProportions(html) {
+  return String(html).replace(/<img\b[^>]*>/gi, (tag) => tag.replace(/\sstyle=(["'])([^"']*)\1/i, (match, quote, style) => {
+    const width = style.match(/(?:^|;)\s*width:\s*([\d.]+)px/i);
+    const height = style.match(/(?:^|;)\s*height:\s*([\d.]+)px/i);
+    if (!width || !height || !(Number(width[1]) > 0) || !(Number(height[1]) > 0) || /aspect-ratio/i.test(style)) return match;
+    const next = style.replace(/(^|;)\s*height:\s*[\d.]+px/i, '$1height:auto').replace(/;?\s*$/, `;aspect-ratio:${Number(width[1])} / ${Number(height[1])}`);
+    return ` style=${quote}${next}${quote}`;
+  }));
+}
+
+/**
  * Makes captured HTML safe to embed in a clone: no document-level tags, and no image/media that is not a downloaded local
  * asset (remote URLs and assets that were never captured would break the clone's own asset rules).
  */
@@ -327,6 +371,7 @@ function cleanCapturedHtml(html, assets = [], { unrecovered = [] } = {}) {
   // links into the original site's static folders are not pages
   out = out.replace(/\bhref\s*=\s*["'](\/assets\/[^"']*)["']/gi, (match, ref) => (isLocal(ref) ? match : 'href="#"'));
   out = out.replace(/\b(?:src|poster)\s*=\s*["'](https?:\/\/[^"']+)["']/gi, '');
+  out = keepPictureProportions(out);
   return unrecovered.length ? collapseEmptiedBoxes(out, unrecovered) : out;
 }
 
@@ -425,6 +470,7 @@ function buildCapturedRoute(files, page, { localize = (html) => html, assets = [
       .map((file) => (isAppFile(file) ? { ...file, content: appSource } : file));
   }
   if (siteCss && !next.some((file) => file.path === SITE_CSS_PATH)) next = [...next, { path: SITE_CSS_PATH, content: siteCss, language: 'css', encoding: 'utf8' }];
+  else if (siteCss) next = next.map((file) => (file.path === SITE_CSS_PATH && file.encoding !== 'base64' ? { ...file, content: mergeSiteCss(file.content, siteCss) } : file));
   const baseCss = siteCss ? STYLED_BASE_CSS : FALLBACK_CSS;
   const css = next.find((file) => file.path === 'src/index.css');
   if (css && !String(css.content).includes('.veave-fallback')) next = next.map((file) => (file === css ? { ...file, content: `${css.content}\n${baseCss}` } : file));
@@ -904,6 +950,7 @@ function overrideRoutes(files, pages, routes, { localize = (html) => html, asset
   }
   if (!Object.keys(overrides).length) return { files, report };
   if (siteCss && !working.some((file) => file.path === SITE_CSS_PATH)) working = [...working, { path: SITE_CSS_PATH, content: siteCss, language: 'css', encoding: 'utf8' }];
+  else if (siteCss) working = working.map((file) => (file.path === SITE_CSS_PATH && file.encoding !== 'base64' ? { ...file, content: mergeSiteCss(file.content, siteCss) } : file));
   const baseCss = siteCss ? STYLED_BASE_CSS : FALLBACK_CSS;
   const css = working.find((file) => file.path === 'src/index.css');
   if (css && !String(css.content).includes('.veave-fallback')) working = working.map((file) => (file === css ? { ...file, content: `${css.content}\n${baseCss}` } : file));
@@ -921,4 +968,4 @@ function appendRevealRules(files, selectors) {
   return { files: files.map((file) => (file.path === SITE_CSS_PATH ? { ...file, content: `${file.content}\n/* shown by the rebuilt page (hidden until a script ran on the source site) */\n${rules}\n` } : file)), added: rules.split('\n').length };
 }
 
-module.exports = { dropFromRouteLists, installRouteLayer, upgradeRouteLayer, overrideRoutes, normalizeWindowLocationRouting, wrapAppWithKnownRoutes, retargetHomeCatchAll, replaceTableEntry, hasDuplicateTableKey, honourTableCatchAll, appendRevealRules, applyMeasuredBoxes, shellHasChrome, buildSiteCss, ensureCatchAllRoute, hasCatchAll, usesPlaceholder, cleanCapturedHtml, ensureCapturedRoutes, rebuildRoutes, buildCapturedRoute, registerRoute, addImport, pascal, MIN_VISIBLE_TEXT };
+module.exports = { mergeSiteCss, keepPictureProportions, dropFromRouteLists, installRouteLayer, upgradeRouteLayer, overrideRoutes, normalizeWindowLocationRouting, wrapAppWithKnownRoutes, retargetHomeCatchAll, replaceTableEntry, hasDuplicateTableKey, honourTableCatchAll, appendRevealRules, applyMeasuredBoxes, shellHasChrome, buildSiteCss, ensureCatchAllRoute, hasCatchAll, usesPlaceholder, cleanCapturedHtml, ensureCapturedRoutes, rebuildRoutes, buildCapturedRoute, registerRoute, addImport, pascal, MIN_VISIBLE_TEXT };

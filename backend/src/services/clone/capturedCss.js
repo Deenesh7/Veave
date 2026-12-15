@@ -210,6 +210,10 @@ function buildScopedCss(sheets, { scope = '.veave-fallback', localize = (value) 
       // A font that is not shipped (typekit, Google, custom) must fall back to something readable, not to a serif default.
       const insideFontFace = decl.parent?.type === 'atrule' && /^font-face$/i.test(decl.parent.name);
       // (Never inside @font-face: its font-family is the NAME the font is registered under; adding a fallback list there made the font unusable.)
+      // The same for the variables the site keeps its fonts in (--body-font-font-family: "aktiv-grotesk"): without a fallback the browser uses its serif default.
+      if (!insideFontFace && /^--[\w-]*font-family$/i.test(decl.prop) && decl.value.trim() && !/\b(?:sans-serif|serif|monospace|system-ui|cursive|fantasy|inherit|initial|unset)\b|var\(/i.test(decl.value)) {
+        decl.value = `${decl.value.trim()}, "Helvetica Neue", Helvetica, Arial, sans-serif`;
+      }
       if (!insideFontFace && /^font-family$/i.test(decl.prop) && !/\b(?:sans-serif|serif|monospace|system-ui|cursive|fantasy|inherit|initial|unset)\b|var\(/i.test(decl.value)) {
         decl.value = `${decl.value}, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif`;
       }

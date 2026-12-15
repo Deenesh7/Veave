@@ -3251,6 +3251,20 @@ class JobManager {
         const requestedLinkForEdit = incrementalValidation.extractRequestedLink(prompt, knownRoutes, linkAttachments);
         const missingLinkedFile = incrementalValidation.findMissingLinkedFile(requestedLinkForEdit, updatedFiles);
         if (missingLinkedFile) throw new AIResponseValidationError(`${missingLinkedFile} No changes were made.`);
+        // Debugging aid: JOB_DEBUG_DUMP_DIR writes the candidate project (text files and images) before and after validation, so a failed edit can be inspected.
+        const dumpCandidate = (label, files) => {
+          const dir = process.env.JOB_DEBUG_DUMP_DIR;
+          if (!dir) return;
+          try {
+            const fs = require('fs'); const nodePath = require('path');
+            for (const file of files) {
+              const target = nodePath.join(dir, label, file.path);
+              fs.mkdirSync(nodePath.dirname(target), { recursive: true });
+              fs.writeFileSync(target, file.encoding === 'base64' ? Buffer.from(file.content || '', 'base64') : String(file.content || ''));
+            }
+          } catch (error) { logger.warn(`Job ${jobId} debug dump failed: ${error.message}`); }
+        };
+        dumpCandidate('before-validation', updatedFiles);
         const outcome = await incrementalValidation.runIncrementalValidation({
           beforeFiles, afterFiles: updatedFiles,
           changedPaths: [...new Set([...generatedChanges.filter((file) => file.encoding !== 'base64').map((file) => file.path), ...appliedOperations.map((operation) => operation.path)])].filter(Boolean),
@@ -3272,6 +3286,7 @@ class JobManager {
         });
         const report = outcome.report;
         await GenerationJob.updateOne({ jobId }, { $set: { 'analysis.visualValidation': report } }).catch(() => {});
+        dumpCandidate('after-validation', outcome.files);
         if (report.status === incrementalValidation.STATES.FAILED && visualConfig.enforce && (report.defects.introducedRemaining.some((defect) => incrementalValidation.BLOCKING_KINDS.has(defect.kind)) || report.checks.some((item) => ['edit-reaches-screen', 'multipage-routing', 'requested-content', 'requested-layout', 'requested-link', 'rendered-theme-validation', 'request-intent-validation', 'route-regression-validation'].includes(item.name) && item.status === 'failed') || (incrementalValidation.isSpacingRequest(prompt) && !engines.state.spacingEngineFixed && report.checks.some((item) => item.name === 'reference-comparison' && item.status === 'failed')))) {
           const reasons = report.checks.filter((item) => item.status === 'failed').map((item) => `${item.name}: ${item.detail}`).join(' | ');
           throw new AIResponseValidationError(`The edit did not pass visual validation after ${report.repairAttempts.length} correction attempt(s), so the project was not changed. ${reasons}`.slice(0, 1500));
