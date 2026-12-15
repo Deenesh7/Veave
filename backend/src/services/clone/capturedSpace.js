@@ -149,8 +149,11 @@ function guardBlock({ undersized = [], dead = [] }) {
 
 const withBlock = (css, block) => {
   const a = css.indexOf(START);
+  // Rules that were added after the generated block (a page added later brings its own) stay; only the block itself is replaced.
+  const e = a >= 0 ? css.indexOf(END, a) : -1;
   const base = (a >= 0 ? css.slice(0, a) : css).replace(/\s+$/, '');
-  return block ? `${base}\n\n${block}` : `${base}\n`;
+  const tail = e >= 0 ? css.slice(e + END.length).replace(/^\s+/, '').replace(/\s+$/, '') : '';
+  return [base, block ? block.replace(/\s+$/, '') : '', tail].filter(Boolean).join('\n\n') + '\n';
 };
 
 /** Ids that exist on two or more pages: all pages share one stylesheet, so a rule anchored on such an id would change every page that has it. */
@@ -230,4 +233,4 @@ async function ensureNoDeadSpace(files, { signal, render = null, routes = null }
   return { files: current, applied: true, before, after: state, routes: list, report };
 }
 
-module.exports = { ensureNoDeadSpace, inspectSpace, guardBlock, routesOf, sharedIds, totals, SITE_CSS_PATH };
+module.exports = { ensureNoDeadSpace, inspectSpace, guardBlock, routesOf, sharedIds, totals, withBlock, SITE_CSS_PATH };

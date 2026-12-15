@@ -50,8 +50,18 @@ function mergeSiteCss(existing, incoming) {
   }
   if (!added.length) return String(existing);
   const text = String(existing);
+  const block = `${added.join('\n')}\n`;
   const at = text.indexOf(NEW_PAGE_CSS_MARK);
-  return at >= 0 ? `${text}\n${added.join('\n')}\n` : `${text}\n\n${NEW_PAGE_CSS_MARK}\n${added.join('\n')}\n`;
+  if (at >= 0) {
+    // Into the section kept for rules of later pages: at the end of it, before any generated block that follows.
+    const generated = [text.indexOf('/* veave-visibility-guard:start', at), text.indexOf('/* veave-space-guard:start', at)].filter((i) => i >= 0);
+    const into = generated.length ? Math.min(...generated) : text.length;
+    return `${text.slice(0, into).replace(/\s+$/, '')}\n${block}\n${text.slice(into)}`;
+  }
+  // First time: before the generated blocks, so those (which are recomputed from the finished page) still have the last word.
+  const generated = [text.indexOf('/* veave-visibility-guard:start'), text.indexOf('/* veave-space-guard:start')].filter((i) => i >= 0);
+  const into = generated.length ? Math.min(...generated) : text.length;
+  return `${text.slice(0, into).replace(/\s+$/, '')}\n\n${NEW_PAGE_CSS_MARK}\n${block}\n${text.slice(into)}`;
 }
 
 const MEASURED_BOX_CSS = '@media (min-width: 1024px) { .veave-fallback [style*="--veave-box"] { min-height: var(--veave-box); box-sizing: border-box; } }';

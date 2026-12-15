@@ -78,8 +78,11 @@ function guardBlock({ hidden, collapsed }) {
 
 const withBlock = (css, block) => {
   const a = css.indexOf(START);
+  // Rules that were added after the generated block (a page added later brings its own) stay; only the block itself is replaced.
+  const e = a >= 0 ? css.indexOf(END, a) : -1;
   const base = (a >= 0 ? css.slice(0, a) : css).replace(/\s+$/, '');
-  return block ? `${base}\n\n${block}` : `${base}\n`;
+  const tail = e >= 0 ? css.slice(e + END.length).replace(/^\s+/, '').replace(/\s+$/, '') : '';
+  return [base, block ? block.replace(/\s+$/, '') : '', tail].filter(Boolean).join('\n\n') + '\n';
 };
 
 function sum(results) {
