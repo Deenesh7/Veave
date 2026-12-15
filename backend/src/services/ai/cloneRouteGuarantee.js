@@ -25,7 +25,17 @@ const RESTORE_BROWSER_DEFAULTS = `
 .veave-fallback :where(table) { border-collapse: revert; text-indent: revert; }
 .veave-fallback :where(button, input, optgroup, select, textarea) { font: revert; color: revert; margin: revert; padding: revert; letter-spacing: revert; }
 `;
-const STYLED_BASE_CSS = `\n/* Rebuilt pages use the site's own CSS (src/styles/captured-site.css) */${RESTORE_BROWSER_DEFAULTS}.veave-fallback { overflow-wrap: anywhere; position: relative; isolation: isolate; }\n.veave-fallback img, .veave-fallback video { max-width: 100%; }\n/* a gallery tile gets its height from its picture's aspect box (padding-bottom); the height measured at capture time must not be added to it */\n.veave-fallback .cx-gallery-grid-item, .veave-fallback .cx-gallery-grid-item-wrapper, .veave-fallback .cx-gallery-grid-item-wrapper img { min-height: 0 !important; }\n`;
+const MEASURED_BOX_CSS = '@media (min-width: 1024px) { .veave-fallback [style*="--veave-box"] { min-height: var(--veave-box); } }';
+/** A project that got its base CSS from an earlier version receives the rules added since (measured heights on desktop only, no sideways scroll). */
+function upgradeBaseCss(files) {
+  const css = files.find((file) => file.path === 'src/index.css');
+  if (!css || !String(css.content).includes('.veave-fallback')) return files;
+  let content = String(css.content);
+  if (!content.includes('[style*="--veave-box"]')) content += `\n${MEASURED_BOX_CSS}`;
+  if (!/\.veave-fallback\s*\{[^}]*overflow-x:\s*clip/.test(content)) content += '\n.veave-fallback { overflow-x: clip; }';
+  return content === css.content ? files : files.map((file) => (file === css ? { ...file, content } : file));
+}
+const STYLED_BASE_CSS = `\n/* Rebuilt pages use the site's own CSS (src/styles/captured-site.css) */${RESTORE_BROWSER_DEFAULTS}.veave-fallback { overflow-wrap: anywhere; position: relative; isolation: isolate; overflow-x: clip; }\n@media (min-width: 1024px) { .veave-fallback [style*="--veave-box"] { min-height: var(--veave-box); } }\n.veave-fallback img, .veave-fallback video { max-width: 100%; }\n/* a gallery tile gets its height from its picture's aspect box (padding-bottom); the height measured at capture time must not be added to it */\n.veave-fallback .cx-gallery-grid-item, .veave-fallback .cx-gallery-grid-item-wrapper, .veave-fallback .cx-gallery-grid-item-wrapper img { min-height: 0 !important; }\n`;
 
 // <html class="..."> and <body class="..."> carry state the site's CSS keys on (body.home, html.js ...). They live on the wrapper.
 function rootClasses(html) {
@@ -282,7 +292,9 @@ function capturedHtmlOf(page) {
 /** Gives image containers back the height they had on the source page (see data-veave-h in the capture) as a minimum. */
 function applyMeasuredBoxes(html) {
   return String(html).replace(/<([a-z][a-z0-9]*)\b[^>]*\bdata-veave-h=["'](\d+)["'][^>]*>/gi, (tag, name, height) => {
-    const rule = `--veave-box:${Math.min(Number(height), 5000)}px;min-height:${Math.min(Number(height), 5000)}px;`;
+    // Only the measurement is stored; the desktop-only min-height rule in STYLED_BASE_CSS applies it. A height measured on a wide screen
+    // as an inline min-height also stretched pictures and frames on phones.
+    const rule = `--veave-box:${Math.min(Number(height), 5000)}px;`;
     return /\sstyle=(["'])/i.test(tag)
       ? tag.replace(/\sstyle=(["'])/i, (match, quote) => ` style=${quote}${rule}`)
       : tag.replace(new RegExp(`<${name}\\b`, 'i'), `<${name} style="${rule}"`);
@@ -417,6 +429,7 @@ function buildCapturedRoute(files, page, { localize = (html) => html, assets = [
   const css = next.find((file) => file.path === 'src/index.css');
   if (css && !String(css.content).includes('.veave-fallback')) next = next.map((file) => (file === css ? { ...file, content: `${css.content}\n${baseCss}` } : file));
   else if (!css) next = [...next, { path: 'src/index.css', content: baseCss, language: 'css', encoding: 'utf8' }];
+  next = upgradeBaseCss(next);
   return { files: next, applied: true, componentPath, created: !existing, styled: Boolean(siteCss), unrecovered };
 }
 
@@ -895,6 +908,7 @@ function overrideRoutes(files, pages, routes, { localize = (html) => html, asset
   const css = working.find((file) => file.path === 'src/index.css');
   if (css && !String(css.content).includes('.veave-fallback')) working = working.map((file) => (file === css ? { ...file, content: `${css.content}\n${baseCss}` } : file));
   else if (!css) working = [...working, { path: 'src/index.css', content: baseCss, language: 'css', encoding: 'utf8' }];
+  working = upgradeBaseCss(working);
   const layer = installRouteLayer(working, { routes: allRoutes, originUrl, overrides });
   if (!layer.files.some((file) => file.path === CURRENT_PATH_FILE)) layer.files.push({ path: CURRENT_PATH_FILE, content: CURRENT_PATH_SOURCE, language: 'javascript', encoding: 'utf8' });
   return { files: layer.files, report };

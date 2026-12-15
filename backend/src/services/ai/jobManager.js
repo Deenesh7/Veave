@@ -3264,7 +3264,7 @@ class JobManager {
           verifyContent: sourceRefreshService.verifyExpectedOutcome,
           inspectContent: inspectRenderedPage,
           render: (files, options) => inspectRenderedPreview(files, { signal: validationController.signal, ...options }),
-          routing: knownRoutes.length > 1 ? (files) => routingValidation.validateRouting({ files, routes: knownRoutes.filter((route) => route !== '/').slice(0, 60).map((route) => (recloned && sourceRefresh && route === sourceRefresh.routePath ? { path: route, expectedTextLength: realMainTextLength(sourceRefresh.page) } : { path: route })), render: (f, o) => inspectRenderedPreview(f, { signal: validationController.signal, ...o }), signal: validationController.signal }) : null,
+          routing: knownRoutes.length > 1 ? (files) => routingValidation.validateRouting({ files, routes: knownRoutes.filter((route) => route !== '/' && hasRouteDefinition(files, route)).slice(0, 60).map((route) => (recloned && sourceRefresh && route === sourceRefresh.routePath ? { path: route, expectedTextLength: realMainTextLength(sourceRefresh.page) } : { path: route })), render: (f, o) => inspectRenderedPreview(f, { signal: validationController.signal, ...o }), signal: validationController.signal }) : null,
           reference, repair,
           rebuild: async (files) => { const next = await this.validateCandidate(files, validationOptions); validated = next; return next.files; },
           fidelity: fidelityAudit, onState: setState, signal: validationController.signal, config: visualConfig,
