@@ -37,7 +37,7 @@ async function createBranch({ user, siteId, versionId, name }) {
     });
     created.site = await TemplateSite.create({
       userId: main.userId, name: `${main.name} - ${branchName}`, category: main.category, templateId: main.templateId, templateVersion: main.templateVersion, projectId: created.project._id,
-      description: `Branch of ${main.name}`, thumbnailUrl: main.thumbnailUrl, revision: 1, brief: version.brief || '', plan: version.plan || null,
+      description: `Branch of ${main.name}`, thumbnailUrl: main.thumbnailUrl, favicon: main.favicon || null, revision: 1, brief: version.brief || '', plan: version.plan || null,
       branchOf: { siteId: String(main._id), versionId: String(version._id), versionNumber: version.number, versionName: version.name, name: branchName, mainName: main.name }
     });
     const hydrated = await hydrateFiles(files.filter((file) => file.encoding !== 'base64'));

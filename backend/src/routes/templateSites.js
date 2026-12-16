@@ -22,6 +22,11 @@ const singleDocument = (req, res, next) => documentUpload.single('document')(req
   const tooBig = error.code === 'LIMIT_FILE_SIZE';
   return res.status(tooBig ? 413 : 400).json({ success: false, error: { message: tooBig ? `The document is too large (the limit is ${Math.round(DOCUMENT_LIMIT / 1048576)} MB).` : 'The upload could not be read.', statusCode: tooBig ? 413 : 400 } });
 });
+const singleFavicon = (req, res, next) => upload.single('favicon')(req, res, (error) => {
+  if (!error) return next();
+  const tooBig = error.code === 'LIMIT_FILE_SIZE';
+  return res.status(tooBig ? 413 : 400).json({ success: false, error: { message: tooBig ? 'The icon is too large (the limit is 5 MB).' : 'The upload could not be read.', statusCode: tooBig ? 413 : 400 } });
+});
 const singlePhoto = (req, res, next) => upload.single('photo')(req, res, (error) => {
   if (!error) return next();
   const tooBig = error.code === 'LIMIT_FILE_SIZE';
@@ -113,6 +118,9 @@ sites.post('/:siteId/images/:imageId/enhancement', controller.chooseEnhancement)
 sites.get('/:siteId/images/:imageId/file', controller.imageFile);
 sites.post('/:siteId/images/generate', aiLimiter, controller.generateImageFromPrompt);
 sites.post('/:siteId/images/swap', controller.swapImage);
+sites.get('/:siteId/favicon', controller.getFavicon);
+sites.post('/:siteId/favicon', controller.setFavicon);
+sites.post('/:siteId/favicon/upload', uploadLimiter, singleFavicon, controller.uploadFavicon);
 sites.post('/:siteId/images/remove', controller.removePicture);
 sites.patch('/:siteId/images/:imageId', controller.updateImage);
 sites.delete('/:siteId/images/:imageId', controller.deleteImage);

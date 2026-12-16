@@ -34,7 +34,7 @@ const EXAMPLES = {
 const placeholderFor = (template) => template?.scratch ? 'e.g. "Create a modern engineering college website with admissions, departments, faculty, campus facilities, placements, events and contact information."' : `${EXAMPLES[template?.id] || `A ${String(template?.category || 'business').toLowerCase()} website.`} Or describe any other kind of website, e.g. "A modern engineering college with departments, admissions and placements."`;
 
 // One card shell for every design in the strip: same size, padding, radius, gap and selection badge.
-const CARD = 'group relative flex h-[76px] w-full shrink-0 items-center gap-3 rounded-lg border p-2 text-left transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5E7B5F]';
+const CARD = 'group relative flex min-h-[76px] w-full shrink-0 items-center gap-3 rounded-lg border p-2 text-left transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5E7B5F]';
 const SelectedBadge = () => <span className="absolute -right-1.5 -top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-[#5E7B5F] text-white shadow"><Check className="h-3 w-3" aria-label="Selected" /></span>;
 
 /** The visually distinct "Create from Scratch" card: same shell, dashed green border. */

@@ -1448,7 +1448,8 @@ async function captureWebsite(sourceUrl, { signal, maxRoutes, onlyRoutes = null,
     })));
     const sitemapLinks = await discoverSitemapLinks(page, origin);
     const allInitialLinks = [...discovered, ...sitemapLinks];
-    let queueCapacity = crawlLimit + RESERVE_ROUTES;
+    const reserveRoutes = Math.min(RESERVE_ROUTES, Math.max(2, Math.ceil(crawlLimit / 2)));
+    let queueCapacity = crawlLimit + reserveRoutes;
     // robots.txt Disallow rules (User-agent: *) are respected: such routes are not crawled, only reported.
     let robotsRules = null;
     try {
@@ -1839,12 +1840,12 @@ async function captureWebsite(sourceUrl, { signal, maxRoutes, onlyRoutes = null,
       signal?.throwIfAborted();
       const wanted = crawlLimit - capturedCount();
       // Bounded effort: pages that keep failing must not pull in the whole site. Deferred routes stay listed as unexplored.
-      const attemptCeiling = crawlLimit * 2 + RESERVE_ROUTES;
+      const attemptCeiling = crawlLimit + reserveRoutes * 2;
       if (crawlExpired() || wanted <= 0 || deferredRoutes.size === 0 || routeQueue.length >= attemptCeiling) break;
       const batch = [...deferredRoutes.values()]
         .filter((item) => !queuedRoutes.has(item.route))
         .sort((a, b) => (a.priority ?? 6) - (b.priority ?? 6))
-        .slice(0, Math.min(wanted + RESERVE_ROUTES, attemptCeiling - routeQueue.length));
+        .slice(0, Math.min(wanted + reserveRoutes, attemptCeiling - routeQueue.length));
       if (!batch.length) break;
       queueCapacity += batch.length;
       for (const item of batch) {

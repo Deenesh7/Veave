@@ -23,6 +23,8 @@ const templateSiteSchema = new mongoose.Schema({
   typography: { type: mongoose.Schema.Types.Mixed, default: null },
   // The whole theme chosen before creation: { typography, colors, appearance }; null = the template's own. Written into the site's files as one managed block.
   theme: { type: mongoose.Schema.Types.Mixed, default: null },
+  // The site icon (favicon): { kind, version, source, sizes, themeColor, updatedAt }. The icon files themselves live in the site's files (public/).
+  favicon: { type: mongoose.Schema.Types.Mixed, default: null },
   // Thumbnail: the template's preview image until the site has its own.
   thumbnailUrl: { type: String, default: '' },
   status: { type: String, enum: ['active', 'archived'], default: 'active' },

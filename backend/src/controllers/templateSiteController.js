@@ -7,6 +7,7 @@ const logger = require('../utils/logger');
 const TemplateRevision = require('../models/TemplateRevision');
 const uploads = require('../services/templateSites/templateUploadService');
 const assets = require('../services/templateSites/templateAssetService');
+const favicons = require('../services/templateSites/templateFaviconService');
 const enhancements = require('../services/templateSites/templateEnhancementService');
 const imageEnhancer = require('../services/templateSites/templateImageEnhancer');
 const versionService = require('../services/templateSites/templateVersionService');
@@ -293,6 +294,18 @@ exports.generateImageFromPrompt = wrap(async (req, res) => {
 exports.swapImage = wrap(async (req, res) => {
   const result = await assets.swapImageReference({ user: req.user, siteId: req.params.siteId, fromPath: req.body?.fromPath, imageId: req.body?.imageId });
   send(res, result);
+});
+
+exports.setFavicon = wrap(async (req, res) => {
+  send(res, await favicons.setFromLibrary({ user: req.user, siteId: req.params.siteId, imageId: req.body?.imageId }));
+});
+
+exports.uploadFavicon = wrap(async (req, res) => {
+  send(res, await favicons.setFromUpload({ user: req.user, siteId: req.params.siteId, buffer: req.file?.buffer, originalName: req.file?.originalname || 'favicon' }));
+});
+
+exports.getFavicon = wrap(async (req, res) => {
+  send(res, await favicons.describe({ user: req.user, siteId: req.params.siteId }));
 });
 
 exports.removePicture = wrap(async (req, res) => {

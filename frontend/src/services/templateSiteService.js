@@ -77,6 +77,14 @@ export const templateSiteService = {
   listImages: (siteId) => api.get(`/template-sites/${siteId}/images`),
   updateImage: (siteId, imageId, data) => api.patch(`/template-sites/${siteId}/images/${imageId}`, data),
   deleteImage: (siteId, imageId, { force = false } = {}) => api.delete(`/template-sites/${siteId}/images/${imageId}`, { params: force ? { force: true } : undefined }),
+  // The favicon: a library picture, or an icon file (.ico, .svg, .png, .jpg, .webp) sent straight to the site.
+  getFavicon: (siteId) => api.get(`/template-sites/${siteId}/favicon`),
+  setFavicon: (siteId, imageId) => api.post(`/template-sites/${siteId}/favicon`, { imageId }, { timeout: 60000 }),
+  uploadFavicon: (siteId, file) => {
+    const form = new FormData();
+    form.append('favicon', file);
+    return api.post(`/template-sites/${siteId}/favicon/upload`, form, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 60000 });
+  },
   swapImage: (siteId, fromPath, imageId) => api.post(`/template-sites/${siteId}/images/swap`, { fromPath, imageId }, { timeout: 60000 }),
   removePicture: (siteId, fromPath) => api.post(`/template-sites/${siteId}/images/remove`, { fromPath }, { timeout: 60000 }),
   replaceImage: (siteId, imageId, file, { onProgress } = {}) => {

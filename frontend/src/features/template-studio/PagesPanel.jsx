@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Plus, Pencil, Trash2, Check, X, ArrowUp, ArrowDown, GripVertical, ChevronsLeft, ChevronsRight, RotateCcw } from 'lucide-react';
 import { useTemplateStudioStore } from '../../store/templateStudioStore';
+import FaviconButton from './FaviconButton';
 import WebsiteGeneration, { GenerationBadge, stateOfPage } from './WebsiteGeneration';
 import { PanelHeader, EmptyState, IconButton, Spinner, ConfirmModal, GhostButton, PrimaryButton, inputClass, ink, muted, line } from './ui';
 
@@ -57,7 +58,7 @@ export default function PagesPanel({ className = '' }) {
       </aside>
     ) : null}
     <section aria-label="Pages" className={`${className} ${collapsed ? 'lg:!hidden' : ''} w-full shrink-0 flex-col border-r ${line} bg-[#FBF9F4] lg:w-64`}>
-      <PanelHeader title="Pages" count={site ? pages.length : undefined} action={<div className="flex items-center">{site ? <IconButton label="Add a page" onClick={() => setAdding((value) => !value)}><Plus className="h-4 w-4" /></IconButton> : null}<IconButton label="Hide Pages" className="hidden lg:block" onClick={() => setCollapsed(true)}><ChevronsLeft className="h-4 w-4" /></IconButton></div>} />
+      <PanelHeader title="Pages" count={site ? pages.length : undefined} action={<div className="flex items-center">{site ? <FaviconButton disabled={Boolean(running)} /> : null}{site ? <IconButton label="Add a page" onClick={() => setAdding((value) => !value)}><Plus className="h-4 w-4" /></IconButton> : null}<IconButton label="Hide Pages" className="hidden lg:block" onClick={() => setCollapsed(true)}><ChevronsLeft className="h-4 w-4" /></IconButton></div>} />
       <WebsiteGeneration />
       <div className="min-h-0 flex-1 overflow-y-auto">
         {adding ? (

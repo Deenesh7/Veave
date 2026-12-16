@@ -1022,7 +1022,7 @@ class JobManager {
           canonicalUrl: cloneCapture.canonicalUrl,
           capturedAt: cloneCapture.capturedAt,
           generationModel: model,
-          routes: cloneCapture.pages.map(({ path, title }) => ({ path, title })),
+          routes: cloneCapture.pages.filter((page) => page.captureStatus === 'captured').map(({ path, title }) => ({ path, title })),
           assetCount: cloneCapture.assets.length,
           assetQueueLength: cloneCapture.assetQueue.length,
           assetDiscovery: cloneCapture.assetDiscovery,
@@ -2862,7 +2862,7 @@ class JobManager {
           await saveJob();
           const routeSpecs = routedPages.map((page) => ({ path: page.path, expectedHeading: getExpectedPageHeading(page), expectedTextLength: capturedTextLength(page) }));
           const render = (files, options) => inspectRenderedPreview(files, { signal: validationController.signal, ...options });
-          const runRouting = (files) => routingValidation.validateRouting({ files, routes: routeSpecs, render, signal: validationController.signal,
+          const runRouting = (files) => routingValidation.validateRouting({ files, routes: routeSpecs, render, signal: validationController.signal, maxRoutes: routeSpecs.length + 1,
             clickThrough: routingValidation.makeClickThrough(inspectRenderedPreview, { signal: validationController.signal }) });
           const repairsApplied = [];
           // One simple, uniform way to route: every page reads the current path from one helper and App follows page changes,
