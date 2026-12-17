@@ -522,13 +522,15 @@ const attrText = (value) => (!value ? undefined : value.type === 'StringLiteral'
  * One copy's value of an attribute, written as { "b1": "new" }[veaveAt] ?? "original": the other copies keep the original and
  * the component stays reusable. A second edit of the same copy updates its entry; clearing the last entry restores the plain value.
  */
-function itemAttrEdit(ctx, plan, name, raw, item) {
+function itemAttrEdit(ctx, plan, name, changes) {
+  // Several copies of the same element changed in one save: all of them go into the one table, in the order they were made.
+  const item = changes[0].item;
+  if (changes.some((entry) => entry.item.expr !== item.expr)) throw new ValidationError(`The copies of this element are told apart in different ways, so their ${name} cannot be changed in one save. Save one of them first.`);
   const { node, path } = plan;
   const content = ctx.text(path);
   const opening = node.openingElement;
   const attr = opening.attributes.find((entry) => entry.type === 'JSXAttribute' && entry.name.name === name);
-  const remove = raw === null || raw === '';
-  if (!remove) attributeValue(raw);
+  changes.forEach((entry) => { if (entry.raw !== null && entry.raw !== '') attributeValue(entry.raw); });
   let table = {};
   let fallback = null;
   if (attr) {
@@ -536,14 +538,19 @@ function itemAttrEdit(ctx, plan, name, raw, item) {
     else {
       const e = attr.value?.expression;
       const lookup = e?.type === 'LogicalExpression' && e.operator === '??' ? e.left : null;
-      if (!lookup || lookup.type !== 'MemberExpression' || !lookup.computed || lookup.object.type !== 'ObjectExpression' || content.slice(lookup.property.start, lookup.property.end) !== item.expr) {
-        throw resolver.ambiguous(`The ${name} of this element is calculated by the code, so it cannot be changed for one copy alone.`);
+      if (lookup && lookup.type === 'MemberExpression' && lookup.computed && lookup.object.type === 'ObjectExpression' && content.slice(lookup.property.start, lookup.property.end) === item.expr) {
+        lookup.object.properties.forEach((prop) => { table[prop.key.value] = content.slice(prop.value.start, prop.value.end); });
+        fallback = content.slice(e.right.start, e.right.end);
+      } else {
+        // The value is worked out by the code (a prop, a variable, a helper, an expression): it stays exactly as it is for every other copy
+        // and becomes the fallback of this copy's own entry. The copy gets its value from the table, the code is not replaced or removed.
+        const original = e ? content.slice(e.start, e.end) : null;
+        if (!original || /[\r\n]\s*\/\/|\/\*/.test(original)) throw resolver.ambiguous(`The ${name} of this element is calculated by the code in a way that cannot be kept next to a value for this copy alone.`);
+        fallback = /^[\w$.]+$/.test(original) ? original : `(${original})`;
       }
-      lookup.object.properties.forEach((prop) => { table[prop.key.value] = content.slice(prop.value.start, prop.value.end); });
-      fallback = content.slice(e.right.start, e.right.end);
     }
   }
-  if (remove) delete table[item.key]; else table[item.key] = JSON.stringify(String(raw));
+  changes.forEach((entry) => { if (entry.raw === null || entry.raw === '') delete table[entry.item.key]; else table[entry.item.key] = JSON.stringify(String(entry.raw)); });
   const start = attr ? attr.start : (opening.attributes.length ? opening.attributes[opening.attributes.length - 1].end : opening.name.end);
   const end = attr ? attr.end : start;
   const lead = attr ? '' : ' ';
@@ -564,7 +571,7 @@ function attributeEdits(ctx, plan, params) {
   Object.entries(plan.attrs).forEach(([name, raw]) => {
     if (plan.itemAttrs?.[name]) {
       if (!ATTRIBUTES.has(name)) throw new ValidationError(`The attribute “${String(name).slice(0, 40)}” cannot be changed here.`);
-      edits.push(itemAttrEdit(ctx, plan, name, raw, plan.itemAttrs[name]));
+      edits.push(itemAttrEdit(ctx, plan, name, plan.itemAttrs[name]));
       return;
     }
     if (!ATTRIBUTES.has(name)) throw new ValidationError(`The attribute “${String(name).slice(0, 40)}” cannot be changed here.`);
@@ -1333,7 +1340,7 @@ function applyElementOps(files, page, ops, { otherPages = [], acceptShared = fal
           const item = itemOf(ctx, copies, locate, ref, hit);
           if (!item) throw resolver.sharedTemplate('Which copy of this element was selected cannot be told, so the change would reach every copy. Choose to change all instances, or select the element again.', { target: where });
           plan.itemAttrs = plan.itemAttrs || {};
-          Object.keys(attrs).forEach((name) => { plan.itemAttrs[name] = item; });
+          Object.keys(attrs).forEach((name) => { (plan.itemAttrs[name] = plan.itemAttrs[name] || []).push({ item, raw: attrs[name] }); });
         }
       }
       plans.set(key, plan);

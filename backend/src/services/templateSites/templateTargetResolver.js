@@ -236,8 +236,12 @@ function resolveTarget(ctx, { ref, operation, scope, page, attrs = null }) {
     const names = Object.keys(attrs || {});
     const bound = names.map((name) => bindingFor(ctx, hit, name)).filter(Boolean);
     if (bound.length) {
-      if (bound.some((item) => item.problem)) return unclear(bound.find((item) => item.problem).problem, { target });
-      target.change = 'data';
+      if (bound.some((item) => item.problem)) {
+        // The value comes from the list's data through code that cannot be followed to one field: this item gets a value of its own
+        // beside the code (see itemAttrEdit); the value the code works out stays for every other item. Not for "all items".
+        if (repeated && mode === 'single-instance') target.change = 'item-override';
+        else return unclear(bound.find((item) => item.problem).problem, { target });
+      } else target.change = 'data';
     } else if (repeated && mode === 'single-instance' && names.length) {
       target.change = 'item-override';
     }

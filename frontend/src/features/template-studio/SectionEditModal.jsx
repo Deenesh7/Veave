@@ -901,8 +901,26 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   // pointer, and the next drag would grab a different element than the one that was clicked.
   const saveState = saving || working || applying || refreshing ? 'saving' : problems.length ? 'failed' : (elementOps.length || changed.length || links.length || bgPending !== null || prompt.trim() || chosenPhotos.length ? 'unsaved' : 'saved');
 
+  // What the owner changed by hand in this window, in words, for the AI: it must keep all of it (it is written just before the AI runs).
+  const manualSummary = () => {
+    const where = (ref) => `<${ref?.tag || 'element'}>${ref?.line ? ` at line ${ref.line}` : ''}`;
+    const lines = [];
+    elementOps.forEach((op) => {
+      if (op.op === 'style') lines.push(`${where(op.ref)} style ${Object.entries(op.styles || {}).map(([name, value]) => `${name}: ${value === null ? '(removed)' : value}`).join('; ')}${op.breakpoint ? ` (${op.breakpoint})` : ''}`);
+      else if (op.op === 'attr') lines.push(`${where(op.ref)} ${Object.entries(op.attrs || {}).map(([name, value]) => `${name}=${value === null ? '(removed)' : String(value).slice(0, 80)}`).join(', ')}`);
+      else if (op.op === 'link') lines.push(`${where(op.ref)} ${op.url ? `linked to ${op.url}` : 'link removed'}`);
+      else if (op.op === 'delete') lines.push(`${where(op.ref)} deleted`);
+      else if (op.op === 'insert') lines.push(`a new ${op.kind || 'element'} added ${op.placement || 'after'} ${where(op.ref)}`);
+      else if (['reorder', 'moveTo', 'move', 'duplicate'].includes(op.op)) lines.push(`${where(op.ref)} ${op.op === 'duplicate' ? 'copied' : 'moved'}`);
+    });
+    links.forEach((link) => lines.push(`the words "${(link.part || link.old || '').slice(0, 40)}" ${link.remove ? 'unlinked' : `linked to ${link.url}`}`));
+    if (bgPending !== null) lines.push(bgPending.length ? `the section background set (${bgPending.length} item${bgPending.length === 1 ? '' : 's'})` : 'the section background removed');
+    return lines.length ? `${lines.slice(0, 14).map((line) => `- ${line}`).join('\n')}${lines.length > 14 ? `\n- …and ${lines.length - 14} more` : ''}` : '';
+  };
+
   const save = async (acceptShared = false) => {
     if (!canSave) return;
+    const handMade = manualSummary();
     setSaving(true);
     setProblems([]);
     const { saved, failed, opsSaved, shared } = await persistManual({ acceptShared });
@@ -912,8 +930,9 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     if (text) {
       const lead = payload.chrome ? `In the website's ${payload.chrome === 'footer' ? 'footer' : 'header'} (the site-wide component shown on the pages, not a page section): ` : match ? `In section ${pad(match.number)} ("${String(title).replace(/"/g, "'")}"): ` : `In the section "${String(title).replace(/"/g, "'")}": `;
       const notes = saved.length ? `\n\n(The owner already typed these changes into this section by hand. Keep them exactly as written (a deleted text stays deleted): ${saved.map((item) => (item.next ? `"${item.old}" became "${item.next}"` : `"${item.old}" was deleted`)).join('; ')}.)` : '';
+      const handNotes = handMade ? `\n\n(The owner also changed these things by hand in this section; they are already in the code you are given. Keep every one of them exactly as it is unless the instruction is about that very thing, and change only what is asked:\n${handMade})` : '';
       const focus = aiTargets.length ? ` (about ${aiTargets.length === 1 ? 'this element' : 'these elements'} the owner selected in this section: ${aiTargets.map((item) => `<${item.tag}>${item.label ? ` "${item.label.replace(/"/g, "'")}"` : ''}`).join(', ')}; change only ${aiTargets.length === 1 ? 'it' : 'them'} unless told otherwise)` : '';
-      const head = `${lead}${text}${focus}${notes}`.slice(0, MAX_TEXT - 300);
+      const head = `${lead}${text}${focus}${notes}${handNotes}`.slice(0, MAX_TEXT - 300);
       // What the section shows NOW: after an earlier AI change in this pop-up that is the new markup, not the one it opened with.
       const outline = sectionOutline(current.html, saved, Math.max(0, Math.min(1800, MAX_TEXT - head.length - 200)));
       const context = outline ? `\n\nSECTION CONTENT (what the visitor sees in this section right now, with the typed changes applied; for reference, change only what the instruction asks):\n${outline}` : '';

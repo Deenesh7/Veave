@@ -18,6 +18,7 @@ const ASPECT_TOLERANCE = 0.08;     // the model may differ from the original's s
 const MIN_SIMILARITY = 0.55;       // structure correlation with the original: an unrelated picture fails
 const MAX_SIDE = 2560;
 const MAX_OUTPUT_BYTES = 25 * 1024 * 1024;
+const MAX_INPUT_PIXELS = 120 * 1000 * 1000; // a picture larger than this is refused before it is decoded (memory)
 
 /** A failure with a code the app can act on (and a message a person can read). */
 class EnhanceError extends Error {
@@ -50,7 +51,10 @@ function providerError(error) {
   if (status === 429) return new EnhanceError('RATE_LIMIT', 'The AI service is busy right now. Try again in a minute.');
   if (status === 402) return new EnhanceError('PROVIDER_CREDITS', 'The AI service has run out of credit. Please contact support.', { retryable: false });
   if (status === 401 || status === 403) return new EnhanceError('PROVIDER_AUTH', 'The AI service is not set up correctly. Please contact support.', { retryable: false });
-  if (status === 400 || status === 404) return new EnhanceError('PROVIDER_REJECTED', `The AI could not process this photo${detail ? `: ${String(detail).slice(0, 300)}` : '.'}`);
+  if (status === 400 || status === 404) {
+    logger.warn(`The AI service rejected a photo (${status}): ${String(detail).slice(0, 400)}`);
+    return new EnhanceError('PROVIDER_REJECTED', 'The AI could not process this photo. Your original is untouched. Try again, or use another picture.');
+  }
   if (status >= 500) return new EnhanceError('PROVIDER_ERROR', 'The AI service had a problem. Try again.');
   if (!error?.response) return new EnhanceError('NETWORK', 'The connection to the AI service was interrupted. Try again.');
   return new EnhanceError('PROVIDER_ERROR', 'The AI enhancement failed. Try again.');
@@ -66,26 +70,41 @@ const SEND_MAX_SIDE = Number.parseInt(process.env.IMAGE_ENHANCE_SEND_SIDE, 10) |
  */
 async function prepareOriginal(original) {
   let meta;
-  try { meta = await sharp(original.buffer).metadata(); } catch { return { sent: original.buffer, sentMime: original.mime, oriented: original.buffer, width: original.width, height: original.height }; }
+  try { meta = await sharp(original.buffer, { limitInputPixels: MAX_INPUT_PIXELS }).metadata(); } catch (error) {
+    logger.warn(`The photo could not be read for enhancement: ${error.message}`);
+    throw new EnhanceError('UNREADABLE', 'This picture could not be read, so it cannot be enhanced. Your original is untouched. Try another picture.', { retryable: false });
+  }
   const turned = meta.orientation && meta.orientation !== 1;
   const width = meta.orientation >= 5 ? meta.height : meta.width;
   const height = meta.orientation >= 5 ? meta.width : meta.height;
-  const family = original.mime === 'image/png' ? 'png' : 'jpeg';
+  const family = meta.format === 'png' ? 'png' : 'jpeg';
   const encode = (image) => (family === 'png' ? image.png() : image.jpeg({ quality: 95 }));
-  const oriented = turned ? await encode(sharp(original.buffer).rotate()).toBuffer() : original.buffer;
-  const orientedMime = turned ? `image/${family}` : original.mime;
-  // What the model receives is always an ordinary 8-bit sRGB picture, whatever the file was: image services refuse grayscale, CMYK,
-  // 16-bit, animated and other special files ("only RGB, RGBA and palette-based GIF images are supported"). A picture with see-through
-  // parts stays a PNG with its transparency; everything else is a JPEG.
+  let oriented = original.buffer;
+  try { if (turned) oriented = await encode(sharp(original.buffer, { limitInputPixels: MAX_INPUT_PIXELS }).rotate()).toBuffer(); } catch (error) {
+    logger.warn(`The photo could not be turned upright for enhancement: ${error.message}`);
+    throw new EnhanceError('UNREADABLE', 'This picture could not be read, so it cannot be enhanced. Your original is untouched. Try another picture.', { retryable: false });
+  }
+  // What the model receives is always an ordinary 8-bit sRGB picture, whatever the file was. Image services refuse grayscale, CMYK,
+  // 16-bit, palette (indexed) PNGs, animated and other special files ("only RGB, RGBA and palette-based GIF images are supported").
+  // A picture with see-through parts stays a PNG with its transparency; everything else is a JPEG. The original is never touched:
+  // this is a temporary copy, and its type is the type of the bytes in it (not what the upload was called).
   const longest = Math.max(width, height);
-  // A plain 8-bit sRGB JPEG or PNG that is upright and not too large goes as it is (nothing is re-encoded, so nothing is lost).
-  const plain = ['jpeg', 'png'].includes(meta.format) && meta.space === 'srgb' && meta.depth === 'uchar' && [3, 4].includes(meta.channels) && !turned && !(meta.pages > 1) && longest <= SEND_MAX_SIDE;
-  if (plain) return { sent: original.buffer, sentMime: original.mime, oriented, width, height };
-  let pipeline = sharp(original.buffer, { animated: false }).rotate().toColourspace('srgb');
-  if (longest > SEND_MAX_SIDE) pipeline = pipeline.resize({ width: width >= height ? SEND_MAX_SIDE : undefined, height: height > width ? SEND_MAX_SIDE : undefined, fit: 'inside' });
-  const keepsAlpha = Boolean(meta.hasAlpha);
-  const sent = await (keepsAlpha ? pipeline.ensureAlpha().png() : pipeline.removeAlpha().jpeg({ quality: 95 })).toBuffer();
-  return { sent, sentMime: keepsAlpha ? 'image/png' : 'image/jpeg', oriented, width, height };
+  const plain = ['jpeg', 'png'].includes(meta.format) && meta.space === 'srgb' && meta.depth === 'uchar' && [3, 4].includes(meta.channels)
+    && !meta.paletteBitDepth && !turned && !(meta.pages > 1) && longest <= SEND_MAX_SIDE;
+  if (plain) return { sent: original.buffer, sentMime: `image/${meta.format}`, oriented, width, height };
+  try {
+    let pipeline = sharp(original.buffer, { animated: false, limitInputPixels: MAX_INPUT_PIXELS }).rotate().toColourspace('srgb');
+    if (longest > SEND_MAX_SIDE) pipeline = pipeline.resize({ width: width >= height ? SEND_MAX_SIDE : undefined, height: height > width ? SEND_MAX_SIDE : undefined, fit: 'inside' });
+    const keepsAlpha = Boolean(meta.hasAlpha);
+    const sent = await (keepsAlpha ? pipeline.ensureAlpha().png({ palette: false }) : pipeline.removeAlpha().jpeg({ quality: 95 })).toBuffer();
+    // Checked before it is sent: a real 8-bit RGB / RGBA picture whose type matches its bytes.
+    const check = await sharp(sent).metadata();
+    if (!['jpeg', 'png'].includes(check.format) || check.space !== 'srgb' || check.depth !== 'uchar' || ![3, 4].includes(check.channels) || check.paletteBitDepth) throw new Error(`the converted picture is ${check.format} ${check.space} ${check.channels} channels`);
+    return { sent, sentMime: `image/${check.format}`, oriented, width, height };
+  } catch (error) {
+    logger.warn(`The photo could not be converted for enhancement: ${error.message}`);
+    throw new EnhanceError('UNREADABLE', 'This picture could not be prepared for the AI. Your original is untouched. Try another picture.', { retryable: false });
+  }
 }
 
 const fallbackModel = () => { const value = String(process.env.IMAGE_ENHANCE_FALLBACK_MODEL ?? 'openai/gpt-image-2.6-flare').trim(); return value && value !== model() ? value : ''; };
