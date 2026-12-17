@@ -4,6 +4,7 @@
  *  - what a change touched is recorded as before/after pairs for the revision history,
  *  - a change that introduces a syntax, import or export error is refused before anything is written.
  */
+const crypto = require('crypto');
 const Project = require('../../models/Project');
 const generationPipeline = require('../ai/generationPipeline');
 const { loadSiteFiles } = require('./templateSiteService');
@@ -42,6 +43,19 @@ function diffFiles(before, after) {
     previous.push({ path: file.path, content: file.encoding === 'base64' ? '' : file.content, language: file.language || 'plaintext', deleted: false });
   }
   return { changed, previous };
+}
+
+/**
+ * A fingerprint of the site's source (every file that is not binary). Uploading or enhancing a picture adds a binary file and moves the
+ * project revision, but not this fingerprint: only a change to the code itself does. An editor session compares against it, so its own
+ * picture uploads are not mistaken for somebody else's edit, while a real change to the code still is.
+ */
+function sourceRevisionOf(files) {
+  const hash = crypto.createHash('sha1');
+  [...files].filter((file) => file.encoding !== 'base64' && file.language !== 'binary' && typeof file.content === 'string')
+    .sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0))
+    .forEach((file) => { hash.update(file.path); hash.update('\0'); hash.update(file.content); hash.update('\0'); });
+  return hash.digest('hex');
 }
 
 /** Loads the files together with the project revision they were read at. */
@@ -84,4 +98,4 @@ async function rollbackSite(site, files, writtenRevision) {
   return Boolean(saved);
 }
 
-module.exports = { BLOCKING, newProblems, assertNoNewProblems, diffFiles, readSite, writeSite, rollbackSite };
+module.exports = { sourceRevisionOf, BLOCKING, newProblems, assertNoNewProblems, diffFiles, readSite, writeSite, rollbackSite };

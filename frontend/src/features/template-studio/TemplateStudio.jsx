@@ -88,7 +88,7 @@ export default function TemplateStudio() {
         </div>
       ) : null}
       <TemplateImageReview />
-      {publishOpen && site ? <PublishModal site={site} working={working} onClose={() => setPublishOpen(false)} /> : null}
+      {publishOpen && site ? <PublishModal site={site} working={working} onClose={() => { setPublishOpen(false); useTemplateStudioStore.getState().loadSites(); }} /> : null}
       <ConfirmModal
         open={cancelPrompt} danger zClass="z-[70]" busy={Boolean(busy?.cancel)} title="Stop this generation?" confirmLabel="Stop generation"
         message="Your website stays exactly as it is now. Nothing from this run will be saved."

@@ -93,7 +93,7 @@ async function mapPool(items, limit, worker) {
   return results;
 }
 
-const BLOB_CONCURRENCY = Math.max(1, Number.parseInt(process.env.S3_BLOB_CONCURRENCY, 10) || 16);
+const BLOB_CONCURRENCY = Math.max(1, Number.parseInt(process.env.S3_BLOB_CONCURRENCY, 10) || 32);
 
 async function dehydrateFiles(files = []) {
   return mapPool(files, BLOB_CONCURRENCY, async (file) => {
@@ -107,8 +107,44 @@ async function dehydrateFiles(files = []) {
   });
 }
 
+// A stored file is named by the hash of its content, so what a key holds never changes. Files that were read once are kept in memory
+// (most recently used first, up to S3_BLOB_CACHE_MB, default 512), and a file asked for twice at once is fetched once. Opening a site, selecting
+// an element or saving used to download every file of the site from S3 again each time (about 20 seconds for a site with large pictures).
+const CACHE_LIMIT = Math.max(0, Number.parseInt(process.env.S3_BLOB_CACHE_MB, 10) >= 0 ? Number.parseInt(process.env.S3_BLOB_CACHE_MB, 10) : 512) * 1024 * 1024;
+const blobCache = new Map();   // `${bucket}/${key}|${encoding}` -> content string
+const blobFetches = new Map(); // the same key -> the fetch in progress
+let blobCacheBytes = 0;
+
+function remember(cacheKey, content) {
+  if (!CACHE_LIMIT || content.length > CACHE_LIMIT / 4) return;
+  if (blobCache.has(cacheKey)) { blobCacheBytes -= blobCache.get(cacheKey).length; blobCache.delete(cacheKey); }
+  blobCache.set(cacheKey, content);
+  blobCacheBytes += content.length;
+  for (const oldest of blobCache.keys()) {
+    if (blobCacheBytes <= CACHE_LIMIT) break;
+    blobCacheBytes -= blobCache.get(oldest).length;
+    blobCache.delete(oldest);
+  }
+}
+
+function clearBlobCache() { blobCache.clear(); blobFetches.clear(); blobCacheBytes = 0; }
+
 async function hydrateFile(file) {
   if (file?.content || file?.blob?.provider !== 's3') return { ...file };
+  const cacheKey = `${file.blob.bucket}/${file.blob.key}|${file.encoding === 'base64' ? 'b' : 'u'}`;
+  if (blobCache.has(cacheKey)) {
+    const hit = blobCache.get(cacheKey);
+    blobCache.delete(cacheKey); blobCache.set(cacheKey, hit); // most recently used
+    return { ...file, content: hit };
+  }
+  if (!blobFetches.has(cacheKey)) {
+    const fetching = fetchBlob(file).then((content) => { remember(cacheKey, content); return content; }).finally(() => blobFetches.delete(cacheKey));
+    blobFetches.set(cacheKey, fetching);
+  }
+  return { ...file, content: await blobFetches.get(cacheKey) };
+}
+
+async function fetchBlob(file) {
   let result;
   try {
     result = await getClient().send(new GetObjectCommand({ Bucket: file.blob.bucket, Key: file.blob.key }));
@@ -125,7 +161,7 @@ async function hydrateFile(file) {
   const body = await bodyToBuffer(result.Body);
   const sha256 = createHash('sha256').update(body).digest('hex');
   if (file.blob.sha256 && sha256 !== file.blob.sha256) throw new Error(`S3 asset integrity check failed for ${file.path}.`);
-  return { ...file, content: body.toString(file.encoding === 'base64' ? 'base64' : 'utf8') };
+  return body.toString(file.encoding === 'base64' ? 'base64' : 'utf8');
 }
 
 async function hydrateFiles(files = []) {
@@ -168,6 +204,7 @@ async function getJson(blob) {
 
 function setClientForTests(value) {
   client = value;
+  clearBlobCache();
 }
 
 /** Removes an object written with putNamedObject (nothing happens when it is already gone). */

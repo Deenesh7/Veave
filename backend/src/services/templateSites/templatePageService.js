@@ -27,10 +27,14 @@ async function assertNoRunningJob(siteId, pageId = null, exceptJobId = null) {
 }
 
 /** Computes the new files, validates them, writes them. Returns what the caller needs to finish or undo the change. */
-async function changeFiles(site, compute, { expectedRevision } = {}) {
+async function changeFiles(site, compute, { expectedRevision, expectedSourceRevision } = {}) {
   const { files: before, projectRevision } = await store.readSite(site);
-  // The preview was built from an older revision of the project: the identity of what was selected may point at something else now.
-  require('./templateTargetResolver').assertRevision(expectedRevision, projectRevision);
+  // The preview was built from an older version of the code: the identity of what was selected may point at something else now.
+  // An editor session sends the fingerprint of the code it was built from (its own picture uploads do not change it); the plain
+  // project revision is checked only when no fingerprint was sent. The write below is still conditional on the revision just read.
+  const resolverChecks = require('./templateTargetResolver');
+  if (expectedSourceRevision !== undefined && expectedSourceRevision !== null && expectedSourceRevision !== '') resolverChecks.assertSourceRevision(expectedSourceRevision, store.sourceRevisionOf(before));
+  else resolverChecks.assertRevision(expectedRevision, projectRevision);
   const result = compute(before);
   const { changed, previous } = store.diffFiles(before, result.files);
   if (!changed.length) return { before, after: before, changed, previous, written: null, extra: result };

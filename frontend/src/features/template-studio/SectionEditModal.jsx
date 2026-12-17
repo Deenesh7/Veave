@@ -103,7 +103,11 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const [swapPicker, setSwapPicker] = useState(false); // the library opened by Replace on a selected picture
   const [imageEdit, setImageEdit] = useState(null);   // a picture of this section opened with its image button
   const [bgPicker, setBgPicker] = useState(false);     // choosing a picture or video to play behind this section
-  const [bgItems, setBgItems] = useState([]);           // the backgrounds this section has now (several play one after the other)
+  const [bgSaved, setBgSaved] = useState([]);           // the backgrounds this section has in the website now
+  const [bgPending, setBgPending] = useState(null);     // a new list of backgrounds waiting for Save (null: unchanged)
+  const bgItems = bgPending ?? bgSaved;                 // the backgrounds shown (several play one after the other)
+  const [elementLinks, setElementLinks] = useState([]);   // links put on whole elements (picture, icon, button, card…), waiting for Save: [{ elementId, ref, url, newTab }]
+  const [links, setLinks] = useState([]);               // links added or removed on the canvas, waiting for Save: [{ id, part, url, remove, old, source }]
   const [bgBusy, setBgBusy] = useState(false);
   const [reloading, setReloading] = useState(0);       // bumped after a picture was swapped: the section is read again from the rebuilt website
   const [applying, setApplying] = useState(false); // the AI is changing this section; the popup stays open on it until that is done
@@ -113,7 +117,8 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const [log, setLog] = useState({ items: [], at: 0, savedAt: 0 });  // style and attribute changes made in this window: undo/redo position and how many of them are already in the source
   const [history, setHistory] = useState({ past: [], future: [] }); // saved structural edits (move, copy, delete, add): their revision numbers, for undo and redo
   const [moves, setMoves] = useState({ past: [], future: [] });       // reorders already saved (each is { parentSig, from, to }), for undo and redo
-  const [dragEnd, setDragEnd] = useState(null);                       // a drag was released: it is saved at once
+  const [queuedMoves, setQueuedMoves] = useState([]);                 // drag moves shown on the canvas, waiting for Save: [{ op, ref, anchor, container, placement }]
+  const [dragEnd, setDragEnd] = useState(null);                       // a drag was released: it waits for Save with every other change
   const [device, setDevice] = useState('desktop');
   const [tab, setTab] = useState('content');
   const [editScope, setEditScope] = useState('instance');   // 'instance' (default: only the selected element) | 'all' (every instance, confirmed)
@@ -158,7 +163,9 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
 
   // The sandboxed section frame cannot start YouTube, so the pop-up plays it itself, behind the (see-through) frame.
   const youtubeId = bgItems.find((item) => item.kind === 'youtube')?.youtubeId || '';
-  const doc = useMemo(() => buildDocument(current, { youtube: Boolean(youtubeId) }), [current, youtubeId]);
+  // The page itself is only rebuilt for a background that is already saved; a waiting one is drawn into the open page (see previewBackground).
+  const savedYoutubeId = bgSaved.find((item) => item.kind === 'youtube')?.youtubeId || '';
+  const doc = useMemo(() => buildDocument(current, { youtube: Boolean(savedYoutubeId) }), [current, savedYoutubeId]);
 
   useEffect(() => {
     const onMessage = (event) => {
@@ -166,7 +173,8 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       const data = event.data || {};
       if (data.type === 'sec-edit-change') setEdits(Array.isArray(data.edits) ? data.edits.map((item) => ({ id: Number.isInteger(item.id) ? item.id : undefined, old: String(item.old || ''), next: String(item.next || ''), source: cleanSource(item.source) })) : []);
       if (data.type === 'sec-selection') {
-        if (data.part || data.inLink) setLinkSel({ id: data.id, part: String(data.part || '').slice(0, 500), href: String(data.href || ''), inLink: Boolean(data.inLink), old: String(data.old || ''), source: cleanSource(data.source) });
+        if (data.none) { setLinkSel(null); if (linkOpen.current) flashRef.current?.('error', 'Select some text first, then add the link.'); }
+        else if (data.part || data.inLink || data.forced) setLinkSel({ id: data.id, part: String(data.part || '').slice(0, 500), partIndex: Number(data.partIndex) || 0, href: String(data.href || ''), newTab: Boolean(data.newTab), inLink: Boolean(data.inLink), old: String(data.old || ''), source: cleanSource(data.source) });
         else if (!linkOpen.current) setLinkSel(null);
       }
       if (data.type === 'sec-guides' && data.box) setGuideBox(data.box);
@@ -280,7 +288,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
 
   // Closing with changes that were not saved asks first, so nothing typed or styled is lost by accident.
   const [discardAsk, setDiscardAsk] = useState(false);
-  const dirty = edits.some((item) => item.next !== item.old) || log.at !== log.savedAt || deletes.length > 0 || inserts.length > 0;
+  const dirty = edits.some((item) => item.next !== item.old) || log.at !== log.savedAt || deletes.length > 0 || inserts.length > 0 || queuedMoves.length > 0 || links.length > 0 || elementLinks.length > 0 || bgPending !== null;
   // Opens another section of the page in this same window (the page behind is covered, so it cannot be clicked).
   const [switching, setSwitching] = useState(false);
   const switchTo = (at) => {
@@ -350,13 +358,14 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       return found ? (list.find((item) => item.id === found.id) || { id: found.id, name: found.name }) : null;
     } catch { return null; }
   };
+  useEffect(() => { if (ready && bgPending !== null) previewBackground(bgPending); }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
   const [located, setLocated] = useState(null);
   useEffect(() => { if (match?.item) return undefined; let stop = false; findItem().then((item) => { if (!stop) setLocated(item); }); return () => { stop = true; }; }, [match?.item, payload.html]); // eslint-disable-line react-hooks/exhaustive-deps
   const sectionId = match?.item?.id || located?.id;
   useEffect(() => {
     if (!sectionId) return undefined;
     let stop = false;
-    useTemplateStudioStore.getState().getSectionBackground(sectionId).then((items) => { if (!stop) setBgItems(items); });
+    useTemplateStudioStore.getState().getSectionBackground(sectionId).then((items) => { if (!stop) setBgSaved(items); });
     return () => { stop = true; };
   }, [sectionId, reloading]);
 
@@ -368,26 +377,25 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   };
   const sameMedia = (x, y) => (x.kind === 'youtube' ? y.kind === 'youtube' && x.youtubeId === y.youtubeId : x.kind !== 'youtube' && x.path === y.path);
   const toItem = (media) => (media.kind === 'youtube' ? { kind: 'youtube', youtubeId: media.youtubeId, overlay: media.overlay || 'dark' } : { kind: media.kind === 'video' ? 'video' : 'image', path: media.path, overlay: media.overlay || 'dark', name: media.name, id: media.id });
-  // Puts the whole list behind the section at once (no AI). An empty list takes the background away.
-  const applyBackgrounds = async (list, done) => {
-    const item = await findItem();
-    if (!item) { setProblems([{ text: 'Background', reason: 'This section could not be found in the page. Close this window and open the section again.' }]); return; }
+  // The list of backgrounds is shown at once and written into the website with Save (no AI). An empty list takes the background away.
+  const applyBackgrounds = async (list) => {
     setBgBusy(true);
     setProblems([]);
-    const result = await useTemplateStudioStore.getState().setSectionBackground(item.id, list.length ? list : null);
+    setBgPending(list);
+    await previewBackground(list);
     setBgBusy(false);
-    if (result.ok) { setBgItems(list); if (list.length) setReloading((n) => n + 1); else stripBackground(); setUpdated(true); flash('success', done); }
-    else setProblems([{ text: 'Background', reason: result.error }]);
   };
-  // Taking the background away: the pop-up drops the wrapper and its layer at once, without waiting for the page behind to rebuild.
-  const stripBackground = () => {
-    const doc = new DOMParser().parseFromString(`<body>${current.html || ''}</body>`, 'text/html');
-    doc.querySelectorAll('[data-veave-bg-host]').forEach((host) => {
-      host.querySelectorAll(':scope > [data-veave-bg]').forEach((layer) => layer.remove());
-      host.replaceWith(...Array.from(host.childNodes));
-    });
-    setFresh({ html: doc.body.innerHTML, head: current.head, htmlClass: current.htmlClass, bodyClass: current.bodyClass });
-    setReady(false); setEdits([]);
+  // A waiting background is drawn behind the open section (the section itself is not rebuilt, so nothing else waiting is lost).
+  const previewBackground = async (list) => {
+    const first = list[0];
+    let message = { type: 'studio-bg-preview', hideSaved: true, url: '', color: '', overlay: first?.overlay || 'dark' };
+    if (first?.kind === 'youtube') message = { ...message, url: '' };
+    else if (first?.kind === 'video') message = { ...message, color: '#2B2823' };
+    else if (first) {
+      const entry = images.find((image) => image.id === first.id || image.path === first.path || `/${image.path}` === first.path);
+      if (entry) message = { ...message, url: await shownLibraryImage(entry, '') };
+    }
+    post(message);
   };
   // A chosen background (picture, uploaded video or YouTube link, one or several) is added to the ones the section already has and put behind it at once; it never goes through the instruction bar.
   const chooseBackground = async (media) => {
@@ -435,14 +443,16 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       if (Object.keys(bucket.styles).length) ops.push({ op: 'style', ref, styles: bucket.styles, ...(bucket.bp === 'base' ? { managed: true, breakpoint: 'desktop' } : bucket.bp ? { breakpoint: bucket.bp } : {}) });
       if (Object.keys(bucket.attrs).length) ops.push({ op: 'attr', ref, attrs: bucket.attrs });
     });
+    elementLinks.forEach((item) => ops.push({ op: 'link', ref: item.ref, url: item.url, newTab: item.newTab }));
+    queuedMoves.forEach((item) => ops.push({ op: item.op, ref: item.ref, anchor: item.anchor, placement: item.placement, ...(item.op === 'moveTo' ? { container: item.container } : {}) }));
     // Deleted elements go last, the later ones of a repeated list first, so each one still points at the right item.
     [...deletes].sort((x, y) => (y.ref.repeatIndex ?? 0) - (x.ref.repeatIndex ?? 0)).forEach((item) => ops.push({ op: 'delete', ref: item.ref }));
     // Added texts and pictures are written last, in the order they were added.
     inserts.forEach((item) => ops.push({ op: 'insert', ref: item.ref, kind: item.kind, text: item.text, src: item.src, alt: item.alt, placement: item.placement, compact: item.compact, style: item.style && Object.keys(item.style).length ? item.style : undefined }));
     return ops;
-  }, [log, deletes, inserts]);
+  }, [log, deletes, inserts, queuedMoves, elementLinks]);
   const busyAny = saving || applying || running || working || refreshing;
-  const canSave = !saving && !applying && !running && !working && !refreshing && !busy.regenerate && !uploading && (changed.length > 0 || elementOps.length > 0 || prompt.trim().length > 0 || chosenPhotos.length > 0);
+  const canSave = !saving && !applying && !running && !working && !refreshing && !busy.regenerate && !uploading && (changed.length > 0 || elementOps.length > 0 || links.length > 0 || bgPending !== null || prompt.trim().length > 0 || chosenPhotos.length > 0);
 
   const formatProblemError = (error) => {
     const errData = error?.response?.data?.error;
@@ -496,7 +506,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const onText = (text) => post({ type: 'apply-visual-text', text });
   const onAttr = (attr, value) => { useVisualEditorStore.getState().updateElementAttribute(attr, value); post({ type: 'apply-visual-attribute', attr, value }); };
   const onSelect = (message) => post(message);
-  // Words highlighted in a text being typed can be turned into a link (the address is saved into the page's code at once).
+  // Words highlighted in a text being typed can be turned into a link (the link is written into the page's code with Save).
   const linkAddress = (raw) => {
     const value = String(raw || '').trim().replace(/\s+/g, '');
     if (!value) return '';
@@ -505,42 +515,53 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     if (/^www\./i.test(value)) return `https://${value}`;
     return value;
   };
-  const applyTextLink = async (rawUrl) => {
+  // What a link may point to: a web address, a page of the site (/about, ./about, ../about, about), a place on the page, mail or phone.
+  const validLinkAddress = (url) => /^(?:https?:\/\/[^\s/$.?#][^\s]*|mailto:[^\s]+|tel:\+?[\d()\-.;=a-z]+|[/#?][^\s]*|\.{1,2}\/[^\s]*|[\w-]+(?:\.[\w-]+)+(?:[/?#][^\s]*)?|[\w-]+(?:\/[^\s]*)?)$/i.test(url);
+  // Opening or closing the address box: the preview keeps the highlighted words while the box has the focus.
+  const onLinkOpen = (open) => {
+    linkOpen.current = open;
+    post({ type: open ? 'studio-link-capture' : 'studio-link-release' });
+    if (!open) setLinkSel(null);
+  };
+  const applyTextLink = async (rawUrl, { newTab = false } = {}) => {
     const target = linkSel;
     const remove = !String(rawUrl || '').trim();
-    if (!target || (!target.part && !target.inLink) || (remove && !target.inLink) || busyAny) return false;
+    if (!target || (remove && !target.inLink) || busyAny) return false;
     const url = linkAddress(rawUrl);
     if (/^(?:javascript|data|vbscript):/i.test(url)) { flash('error', 'That kind of link is not allowed.'); return false; }
-    setWorking(true);
-    setProblems([]);
-    try {
-      let text = target.old;
-      if (changed.length || elementOps.length) {
-        const done = await persistManual();
-        if (done.failed.length) { setProblems(done.failed); return false; }
-        if (done.shared) { setSharedAsk({ files: done.shared, retry: () => applyTextLink(rawUrl) }); return false; }
-        text = changed.find((item) => item.id === target.id)?.next ?? text;
-      }
-      const saved = await templateSiteService.setTextLink(activeSiteId, activePageId, { text, part: target.part, url, ...(target.source ? { source: target.source } : {}) });
-      const wholeOnly = Boolean(saved?.data?.data?.wholeOnly || saved?.data?.wholeOnly);
-      setLog({ items: [], at: 0, savedAt: 0 });
-      useVisualEditorStore.setState({ selectedElement: null });
-      linkOpen.current = false;
-      setLinkSel(null);
-      startKey.current = useTemplateStudioStore.getState().previewKey;
-      useTemplateStudioStore.setState((state) => ({ previewKey: state.previewKey + 1 }));
-      useTemplateStudioStore.getState().loadRevisions?.(activePageId);
-      setRefreshing(true);
-      setReloading((n) => n + 1);
-      setUpdated(true);
-      flash('success', remove ? 'The link was removed.' : wholeOnly ? `Link saved. This text belongs to a list, so the whole item (not only the selected words) now goes to ${url}.` : `Link saved: “${(target.part || text).slice(0, 40)}” now goes to ${url}.`);
-      return true;
-    } catch (error) {
-      setProblems([{ text: 'Link', ...reason(error, 'The link could not be saved.') }]);
-      return false;
-    } finally {
-      setWorking(false);
-    }
+    if (!remove && !validLinkAddress(url)) { flash('error', 'Enter a web address (https://…), a page of the site (/about), #section, mailto: or tel:.'); return false; }
+    setLinks((list) => [...list, { id: target.id, part: target.part, partIndex: target.partIndex || 0, url, remove, newTab, old: target.old, source: target.source }]);
+    post({ type: 'studio-apply-link', id: target.id, part: target.part, partIndex: target.partIndex || 0, url, remove, newTab });
+    linkOpen.current = false;
+    setLinkSel(null);
+    flash('success', remove ? 'The link will be removed when you press Save.' : 'The link will be saved when you press Save.');
+    return true;
+  };
+  // A link on a whole element (picture, icon, number, arrow, button, card, container). It shows in the preview at once and is written with Save.
+  const onElementLink = async (rawUrl, { newTab = false } = {}) => {
+    const target = useVisualEditorStore.getState().selectedElement;
+    if (!target?.ref || busyAny) return false;
+    const remove = !String(rawUrl || '').trim();
+    const url = linkAddress(rawUrl);
+    if (/^(?:javascript|data|vbscript):/i.test(url)) { flash('error', 'That kind of link is not allowed.'); return false; }
+    if (!remove && !validLinkAddress(url)) { flash('error', 'Enter a web address (https://…), a page of the site (/about), #section, mailto: or tel:.'); return false; }
+    setElementLinks((list) => [...list.filter((item) => item.elementId !== target.elementId), { elementId: target.elementId, ref: target.ref, url: remove ? '' : url, newTab }]);
+    post({ type: 'studio-link-element', elementId: target.elementId, url: remove ? '' : url, newTab });
+    useVisualEditorStore.setState((state) => (state.selectedElement && state.selectedElement.elementId === target.elementId ? { selectedElement: { ...state.selectedElement, attributes: { ...state.selectedElement.attributes, href: remove ? '' : url, linkNewTab: newTab } } } : {}));
+    flash('success', remove ? 'The link will be removed when you press Save.' : 'The link will be saved when you press Save.');
+    return true;
+  };
+  // A waiting background is written into the website with everything else.
+  const persistBackground = async () => {
+    if (bgPending === null) return [];
+    const item = await findItem();
+    if (!item) return [{ text: 'Background', reason: 'This section could not be found in the page. Close this window and open the section again.' }];
+    const result = await useTemplateStudioStore.getState().setSectionBackground(item.id, bgPending.length ? bgPending : null);
+    if (!result.ok) return [{ text: 'Background', reason: result.error }];
+    setBgSaved(bgPending);
+    setBgPending(null);
+    revisionRef.current = null; // the section's own wrapper changed the code: the next selection reads the new baseline
+    return [];
   };
   const reason = (error, fallback) => ({ ...formatProblemError(error), reason: serverReason(error, fallback) });
 
@@ -553,9 +574,9 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     setWorking(true);
     setProblems([]);
     try {
-      const res = await templateSiteService.stepElementEdit(activeSiteId, activePageId, { number, direction, ...(revisionRef.current !== null ? { expectedRevision: revisionRef.current } : {}) });
+      const res = await templateSiteService.stepElementEdit(activeSiteId, activePageId, { number, direction, ...(revisionRef.current !== null ? { expectedSourceRevision: revisionRef.current } : {}) });
       if (!res?.data?.success) throw new Error('The server did not confirm that this change was saved.');
-      revisionRef.current = res.data.projectRevision ?? null;
+      revisionRef.current = res.data.sourceRevision ?? null;
       setHistory((now) => (direction === 'undo' ? { past: now.past.slice(0, -1), future: [...now.future, number] } : { past: [...now.past, number], future: now.future.slice(0, -1) }));
       setLog({ items: [], at: 0, savedAt: 0 });
       useVisualEditorStore.setState({ selectedElement: null });
@@ -594,6 +615,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       setLog({ ...log, at: to });
       return;
     }
+    if (moves.past.length) { requestMove('undo'); return; }
     stepHistory('undo');
   };
   const redo = () => {
@@ -605,10 +627,11 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       setLog({ ...log, at: to });
       return;
     }
+    if (moves.future.length) { requestMove('redo'); return; }
     stepHistory('redo');
   };
-  const canUndo = log.at > 0 || history.past.length > 0;
-  const canRedo = log.at < log.items.length || history.future.length > 0;
+  const canUndo = log.at > 0 || moves.past.length > 0 || history.past.length > 0;
+  const canRedo = log.at < log.items.length || moves.future.length > 0 || history.future.length > 0;
 
   // What the selected element allows (copy, move, delete) and which shared files it touches, asked from the website's source.
   useEffect(() => {
@@ -618,7 +641,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     setCapsLoading(true);
     const timer = setTimeout(() => {
       templateSiteService.inspectElement(activeSiteId, activePageId, { ref: selected.ref })
-        .then((res) => { if (!stop) { setCaps(res.data); if (revisionRef.current === null && res.data?.projectRevision !== undefined) revisionRef.current = res.data.projectRevision; } })
+        .then((res) => { if (!stop) { setCaps(res.data); if (revisionRef.current === null && res.data?.sourceRevision !== undefined) revisionRef.current = res.data.sourceRevision; } })
         .catch((error) => { if (!stop) setCaps({ canDuplicate: false, canDelete: false, canMove: false, reason: serverReason(error, 'This element is not linked to the code, so it can only be styled here.'), shared: null }); })
         .finally(() => { if (!stop) setCapsLoading(false); });
     }, 120);
@@ -632,7 +655,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     refs.current = new Map();
     setGroupCount(0);
     setLog({ items: [], at: 0, savedAt: 0 });
-    setDeletes([]); setInserts([]);
+    setDeletes([]); setInserts([]); setQueuedMoves([]); setMoves({ past: [], future: [] }); setLinks([]); setElementLinks([]);
     useVisualEditorStore.setState({ selectedElement: null });
   }, [doc]);
   useEffect(() => {
@@ -650,44 +673,46 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   };
   const retryFlag = (files) => (files?.[0]?.allItems ? 'items' : true);
 
-  // Saves what was typed and (unless it goes together with a copy, move or delete) the style and attribute changes. Nothing counts as saved
-  // until the server confirmed that the website's files hold it.
-  const persistManual = async ({ acceptShared = false, withOps = true } = {}) => {
+  // The one save of this window. Everything waiting (typed texts, style and attribute changes, moves, deletes, added elements, links) is
+  // sent as ONE request: the server works it all out against the same files, checks it once, writes it once and records one version.
+  // Nothing is cleared here until the server confirmed it; on any failure every change stays so the owner can fix the problem and retry.
+  // `extra` is one more change (copy, move) that goes together with the batch.
+  const persistManual = async ({ acceptShared = false, withOps = true, extra = [] } = {}) => {
     const failed = [];
-    const saved = [];
+    let saved = [];
     let shared = null;
+    let opsSaved = 0;
     const scope = isGlobal || acceptShared === 'items' ? 'all-instances' : 'single-instance';
     const shareOk = acceptShared === true || isGlobal;
-    for (const item of changed) {
+    const texts = changed.map((item) => ({ id: item.id, oldText: item.old, newText: item.next, ...(item.source ? { source: item.source } : {}) }));
+    const linkItems = links.map((link) => ({ text: changed.find((item) => item.id === link.id)?.next ?? link.old, part: link.part, partIndex: link.partIndex || 0, url: link.remove ? '' : link.url, newTab: Boolean(link.newTab), ...(link.source ? { source: link.source } : {}) }));
+    const ops = withOps ? [...elementOps, ...extra] : [];
+    if (texts.length || ops.length || linkItems.length) {
       try {
-        const res = await templateSiteService.editText(activeSiteId, activePageId, { oldText: item.old, newText: item.next, scope, ...(item.source ? { source: item.source } : {}) });
-        if (!res?.data?.success || res.data.changed === false) throw new Error('The server did not confirm that this change was saved.');
-        saved.push(item);
-      } catch (error) {
-        const ask = sharedFilesOf(error);
-        if (ask?.[0]?.allItems) { shared = ask; continue; }
-        failed.push({ id: item.id, text: item.old, next: item.next, ...formatProblemError(error) });
-      }
-    }
-    commitSavedEdits(saved);
-    let opsSaved = 0;
-    if (withOps && elementOps.length) {
-      try {
-        const res = await templateSiteService.editElements(activeSiteId, activePageId, { ops: elementOps, acceptShared: shareOk, scope, ...(revisionRef.current !== null ? { expectedRevision: revisionRef.current } : {}) });
-        if (!res?.data?.success || res.data.changed === false || res.data.verified === false) throw new Error('The server did not confirm that this change was saved.');
-        if (res.data.projectRevision !== undefined) revisionRef.current = res.data.projectRevision;
-        opsSaved = elementOps.length;
+        const res = await templateSiteService.editElements(activeSiteId, activePageId, { texts, ops, links: linkItems, acceptShared: shareOk, scope, ...(revisionRef.current !== null ? { expectedSourceRevision: revisionRef.current } : {}) });
+        if (!res?.data?.success || res.data.verified === false || (res.data.changed === false && (ops.length || linkItems.length))) throw new Error('The server did not confirm that this change was saved.');
+        if (res.data.sourceRevision !== undefined) revisionRef.current = res.data.sourceRevision;
+        saved = changed;
+        opsSaved = ops.length + linkItems.length;
         const upTo = log.at;
         setLog((current) => ({ ...current, savedAt: Math.min(upTo, current.items.length) }));
-        setDeletes([]); setInserts([]);
+        setDeletes([]); setInserts([]); setQueuedMoves([]); setMoves({ past: [], future: [] }); setLinks([]); setElementLinks([]);
+        commitSavedEdits(saved);
         useTemplateStudioStore.setState((state) => ({ previewKey: state.previewKey + 1 }));
         useTemplateStudioStore.getState().loadRevisions?.(activePageId);
+        if ((res.data.results || []).some((item) => item.movePlan?.adjusted)) flash('success', 'It shows data of its list item, so it was kept inside that item.');
       } catch (error) {
         shared = sharedFilesOf(error);
-        if (!shared) failed.push({ text: 'Style and element changes', ...reason(error, 'The changes could not be saved.'), conflict: error?.response?.status === 409 });
+        if (!shared) {
+          const item = error?.response?.data?.error?.details?.item;
+          if (item?.kind === 'text') failed.push({ id: item.id, text: item.text, next: item.next, ...formatProblemError(error) });
+          else failed.push({ text: item?.kind === 'link' ? 'Link' : 'Your changes', ...reason(error, 'The changes could not be saved. Nothing was changed; they are all still here, so you can try again.'), conflict: error?.response?.status === 409 && error?.response?.data?.error?.code === 'STALE_REVISION' });
+        }
       }
     }
-    return { saved, failed, opsSaved, shared };
+    // A background is written last, by its own request; it stays waiting when that fails.
+    if (withOps && !failed.length && !shared) failed.push(...await persistBackground());
+    return { saved, failed, opsSaved: opsSaved + (withOps && bgPending !== null && !failed.length ? 1 : 0), shared };
   };
 
   // Copy, move and delete change the structure of the code, so they are saved at once (together with whatever was changed before) and
@@ -698,22 +723,12 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     setWorking(true);
     setProblems([]);
     try {
-      const first = await persistManual({ withOps: false });
-      if (first.failed.length) { setProblems(first.failed); return; }
-      const ops = [...elementOps, { op: action.op, ref, ...(action.direction ? { direction: action.direction } : {}), ...(action.op === 'reorder' || action.op === 'moveTo' ? { anchor: action.anchor, placement: action.placement } : {}), ...(action.op === 'moveTo' ? { container: action.container } : {}), ...(action.op === 'extract' ? { name: action.name } : {}), ...(action.op === 'insert' ? { kind: action.kind, text: action.text, src: action.src, alt: action.alt, placement: action.placement, compact: action.compact } : {}) }];
-      const res = await templateSiteService.editElements(activeSiteId, activePageId, { ops, acceptShared: acceptShared === true || isGlobal, scope: isGlobal || acceptShared === 'items' ? 'all-instances' : 'single-instance', ...(revisionRef.current !== null ? { expectedRevision: revisionRef.current } : {}) });
-      if (!res?.data?.success || res.data.changed === false || res.data.verified === false) throw new Error('The server did not confirm that this change was saved.');
-      if (res.data.projectRevision !== undefined) revisionRef.current = res.data.projectRevision;
-      if (res.data.siteRevision) setHistory((now) => ({ past: [...now.past, res.data.siteRevision], future: [] }));
-      // The drop would have taken the element away from the data it shows: the editor kept it inside its item, and says so in one line.
-      if ((res.data.results || []).some((item) => item.movePlan?.adjusted)) flash('success', 'It shows data of its list item, so it was kept inside that item.');
-      if ((action.op === 'reorder' || action.op === 'moveTo') && action.entry) {
-        setMoves((current) => (action.history === 'undo' ? { past: current.past.slice(0, -1), future: [...current.future, action.entry] }
-          : action.history === 'redo' ? { past: [...current.past, action.entry], future: current.future.slice(0, -1) }
-          : { past: [...current.past, action.entry], future: [] }));
-      }
+      // The copy / move goes in the same single request as everything waiting.
+      const done = await persistManual({ acceptShared, extra: [{ op: action.op, ref, ...(action.direction ? { direction: action.direction } : {}), ...(action.op === 'reorder' || action.op === 'moveTo' ? { anchor: action.anchor, placement: action.placement } : {}), ...(action.op === 'moveTo' ? { container: action.container } : {}), ...(action.op === 'extract' ? { name: action.name } : {}), ...(action.op === 'insert' ? { kind: action.kind, text: action.text, src: action.src, alt: action.alt, placement: action.placement, compact: action.compact } : {}) }] });
+      if (done.failed.length) { setProblems(done.failed); return; }
+      if (done.shared) { setSharedAsk({ files: done.shared, retry: () => runStructural(action, retryFlag(done.shared)) }); return; }
       setLog({ items: [], at: 0, savedAt: 0 });
-      setDeletes([]); setInserts([]);
+      setDeletes([]); setInserts([]); setQueuedMoves([]); setMoves({ past: [], future: [] }); setElementLinks([]);
       useVisualEditorStore.setState({ selectedElement: null });
       startKey.current = useTemplateStudioStore.getState().previewKey;
       useTemplateStudioStore.setState((state) => ({ previewKey: state.previewKey + 1 }));
@@ -743,15 +758,22 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   useEffect(() => {
     if (!dragEnd) return;
     const drag = dragEnd;
+    // A moved element stays where it was dropped on the canvas; the move is written into the code with Save, like every other change.
     if (drag.reorder) {
       const entry = pendingMove.current && drag.history ? pendingMove.current.entry : drag.reorder.entry;
       pendingMove.current = null;
-      runStructural({ op: drag.reorder.kind === 'moveTo' ? 'moveTo' : 'reorder', ref: drag.reorder.ref, anchor: drag.reorder.anchor, container: drag.reorder.container, placement: drag.reorder.placement, history: drag.history, entry });
+      if (drag.history === 'undo') {
+        setQueuedMoves((list) => list.slice(0, -1));
+        setMoves((current) => ({ past: current.past.slice(0, -1), future: [...current.future, entry] }));
+      } else {
+        const item = { op: drag.reorder.kind === 'moveTo' ? 'moveTo' : 'reorder', ref: drag.reorder.ref, anchor: drag.reorder.anchor, container: drag.reorder.container, placement: drag.reorder.placement };
+        setQueuedMoves((list) => [...list, item]);
+        setMoves((current) => (drag.history === 'redo' ? { past: [...current.past, entry], future: current.future.slice(0, -1) } : { past: [...current.past, entry], future: [] }));
+      }
     } else if (drag.history) {
       pendingMove.current = null;
       setProblems([{ text: 'Move', reason: 'The elements could not be found again to undo or redo the move.' }]);
     }
-    // A style-only drag (position, size, alignment) is not written anywhere yet: it waits for the Save button, like every other change.
   }, [dragEnd]); // eslint-disable-line react-hooks/exhaustive-deps
   const askDelete = () => {
     if (!selected) return;
@@ -767,15 +789,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     post({ type: 'studio-hide-element', elementId: target.elementId });
     useVisualEditorStore.setState({ selectedElement: null });
   };
-  const replaceImage = async () => {
-    if (!selected || busyAny) return;
-    setWorking(true);
-    const done = await persistManual();
-    setWorking(false);
-    if (done.failed.length) { setProblems(done.failed); return; }
-    if (done.shared) { setSharedAsk({ files: done.shared, retry: async () => { setWorking(true); const again = await persistManual({ acceptShared: retryFlag(done.shared) }); setWorking(false); if (!again.failed.length) setImageEdit({ placeholder: false, src: selected.attributes?.src || '', alt: selected.attributes?.alt || '', width: selected.imageInfo?.width || 0, height: selected.imageInfo?.height || 0 }); else setProblems(again.failed); } }); return; }
-    setImageEdit({ placeholder: false, src: selected.attributes?.src || '', alt: selected.attributes?.alt || '', width: selected.imageInfo?.width || 0, height: selected.imageInfo?.height || 0 });
-  };
+  const replaceImage = () => { if (!selected || busyAny) return; setSwapPicker(true); };
   // The picture shows in the section at once; it is written into the page when Save is pressed.
   // A picture chosen with Replace: the preview's snapshot of the site may not contain it yet (it answers 404), so the picture is shown
   // from the library file itself; what is saved in the code is still its normal address.
@@ -783,7 +797,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   // bare "/assets/..." address does not load here, which left only the alt text and a broken-picture icon).
   const shownLibraryImage = async (image, fallback) => {
     try {
-      const res = await templateSiteService.getImageFile(activeSiteId, image.id, { version: 'original' });
+      const res = await templateSiteService.getImageFile(activeSiteId, image.id, { version: image.version === 'enhanced' ? 'enhanced' : 'original' });
       return await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsDataURL(res.data); });
     } catch { return fallback; /* the library file could not be read: the website's own address is used */ }
   };
@@ -826,17 +840,20 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     post({ type: 'studio-insert-element', pendId, elementId: target.elementId, kind, src: shown || src, alt, text, placement, compact });
   };
   // The new element shows in the section at once; it is written into the code when Save is pressed.
-  const insertNew = (kind, src = '', alt = '', shown = '') => {
-    if (busyAny) return;
+  // One or several new elements: next to the selected one in the order they were chosen, or inside the section when nothing is selected.
+  const insertMany = (list) => {
+    if (busyAny || !list.length) return;
     const target = useVisualEditorStore.getState().selectedElement;
-    if (!target?.ref) { pendingInsert.current = { kind, src, alt, shown }; post({ type: 'select-section-root' }); return; }
-    queueInsert(target, kind, src, alt, shown);
+    if (!target?.ref) { pendingInsert.current = list; post({ type: 'select-section-root' }); return; }
+    // Each one is placed right after the selected element, so they are queued last-first to end up in the chosen order.
+    (CONTAINER_TAGS.has(target.tagName) ? list : [...list].reverse()).forEach((item) => queueInsert(target, item.kind, item.src, item.alt, item.shown));
   };
+  const insertNew = (kind, src = '', alt = '', shown = '') => insertMany([{ kind, src, alt, shown }]);
   const insertPending = (element) => {
     const wanted = pendingInsert.current;
     if (!wanted || !element?.ref) return;
     pendingInsert.current = null;
-    queueInsert({ ...element, tagName: 'div' }, wanted.kind, wanted.src, wanted.alt, wanted.shown || '');
+    wanted.forEach((item) => queueInsert({ ...element, tagName: 'div' }, item.kind, item.src, item.alt, item.shown || ''));
   };
 
   // Section-level controls change the section's own outermost element, nothing inside it.
@@ -882,7 +899,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   useEffect(() => { if (ready) frame.current?.contentWindow?.postMessage({ type: 'sec-fill', height: frameHeight }, '*'); }, [ready, frameHeight, doc]);
   // The side panel opens only with its button: opening it on a click would narrow the canvas, the section would reflow under the
   // pointer, and the next drag would grab a different element than the one that was clicked.
-  const saveState = saving || working || applying || refreshing ? 'saving' : problems.length ? 'failed' : (elementOps.length || changed.length || prompt.trim() || chosenPhotos.length ? 'unsaved' : 'saved');
+  const saveState = saving || working || applying || refreshing ? 'saving' : problems.length ? 'failed' : (elementOps.length || changed.length || links.length || bgPending !== null || prompt.trim() || chosenPhotos.length ? 'unsaved' : 'saved');
 
   const save = async (acceptShared = false) => {
     if (!canSave) return;
@@ -1079,7 +1096,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
         </div>
 
         <div className="relative flex min-h-0 flex-1 flex-col md:flex-row">
-        <div ref={viewport} className={`min-h-0 min-w-0 flex-1 overflow-hidden bg-[#F4F4F2] px-4 py-4`}>
+        <div ref={viewport} style={{ scrollbarGutter: 'stable' }} className={`min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-[#F4F4F2] px-4 py-4`}>
           <div ref={outerBox} style={{ height: fitScale < 1 ? Math.ceil(frameHeight * fitScale) : undefined, maxWidth: device === 'desktop' ? 1180 : undefined, margin: '0 auto' }}>
           <div className="mx-auto rounded-lg bg-white shadow-[0_8px_30px_rgba(0,0,0,0.10)] ring-1 ring-black/5 transition-[max-width]" style={{ maxWidth: device === 'tablet' ? 768 : device === 'mobile' ? 390 : undefined, width: device === 'desktop' ? layoutW : undefined, marginLeft: device === 'desktop' && cw > 0 ? Math.max(0, (cw - layoutW * fitScale) / 2) : undefined, transform: fitScale < 1 || device === 'desktop' ? `scale(${fitScale})` : undefined, transformOrigin: device === 'desktop' ? 'top left' : 'top center' }}>
             <div className="relative">
@@ -1095,15 +1112,15 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
               {selected?.rect && !applying && !refreshing ? (
                 isTextElement(selected) ? (
                   <div className="pointer-events-none absolute z-20" style={{ top: selected.rect.top >= 60 ? selected.rect.top - 56 : selected.rect.top + selected.rect.height + 14, left: Math.max(4, Math.min(selected.rect.left, 400)) }}>
-                    <div className="pointer-events-auto"><TextToolbar element={selected} onStyle={onStyle} onDelete={actions.onDelete} canDelete={Boolean(caps?.canDelete) && !capsLoading} disabled={busyAny} linkPart={linkSel?.part || ''} linkHref={linkSel?.inLink ? linkSel.href : null} onLinkOpen={(open) => { linkOpen.current = open; if (!open && !linkSel?.part) setLinkSel(null); }} onLink={applyTextLink} /></div>
+                    <div className="pointer-events-auto"><TextToolbar element={selected} onStyle={onStyle} onDelete={actions.onDelete} canDelete={Boolean(caps?.canDelete) && !capsLoading} disabled={busyAny} linkPart={linkSel?.part || ''} linkHref={linkSel?.inLink ? linkSel.href : null} linkNewTab={Boolean(linkSel?.newTab)} linkReady={Boolean(linkSel)} onLinkOpen={onLinkOpen} onLink={applyTextLink} /></div>
                   </div>
                 ) : selected.tagName === 'img' ? (
                   <div className="pointer-events-none absolute z-20" style={{ top: selected.rect.top >= 60 ? selected.rect.top - 56 : selected.rect.top + 14, left: Math.max(4, selected.rect.left) }}>
-                    <div className="pointer-events-auto"><ImageToolbar element={selected} onStyle={onStyle} onSwap={swapTo} onReplace={() => setSwapPicker(true)} onDelete={actions.onDelete} canDelete={Boolean(caps?.canDelete) && !capsLoading} disabled={busyAny} /></div>
+                    <div className="pointer-events-auto"><ImageToolbar element={selected} onElementLink={onElementLink} onStyle={onStyle} onSwap={swapTo} onReplace={() => setSwapPicker(true)} onDelete={actions.onDelete} canDelete={Boolean(caps?.canDelete) && !capsLoading} disabled={busyAny} /></div>
                   </div>
                 ) : (
                 <div className="pointer-events-none absolute z-20" style={{ top: selected.rect.top >= 50 ? selected.rect.top - 46 : selected.rect.height <= 120 ? selected.rect.top + selected.rect.height + 14 : selected.rect.top + 14, left: Math.max(4, selected.rect.left + selected.rect.width - 196) }}>
-                  <div className="pointer-events-auto rounded-md bg-white p-1 shadow-lg ring-1 ring-black/10"><ElementActions element={selected} caps={capsLoading ? null : caps} busy={busyAny} {...actions} /></div>
+                  <div className="pointer-events-auto rounded-md bg-white p-1 shadow-lg ring-1 ring-black/10"><ElementActions element={selected} caps={capsLoading ? null : caps} busy={busyAny} onElementLink={onElementLink} {...actions} /></div>
                 </div>
                 )
               ) : null}
@@ -1181,8 +1198,8 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       <ConfirmModal open={Boolean(deleteAsk)} zClass="z-[90]" title="Delete this element?" confirmLabel="Delete" danger message={deleteAsk?.text || ''}
         onConfirm={() => { setDeleteAsk(null); queueDelete(); }} onClose={() => setDeleteAsk(null)} />
       {imageEdit ? <ImageChangeModal key={`${imageEdit.src}|${imageEdit.alt}`} target={imageEdit} zClass="z-[90]" onClose={() => setImageEdit(null)} onDone={() => setReloading((n) => n + 1)} onVideo={(media) => chooseBackground(media || null)} /> : null}
-      {swapPicker ? <ImageChangeModal key="swap" target={{ src: selected?.attributes?.src || '', width: selected?.imageInfo?.width || 0, height: selected?.imageInfo?.height || 0 }} title="Replace this picture" zClass="z-[90]" onClose={() => setSwapPicker(false)} onChoose={(image) => swapTo(image)} /> : null}
-      {insertPicker ? <ImageChangeModal key="ins" target={{ src: '' }} zClass="z-[90]" onClose={() => setInsertPicker(false)} onChoose={async (image) => { const path = codePathOfImage(image); insertNew('image', path, image.alt || image.name || '', await shownLibraryImage(image, path)); }} /> : null}
+      {swapPicker ? <ImageChangeModal key="swap" target={{ src: selected?.attributes?.src || '', width: selected?.imageInfo?.width || 0, height: selected?.imageInfo?.height || 0 }} title="Replace this picture" zClass="z-[90]" onClose={() => setSwapPicker(false)} onChoose={(image) => swapTo(image)} onVideo={(media) => chooseBackground(media || null)} /> : null}
+      {insertPicker ? <ImageChangeModal key="ins" target={{ src: '' }} multiple zClass="z-[90]" onVideo={(media) => chooseBackground(media || null)} onClose={() => setInsertPicker(false)} onChooseMany={async (images) => { insertMany(await Promise.all(images.map(async (image) => { const path = codePathOfImage(image); return { kind: 'image', src: path, alt: image.alt || image.name || '', shown: await shownLibraryImage(image, path) }; }))); }} /> : null}
       {bgPicker ? <ImageChangeModal key="bg" target={{ src: '' }} mode="background" zClass="z-[90]" onClose={() => setBgPicker(false)} onPick={(media) => chooseBackground(media || null)} /> : null}
     </div>,
     document.body

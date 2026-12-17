@@ -2,6 +2,7 @@ import React from 'react';
 import { ArrowDown, ArrowUp, Copy, CornerLeftUp, Trash2, SquareDashedMousePointer, Heading, MousePointerClick, Image as ImageIcon, Type } from 'lucide-react';
 import { useVisualEditorStore } from '../visual-editor/visualEditorStore';
 import SectionAlignmentTab from './SectionAlignmentTab';
+import { ElementLinkButton } from './LinkEditor';
 
 
 function ActionButton({ label, onClick, disabled, danger = false, children }) {
@@ -14,7 +15,7 @@ function ActionButton({ label, onClick, disabled, danger = false, children }) {
 }
 
 /** The parent / child / move / delete buttons, shared by the properties panel and the floating toolbar. */
-export function ElementActions({ element, caps, busy, onSelectParent, onSelectChild, onMove, onDelete, onDuplicate }) {
+export function ElementActions({ element, caps, busy, onSelectParent, onSelectChild, onMove, onDelete, onDuplicate, onElementLink = null }) {
   const hasParent = (element.elementPath || []).length > 1;
   const kids = element.childList || [];
   const off = busy || !caps;
@@ -25,6 +26,7 @@ export function ElementActions({ element, caps, busy, onSelectParent, onSelectCh
       <ActionButton label={caps?.canMove ? 'Move up' : (caps?.reason || 'This element cannot be moved')} disabled={off || !caps.canMove} onClick={() => onMove('up')}><ArrowUp className="h-3.5 w-3.5" /></ActionButton>
       <ActionButton label={caps?.canMove ? 'Move down' : (caps?.reason || 'This element cannot be moved')} disabled={off || !caps.canMove} onClick={() => onMove('down')}><ArrowDown className="h-3.5 w-3.5" /></ActionButton>
       {onDuplicate ? <ActionButton label={caps?.canDuplicate ? 'Duplicate' : (caps?.reason || 'This element cannot be duplicated')} disabled={off || !caps.canDuplicate} onClick={onDuplicate}><Copy className="h-3.5 w-3.5" /></ActionButton> : null}
+      {onElementLink ? <ElementLinkButton element={element} disabled={busy} onElementLink={onElementLink} iconClass="h-3.5 w-3.5" className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40" activeClass="!border-[#2F7BFF] !text-[#2F7BFF]" /> : null}
       <ActionButton label={caps?.canDelete ? 'Delete' : (caps?.reason || 'This element cannot be deleted')} danger disabled={off || !caps.canDelete} onClick={onDelete}><Trash2 className="h-3.5 w-3.5" /></ActionButton>
     </div>
   );

@@ -63,7 +63,9 @@ const MAX_TEXT = 2000;
 const escapeRe = (ch) => ch.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 
 /** A pattern for the text as it may be written in source: any whitespace run, HTML entities, JSX spaces, and smart quotes. */
-function patternFor(text, { ignoreCase = false } = {}) {
+function patternFor(text, { ignoreCase = false, links = false } = {}) {
+  // With `links`, link tags already written inside the text (a part of it was linked before) may sit between any two letters.
+  const tag = links ? '(?:<\\/?a(?:\\s[^>]*?)?>)*' : '';
   const parts = text.trim().split(/\s+/).map((word) => Array.from(word).map((ch) => {
     if (ch === "'" || ch === '\u2019' || ch === '\u2018') return "(?:'|\\\\'|&apos;|&#0*39;|&#x0*27;|\\\\u201[89]|\u2019|\u2018)";
     if (ch === '"' || ch === '\u201c' || ch === '\u201d') return '(?:"|\\\\"|&quot;|&#0*34;|&ldquo;|&rdquo;|\\\\u201[CcDd]|\u201c|\u201d)';
@@ -72,8 +74,8 @@ function patternFor(text, { ignoreCase = false } = {}) {
     if (ch === '\u2013') return '(?:\u2013|&ndash;|&#0*8211;|\\\\u2013)';
     if (ch === '\u2026') return '(?:\u2026|&hellip;|&#0*8230;|\\\\u2026)';
     return escapeRe(ch);
-  }).join(''));
-  const gap = "(?:\\s+|&nbsp;|&#0*160;|\\\\u00[aA]0|\\{\\s*(?:'\\s+'|\"\\s+\"|`\\s+`)\\s*\\})+";
+  }).join(tag));
+  const gap = tag + "(?:\\s+|&nbsp;|&#0*160;|\\\\u00[aA]0|\\{\\s*(?:'\\s+'|\"\\s+\"|`\\s+`)\\s*\\})+" + tag;
   return new RegExp(parts.join(gap), ignoreCase ? 'gi' : 'g');
 }
 
@@ -1345,14 +1347,14 @@ function locate(files, page, text, source = null) {
   const { byPath, groups } = fileGroupsFor(files, page, source);
   const [, pageFiles, siteFiles] = groups;
   const allowed = source?.file ? new Set(groups[0]) : null;
-  for (const ignoreCase of [false, true]) {
+  for (const variant of [{ ignoreCase: false }, { ignoreCase: true }, { ignoreCase: false, links: true }]) {
     for (const group of [pageFiles, siteFiles]) {
       const hits = [];
       for (const path of new Set(group)) {
         const file = byPath.get(path);
         if (!file || typeof file.content !== 'string') continue;
         if (allowed && !allowed.has(path)) continue;
-        for (const at of occurrences(file.content, text, { ignoreCase })) hits.push({ path, at });
+        for (const at of occurrences(file.content, text, variant)) hits.push({ path, at });
       }
       if (!hits.length) continue;
       const found = hits.length > 1 ? narrow(hits, byPath, source) : hits;
@@ -1376,8 +1378,10 @@ function cleanUrl(raw) {
   const url = String(raw ?? '').trim();
   if (!url) return '';
   if (url.length > 2000 || /[\s"'`{}<>\\]/.test(url)) throw new ValidationError('That address has characters that can\'t be used in a link.');
-  if (/^(?:https?:\/\/|mailto:|tel:|\/|#)/i.test(url)) return url;
+  if (/^(?:https?:\/\/|mailto:|tel:|\/|#|\?|\.{1,2}\/)/i.test(url)) return url;
   if (/^[a-z][a-z0-9+.-]*:/i.test(url)) throw new ValidationError('Links can start with https://, mailto:, tel:, / or #.');
+  // A word with no dot (about, programmes/medicine) is a page of this site, not a web address.
+  if (!/^[^/?#]*\./.test(url)) return `/${url}`;
   return `https://${url}`;
 }
 
@@ -1479,11 +1483,11 @@ function enclosingLink(source, innerStart, innerEnd) {
  * Makes a text (or a part of it) a link, changes where an existing link goes, or removes the link (empty url).
  * Only text written in the page's JSX can hold a link; a text from a data file cannot.
  */
-function applyLink(files, page, text, part, url, source = null) {
+function applyLink(files, page, text, part, url, source = null, options = {}) {
   const hit = locate(files, page, text, source);
   const { content } = hit.file;
   const { at } = hit;
-  if (hit.element) return applyLinkAt(files, hit.path, content, at, part, text, url);
+  if (hit.element) return applyLinkAt(files, hit.path, content, at, part, text, url, options);
   const quoted = ['\'', '"', '`'].includes(content[at.index - 1]) && content[at.index - 1] === content[at.index + at.length];
   if (quoted) {
     // The text is a string in a data file or a prop: link the clicked element's content instead.
@@ -1505,14 +1509,14 @@ function applyLink(files, page, text, part, url, source = null) {
     }
     const children = own && source?.line ? elementChildren(own.content, source.line) : null;
     if (!children) throw new ValidationError(`Could not find a linkable JSX element for “${text.slice(0, 60)}”.`);
-    return applyLinkAt(files, own.path, own.content, children, part, text, url);
+    return applyLinkAt(files, own.path, own.content, children, part, text, url, options);
   }
-  return applyLinkAt(files, hit.path, content, at, part, text, url);
+  return applyLinkAt(files, hit.path, content, at, part, text, url, options);
 }
 
 const byPathOf = (files, path) => files.find((file) => file.path === path && typeof file.content === 'string');
 
-function applyLinkAt(files, filePath, content, at, part, text, url) {
+function applyLinkAt(files, filePath, content, at, part, text, url, options = {}) {
   // A clicked element that is the only thing inside a link (the logo's name inside its home link): that link is the one to change.
   if (at.outer && enclosingOpenTag(content, at.outer.index)?.tagName?.match(/^(?:a|Link|NavLink)$/) && /^\s*<\/(?:a|Link|NavLink)\s*>/.test(content.slice(at.outer.index + at.outer.length))) at = at.outer;
   const whole = !part || part === text;
@@ -1526,11 +1530,12 @@ function applyLinkAt(files, filePath, content, at, part, text, url) {
       next = `${content.slice(0, open.index)}${unwrapped}${content.slice(close.end)}`;
     } else {
       const external = /^(?:https?:)?\/\//i.test(url);
+      const blank = options.newTab === undefined ? external : Boolean(options.newTab);
       const attrs = open.attrs || '';
-      if (open.tagName === 'a' || external) {
+      if (open.tagName === 'a' || external || blank) {
         // A plain anchor (also used instead of a router Link for outside addresses, which the router cannot open).
         let nextAttrs = attrs.replace(/\s(?:to|href)=(?:"[^"]*"|'[^']*'|\{[^}]*\})/, '').replace(/\s(?:target|rel)=(?:"[^"]*"|'[^']*'|\{[^}]*\})/g, '');
-        nextAttrs = ` href="${url}"${external ? ' target="_blank" rel="noopener noreferrer"' : ''}${nextAttrs}`;
+        nextAttrs = ` href="${url}"${blank ? ' target="_blank" rel="noopener noreferrer"' : ''}${nextAttrs}`;
         next = `${content.slice(0, open.index)}<a${nextAttrs}>${content.slice(open.end, close.index)}</a>${content.slice(close.end)}`;
       } else {
         const existing = /\b(?:href|to)=("[^"]*"|'[^']*'|\{[^}]*\})/.exec(attrs);
@@ -1543,15 +1548,56 @@ function applyLinkAt(files, filePath, content, at, part, text, url) {
     let start = at.index;
     let length = at.length;
     if (!whole) {
-      const found = occurrences(content.slice(at.index, at.index + at.length), part);
-      if (found.length !== 1) throw new ValidationError('Select a part of the text that appears only once in it.');
-      start = at.index + found[0].index;
-      length = found[0].length;
+      const region = content.slice(at.index, at.index + at.length);
+      let found = occurrences(region, part);
+      // Part of a word was highlighted: it is found as plain letters instead.
+      if (!found.length) { const plain = occurrences(region, part, { ignoreCase: true }); found = plain.length ? plain : (region.includes(part) ? [{ index: region.indexOf(part), length: part.length }] : []); }
+      // The same words may appear more than once: the editor says which of them was highlighted (0 = the first).
+      const which = Number.isInteger(options.partIndex) && options.partIndex >= 0 && options.partIndex < found.length ? found[options.partIndex] : (found.length === 1 ? found[0] : null);
+      if (!which) throw new ValidationError(found.length ? 'These words appear more than once in this text and the one you selected could not be told apart. Select a longer part of the text.' : 'The selected words could not be found in this text.');
+      start = at.index + which.index;
+      length = which.length;
     }
-    const target = /^(?:https?:)?\/\//i.test(url) ? ' target="_blank" rel="noopener noreferrer"' : '';
+    const target = (options.newTab === undefined ? /^(?:https?:)?\/\//i.test(url) : Boolean(options.newTab)) ? ' target="_blank" rel="noopener noreferrer"' : '';
     next = `${content.slice(0, start)}<a href="${url}"${target} className="underline underline-offset-2">${content.slice(start, start + length)}</a>${content.slice(start + length)}`;
   }
   return { files: files.map((item) => (item.path === filePath ? { ...item, content: next, blob: null } : item)), path: filePath };
+}
+
+/**
+ * Several typed texts and links, applied one after the other to the same files in memory (nothing is written here). The first one that
+ * cannot be placed stops the whole batch; the error says which item it was, so the editor can show it and keep every change.
+ */
+function applyTextBatch(files, page, { texts = [], links = [], scope, others = [] } = {}) {
+  let current = files;
+  let path = null;
+  const note = (error, item) => { if (error && typeof error === 'object') error.details = { ...(error.details || {}), item }; return error; };
+  texts.forEach((item) => {
+    const from = String(item?.oldText ?? '').replace(/\s+/g, ' ').trim();
+    const to = String(item?.newText ?? '').replace(/\s+/g, ' ').trim();
+    if (!from) throw new ValidationError('Click a text in the preview first.');
+    if (from.length > MAX_TEXT || to.length > MAX_TEXT) throw new ValidationError(`Text is limited to ${MAX_TEXT} characters.`);
+    if (from === to) return;
+    const clicked = cleanSource(item.source);
+    const mode = resolver.cleanScope(item.scope ?? scope);
+    try {
+      const done = mode === 'single-instance' && clicked?.file ? editInstance(current, page, from, to, clicked, others) : applyEdit(current, page, from, to, clicked, mode);
+      current = done.files;
+      path = done.path || path;
+    } catch (error) { throw note(error, { kind: 'text', id: item.id, text: from, next: to }); }
+  });
+  links.forEach((item) => {
+    const from = String(item?.text ?? '').replace(/\s+/g, ' ').trim();
+    const piece = String(item?.part ?? '').replace(/\s+/g, ' ').trim();
+    if (!from) throw new ValidationError('Click a text in the preview first.');
+    if (piece && !from.includes(piece)) throw new ValidationError('The selected words are not part of this text.');
+    try {
+      const done = applyLink(current, page, from, piece, cleanUrl(item.url), cleanSource(item.source), { partIndex: Number.isInteger(item.partIndex) ? item.partIndex : undefined, newTab: typeof item.newTab === 'boolean' ? item.newTab : undefined });
+      current = done.files;
+      path = done.path || path;
+    } catch (error) { throw note(error, { kind: 'link', text: from }); }
+  });
+  return { files: current, path };
 }
 
 async function setLink({ user, siteId, pageId, text, part, url, source = null }) {
@@ -1572,4 +1618,4 @@ async function setLink({ user, siteId, pageId, text, part, url, source = null })
   });
 }
 
-module.exports = { editText, editInstance, setLink, applyEdit, applyLink, occurrences, patternFor, waitForActiveEdits, trackProjectEdit, commitTextChange };
+module.exports = { editText, editInstance, setLink, applyTextBatch, applyEdit, applyLink, occurrences, patternFor, waitForActiveEdits, trackProjectEdit, commitTextChange };

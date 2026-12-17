@@ -57,7 +57,8 @@ function providerError(error) {
 }
 
 
-const SEND_MAX_SIDE = 2048; // what the model receives; larger photos are scaled down (they would only slow the request down)
+// What the model receives; larger photos are scaled down (image models answer at about 1-1.5 megapixels anyway, so more only slows the request).
+const SEND_MAX_SIDE = Number.parseInt(process.env.IMAGE_ENHANCE_SEND_SIDE, 10) || 1280;
 
 /**
  * The photo as the model should see it: upright (EXIF rotation applied, so "portrait" really is portrait and the shape check is
@@ -194,8 +195,8 @@ async function validateAndNormalize(output, original, { local = false } = {}) {
   else if (long < wanted * 0.98) pipeline = pipeline.resize({ width: width >= height ? wanted : undefined, height: height > width ? wanted : undefined, fit: 'inside', kernel: 'lanczos3' });
 
   // Keep the original's family of format: photos stay compact JPEG/WebP; PNG (and anything else) stays lossless PNG.
-  let target = { mime: 'image/png', extension: 'png', encode: (image) => image.png({ compressionLevel: 9 }) };
-  if (original.mime === 'image/jpeg') target = { mime: 'image/jpeg', extension: 'jpg', encode: (image) => image.jpeg({ quality: 92, mozjpeg: true }) };
+  let target = { mime: 'image/png', extension: 'png', encode: (image) => image.png({ compressionLevel: 6 }) };
+  if (original.mime === 'image/jpeg') target = { mime: 'image/jpeg', extension: 'jpg', encode: (image) => image.jpeg({ quality: 92 }) };
   else if (original.mime === 'image/webp') target = { mime: 'image/webp', extension: 'webp', encode: (image) => image.webp({ quality: 92 }) };
 
   // Finishing: measure the picture and correct its lighting, colour cast and clarity (bounded; a good photo is barely touched).
@@ -231,10 +232,13 @@ async function validateAndNormalize(output, original, { local = false } = {}) {
 async function enhance(original, { signal, deps = {} } = {}) {
   if (!isEnabled()) throw new EnhanceError('DISABLED', 'AI photo enhancement is not available right now.', { retryable: false });
   const call = deps.requestModel || requestModel;
+  const startedAt = Date.now();
   const prepared = await prepareOriginal(original);
   // From here on `original` is the upright photo: shape and scene checks compare against what people actually see.
   const upright = { ...original, buffer: prepared.oriented, width: prepared.width, height: prepared.height };
+  const modelStartedAt = Date.now();
   let answer = await call({ buffer: prepared.sent, mime: prepared.sentMime, signal, systemPrompt: IMAGE_ENHANCE_SYSTEM_PROMPT });
+  const modelMs = Date.now() - modelStartedAt;
   let checked;
   let method = 'ai';
   try {
@@ -254,7 +258,7 @@ async function enhance(original, { signal, deps = {} } = {}) {
     method = 'local';
   }
   const usage = method === 'local' ? {} : (answer?.usage || {});
-  logger.info(`Enhanced a photo (${method}) with ${model()}: ${original.width}x${original.height} -> ${checked.width}x${checked.height}, similarity ${checked.similarity}`);
+  logger.info(`Enhanced a photo (${method}) with ${model()}: ${original.width}x${original.height} -> ${checked.width}x${checked.height}, similarity ${checked.similarity}; took ${Date.now() - startedAt} ms (sent ${prepared.sent.length} bytes, model ${modelMs} ms, checks and finishing ${Date.now() - startedAt - modelMs} ms)`);
   return { ...checked, method, model: method === 'local' ? 'veave-photo-finisher' : model(), usage: { promptTokens: usage.prompt_tokens || 0, completionTokens: usage.completion_tokens || 0, totalTokens: usage.total_tokens || 0, cost: Number(usage.cost) || 0 } };
 }
 

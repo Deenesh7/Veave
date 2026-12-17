@@ -63,6 +63,14 @@ export function sectionLayoutScript() {
     return { left: r.left + num(cs.borderLeftWidth), top: r.top + num(cs.borderTopWidth), right: r.right - num(cs.borderRightWidth), bottom: r.bottom - num(cs.borderBottomWidth) };
   }
   function isAbsolute(el) { var p = getComputedStyle(el).position; return p === 'absolute' || p === 'fixed'; }
+  // A freely placed element that stays in the flow: position relative with left/top offsets. It keeps the room it had in its parent, so
+  // nothing around it moves when it is moved, and it keeps its own width and height. The mark tells it apart from a site's own relative boxes.
+  function isRel(el) {
+    if (getComputedStyle(el).position !== 'relative') return false;
+    return el.hasAttribute('data-studio-free-rel') || (el.style.position === 'relative' && (el.style.left !== '' || el.style.top !== ''));
+  }
+  // Placed freely: absolute (the site's own, or an older save of this editor) or moved with offsets (isRel).
+  function isFree(el) { return isAbsolute(el) || isRel(el); }
 
   // The resolved track sizes of a grid ("120px 120px [name] 80px"): the browser reports every track, explicit or implicit, in px.
   function trackSizes(text) {
@@ -168,13 +176,13 @@ export function sectionLayoutScript() {
   function infoOf(el) {
     var parent = boxParent(el);
     var parentGrid = gridOf(parent);
-    var mode = isAbsolute(el) ? 'absolute' : parentGrid ? 'grid' : 'flow';
+    var mode = isFree(el) ? 'absolute' : parentGrid ? 'grid' : 'flow';
     var out = { mode: mode, parent: parent, box: contentBox(mode === 'absolute' ? hostOf(el) : parent), flow: mode === 'flow' ? flowKind(parent) : null, ownGrid: gridOf(el) };
     if (mode === 'grid') { out.grid = parentGrid; out.placement = placementOf(parentGrid, el); out.explicit = placed(el); }
     if (mode === 'absolute') {
       // Free position the owner switched on is marked, so it can be switched off again; a site's own absolute elements are not.
       var anchor = el.offsetParent || document.body;
-      out.anchor = anchor; out.free = el.hasAttribute('data-veave-free') || /(^|\s)veave-free(\s|$)/.test(el.getAttribute('class') || '') || el.style.position === 'absolute';
+      out.anchor = anchor; out.free = el.hasAttribute('data-veave-free') || /(^|\s)veave-free(\s|$)/.test(el.getAttribute('class') || '') || el.style.position === 'absolute' || isRel(el);
       var pb = paddingBox(parent); var r = el.getBoundingClientRect();
       out.local = { x: Math.round(r.left - pb.left), y: Math.round(r.top - pb.top), w: Math.round(r.width), h: Math.round(r.height) };
     }
@@ -388,58 +396,24 @@ export function sectionLayoutScript() {
     var cs = getComputedStyle(n);
     return cs.position !== 'static' || (cs.transform && cs.transform !== 'none') || (cs.perspective && cs.perspective !== 'none') || (cs.filter && cs.filter !== 'none') || /paint|layout|strict|content/.test(cs.contain || '') || /transform|filter|perspective/.test(cs.willChange || '');
   }
+  /**
+   * Free position: the element is given left/top offsets (position: relative), so it can be moved anywhere inside its parent without
+   * leaving the flow. It keeps its width and height, its children move with it, and nothing else changes: the siblings after it keep
+   * their places (an absolutely placed element gives its room up and they all slid into it). `anchorEl` (the section's content area)
+   * is the box it may be moved inside; without it, its own parent.
+   */
   function planFree(el, anchorEl) {
     var holder = boxParent(el);
-    var changes = [];
-    // The element is placed relative to the box the browser will really measure from. With an anchor (the section's content area) the
-    // wrappers in between that are only "position: relative" (and hold nothing else positioned) are set to static, so the element can
-    // go anywhere in the section; wrappers that do more than that (a transform, positioned children) keep being the anchor.
-    var parent = anchorEl && anchorEl !== el && anchorEl.contains(el) ? anchorEl : holder;
-    if (parent !== holder) {
-      for (var n = holder; n && n !== parent; n = n.parentElement) {
-        if (!makesContainingBlock(n)) continue;
-        var cs = getComputedStyle(n);
-        var plain = cs.position === 'relative' && cs.transform === 'none' && cs.filter === 'none' && cs.perspective === 'none' && !/paint|layout|strict|content/.test(cs.contain || '')
-          && !Array.prototype.some.call(n.querySelectorAll('*'), function (k) { return k !== el && !el.contains(k) && getComputedStyle(k).position === 'absolute' && k.offsetParent === n; });
-        if (plain) changes.push([n, 'position', 'static']); else { parent = n; break; }
-      }
-    }
-    var r = el.getBoundingClientRect();
-    // The page's own grid stays as it is: when the element leaves a CSS grid, the other items keep their cells (they would otherwise flow
-    // into the empty one) and the rows keep their sizes.
-    var holderGrid = gridOf(holder);
-    if (holderGrid) {
-      Array.prototype.forEach.call(holder.children, function (k) {
-        if (k === el || isAbsolute(k) || getComputedStyle(k).display === 'none' || (k.closest && k.closest('[data-studio-ui]')) || placed(k)) return;
-        var css = placementCss(placementOf(holderGrid, k));
-        changes.push([k, 'gridColumn', css.gridColumn], [k, 'gridRow', css.gridRow]);
-        k.setAttribute('data-studio-free-pin', '');
-      });
-      var rowsNow = getComputedStyle(holder).gridTemplateRows;
-      if (holderGrid.rows.length && rowsNow && rowsNow !== 'none' && !holder.style.gridTemplateRows) { changes.push([holder, 'gridTemplateRows', rowsNow]); holder.setAttribute('data-studio-free-rows', ''); }
-    }
-    if (getComputedStyle(parent).position === 'static') changes.push([parent, 'position', 'relative']);
-    var pb = paddingBox(parent);
-    var pw = Math.max(1, pb.right - pb.left);
-    var was = {}; ['position', 'left', 'top', 'right', 'bottom', 'width', 'height', 'margin', 'gridColumn', 'gridRow'].forEach(function (p) { was[p] = el.style[p] || ''; });
+    el.__studioHost = anchorEl && anchorEl !== el && anchorEl.contains(el) ? anchorEl : holder;
+    var was = {}; ['position', 'left', 'top', 'right', 'bottom', 'margin', 'gridColumn', 'gridRow', 'width', 'height'].forEach(function (p) { was[p] = el.style[p] || ''; });
     el.setAttribute('data-studio-free-was', JSON.stringify(was));
-    // An element that names a grid area is positioned inside that area (of the grid around it), not relative to the section: it leaves it.
-    var ecs = getComputedStyle(el);
-    if (ecs.gridColumnStart !== 'auto' || ecs.gridRowStart !== 'auto' || ecs.gridColumnEnd !== 'auto' || ecs.gridRowEnd !== 'auto') changes.push([el, 'gridColumn', 'auto'], [el, 'gridRow', 'auto']);
-    // Taking the element out of the flow must not make its parent shrink (and move, in a centred row): the parent keeps its height.
-    var hcs = getComputedStyle(holder);
-    var ph = holder.getBoundingClientRect().height - (hcs.boxSizing === 'border-box' ? 0 : num(hcs.paddingTop) + num(hcs.paddingBottom) + num(hcs.borderTopWidth) + num(hcs.borderBottomWidth));
-    // (not for a picture or text just added: its own space is not worth keeping, it would stay behind as an empty area)
-    if (ph > 0 && !holder.style.minHeight && holder !== root && !el.hasAttribute('data-studio-pending-new')) { changes.push([holder, 'minHeight', Math.round(ph) + 'px']); holder.setAttribute('data-studio-free-minh', ''); }
-    changes.push([el, 'position', 'absolute'], [el, 'left', Math.round((r.left - pb.left) / pw * 10000) / 100 + '%'], [el, 'top', Math.round(r.top - pb.top) + 'px'], [el, 'width', Math.round(el.offsetWidth || r.width) + 'px'], [el, 'margin', '0px']);
-    // A picture styled "height: 100%" (filling its card) would, once absolute, fill the whole section instead: it keeps its own size.
-    if (/^(IMG|PICTURE|VIDEO|CANVAS|SVG|IFRAME)$/i.test(el.tagName) && r.height > 0) changes.push([el, 'height', Math.round(el.offsetHeight || r.height) + 'px']);
-    return changes;
+    el.setAttribute('data-studio-free-rel', '');
+    return [[el, 'position', 'relative'], [el, 'left', '0px'], [el, 'top', '0px']];
   }
   // Back into the flow: what Free position and dragging wrote is taken off again (what the element had before, when that is known).
   function planUnfree(el) {
     var was = null; try { was = JSON.parse(el.getAttribute('data-studio-free-was') || 'null'); } catch (err) { was = null; }
-    el.removeAttribute('data-studio-free-was');
+    el.removeAttribute('data-studio-free-was'); el.removeAttribute('data-studio-free-rel'); el.__studioHost = null;
     var props = ['position', 'left', 'top', 'right', 'bottom', 'margin'].concat(was ? ['width', 'height', 'gridColumn', 'gridRow'] : []);
     var out = props.map(function (p) { return [el, p, was ? was[p] || '' : '']; });
     // The parent gets its own height back when no other element is freely placed in it.
@@ -455,7 +429,10 @@ export function sectionLayoutScript() {
   // New left/top for an absolutely placed element moved by (dx, dy) on screen, kept inside its parent's content box. The values are
   // written in the units the element already uses (a percentage stays a percentage of the anchor's width).
   // The box a freely placed element is measured from and kept inside: its positioned ancestor within the section (else its parent).
-  function hostOf(el) { var a = el.offsetParent; return a && a !== root && root.contains(a) ? a : boxParent(el); }
+  function hostOf(el) {
+    if (isRel(el)) return el.__studioHost && el.__studioHost.isConnected ? el.__studioHost : boxParent(el);
+    var a = el.offsetParent; return a && a !== root && root.contains(a) ? a : boxParent(el);
+  }
   function planAbsolute(el, start, dx, dy) {
     var host = hostOf(el); var box = paddingBox(host);
     var nx = start.left + dx; var ny = start.top + dy;
@@ -463,6 +440,13 @@ export function sectionLayoutScript() {
     // element must not be allowed out of it (a clipping box would cut off what leaves it, and the picture would vanish).
     nx = Math.max(box.left, Math.min(Math.max(box.left, box.right - start.width), nx));
     ny = Math.max(box.top, Math.min(Math.max(box.top, box.bottom - start.height), ny));
+    // Moved with offsets: the new left/top are the element's current offsets plus how far it still has to travel (read from where it is
+    // now, so the result is the same however often it is asked for during one drag).
+    if (isRel(el)) {
+      var here = el.getBoundingClientRect(); var rcs = getComputedStyle(el);
+      var hundredth = function (v) { return Math.round(v * 100) / 100; };
+      return { x: nx, y: ny, left: hundredth(num(rcs.left) + (nx - here.left)) + 'px', top: hundredth(num(rcs.top) + (ny - here.top)) + 'px' };
+    }
     var anchor = el.offsetParent || document.body;
     var ab = anchor === document.body || anchor === document.documentElement ? { left: -window.scrollX, top: -window.scrollY, right: window.innerWidth, bottom: 0 } : paddingBox(anchor);
     var cs = getComputedStyle(el);
@@ -472,5 +456,5 @@ export function sectionLayoutScript() {
     return { x: nx, y: ny, left: leftPct ? Math.round(x / aw * 10000) / 100 + '%' : Math.round(x) + 'px', top: Math.round(y) + 'px' };
   }
 
-  window.__studioLayout = { hostOf: hostOf, placementOf: placementOf, trackAt: trackAt, boxParent: boxParent, contentBox: contentBox, paddingBox: paddingBox, gridOf: gridOf, cellsOf: cellsOf, clampPlacement: clampPlacement, cellRect: cellRect, placementCss: placementCss, conflicts: conflicts, infoOf: infoOf, summary: summary, planGrid: planGrid, childRects: childRects, settle: settle, canBecomeGrid: canBecomeGrid, gridSizeFor: gridSizeFor, planFirstGrid: planFirstGrid, previewGrid: previewGrid, mainContainer: mainContainer, imageBlock: imageBlock, parentGrows: parentGrows, planColumns: planColumns, planFree: planFree, planUnfree: planUnfree, planAbsolute: planAbsolute, isAbsolute: isAbsolute };
+  window.__studioLayout = { hostOf: hostOf, placementOf: placementOf, trackAt: trackAt, boxParent: boxParent, contentBox: contentBox, paddingBox: paddingBox, gridOf: gridOf, cellsOf: cellsOf, clampPlacement: clampPlacement, cellRect: cellRect, placementCss: placementCss, conflicts: conflicts, infoOf: infoOf, summary: summary, planGrid: planGrid, childRects: childRects, settle: settle, canBecomeGrid: canBecomeGrid, gridSizeFor: gridSizeFor, planFirstGrid: planFirstGrid, previewGrid: previewGrid, mainContainer: mainContainer, imageBlock: imageBlock, parentGrows: parentGrows, planColumns: planColumns, planFree: planFree, planUnfree: planUnfree, planAbsolute: planAbsolute, isAbsolute: isAbsolute, isFree: isFree };
 }

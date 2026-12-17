@@ -118,6 +118,7 @@ async function fail(assetId, error) {
 }
 
 async function run({ site, user, assetId }) {
+  const queuedAt = Date.now();
   await slot();
   try {
     const original = await TemplateAsset.findOne({ _id: assetId, siteId: site._id, source: 'upload' }).lean();
@@ -137,6 +138,7 @@ async function run({ site, user, assetId }) {
     // Done only now, when a valid enhanced picture is stored.
     await TemplateAsset.updateOne({ _id: assetId }, { $set: { 'enhancement.status': 'completed', 'enhancement.error': null, 'enhancement.errorCode': null, 'enhancement.completedAt': new Date(), 'enhancement.enhancedAssetId': enhanced._id, 'enhancement.model': result.model } });
     await charge({ userId: idOf(user), assetId, projectId: site.projectId, result });
+    logger.info(`Enhancement ${assetId} finished in ${Date.now() - queuedAt} ms in all (${result.method})`);
   } catch (error) {
     await fail(assetId, error);
   } finally { release(); }

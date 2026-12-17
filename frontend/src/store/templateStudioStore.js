@@ -1526,8 +1526,9 @@ export const useTemplateStudioStore = create((set, get) => ({
     if (watching) return;
     watching = true;
     try {
-      for (let round = 0; round < 120; round += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 2500));
+      for (let round = 0; round < 300; round += 1) {
+        // While an enhancement runs the result is looked for every second, so it shows up as soon as it is ready.
+        await new Promise((resolve) => setTimeout(resolve, get().images.some((image) => image.enhancement?.active) ? 1000 : 2500));
         await get().loadImages();
         const working = get().images.some((image) => image.captionStatus === 'pending' || image.enhancement?.active);
         const uploading = get().uploads.some((item) => item.status === 'queued' || item.status === 'uploading');

@@ -520,24 +520,134 @@ export function sectionEditScript() {
   function height() { window.parent.postMessage({ type: 'sec-edit-height', height: Math.ceil(window.__secNatural ? window.__secNatural(root) : root.getBoundingClientRect().height) }, '*'); }
   root.addEventListener('input', report);
   // The words highlighted inside a text being typed, so the studio can turn just those into a link.
+  // The highlighted Range is kept here (lastRange): clicking the toolbar or typing in the address box moves the focus out of this page,
+  // and the link must still go exactly where the words were highlighted, not on the current selection.
   var lastPick = '';
-  document.addEventListener('selectionchange', function () {
+  var lastRange = null;
+  window.__studioLinkHold = false;
+  function hostOf(node) { var h = node ? (node.nodeType === 1 ? node : node.parentElement) : null; return h && h.closest ? h.closest('[data-studio-edit]') : null; }
+  // How many times the same words already appear before the highlighted ones, so the same words elsewhere in the text are not linked by mistake.
+  function wordsBefore(host, range, part) {
+    if (!part) return 0;
+    var pre = document.createRange(); pre.selectNodeContents(host); pre.setEnd(range.startContainer, range.startOffset);
+    var text = norm(pre.toString()); var n = 0; var at = 0;
+    // Counted like the server counts them: whole words only (a word inside a longer word does not count).
+    var word = /[A-Za-z0-9]/;
+    while ((at = text.indexOf(part, at)) >= 0) {
+      var before = text.charAt(at - 1); var after = text.charAt(at + part.length);
+      if (!((word.test(part.charAt(0)) && word.test(before)) || (word.test(part.charAt(part.length - 1)) && word.test(after)))) n += 1;
+      at += part.length;
+    }
+    return n;
+  }
+  function describeLink(host, range, part, forced) {
+    var idx = Number(host.getAttribute('data-studio-edit'));
+    var anchor = host.closest('a') || (range ? null : host.querySelector('a'));
+    if (!anchor && range) { var inside = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement; anchor = inside && inside.closest ? inside.closest('a') : null; }
+    return { type: 'sec-selection', id: idx, part: part, partIndex: range && part ? wordsBefore(host, range, part) : 0, whole: !part, forced: !!forced,
+      href: anchor ? anchor.getAttribute('href') || '' : '', newTab: anchor ? anchor.getAttribute('target') === '_blank' : false, inLink: !!anchor,
+      text: norm(host.textContent), old: items[idx].old, source: items[idx].source };
+  }
+  function currentSelection(forced) {
     var s = window.getSelection();
-    var node = s && s.anchorNode;
-    var host = node ? (node.nodeType === 1 ? node : node.parentElement) : null;
-    host = host && host.closest ? host.closest('[data-studio-edit]') : null;
+    var host = s && s.rangeCount ? hostOf(s.anchorNode) : null;
+    if (host && items[Number(host.getAttribute('data-studio-edit'))] && !s.isCollapsed && host.contains(s.focusNode) && (forced || host.hasAttribute('data-studio-typing'))) {
+      var range = s.getRangeAt(0).cloneRange();
+      lastRange = range;
+      return { host: host, range: range, part: norm(s.toString()) };
+    }
+    if (forced && lastRange && lastRange.startContainer.isConnected) {
+      var kept = hostOf(lastRange.startContainer);
+      if (kept && items[Number(kept.getAttribute('data-studio-edit'))]) return { host: kept, range: lastRange, part: norm(lastRange.toString()) };
+    }
+    return null;
+  }
+  // No words highlighted: the whole text of the selected element becomes the link.
+  function selectedTextHost() {
+    var chosen = document.querySelector('[data-studio-selected]');
+    if (!chosen) return null;
+    if (chosen.hasAttribute('data-studio-edit')) return chosen;
+    var inner = chosen.querySelectorAll('[data-studio-edit]');
+    return inner.length === 1 ? inner[0] : null;
+  }
+  document.addEventListener('selectionchange', function () {
+    // While the address box is open the highlighted words are kept as they are: the focus left this page on purpose.
+    if (window.__studioLinkHold) return;
+    var s = window.getSelection();
+    var host = s && s.rangeCount ? hostOf(s.anchorNode) : null;
     var msg = { type: 'sec-selection', id: -1, part: '' };
     if (host && host.hasAttribute('data-studio-typing') && items[Number(host.getAttribute('data-studio-edit'))]) {
-      var idx = Number(host.getAttribute('data-studio-edit'));
       var part = s.isCollapsed || !host.contains(s.focusNode) ? '' : norm(s.toString());
-      var anchor = host.closest('a');
-      msg = { type: 'sec-selection', id: idx, part: part, href: anchor ? anchor.getAttribute('href') || '' : '', inLink: !!anchor, text: norm(host.textContent), old: items[idx].old, source: items[idx].source };
+      var range = part ? s.getRangeAt(0).cloneRange() : null;
+      if (range) lastRange = range;
+      msg = describeLink(host, range, part, false);
     }
-    var key = msg.id + '|' + msg.part + '|' + (msg.href || '');
+    var key = msg.id + '|' + msg.part + '|' + (msg.partIndex || 0) + '|' + (msg.href || '') + '|' + (msg.newTab ? 1 : 0);
     if (key === lastPick) return;
     lastPick = key;
     window.parent.postMessage(msg, '*');
   });
+  // The studio asks what a link would go on (the highlighted words, or the whole text), and holds it while the address is typed.
+  window.addEventListener('message', function (e) {
+    var d = e.data || {};
+    if (d.type === 'studio-link-capture') {
+      window.__studioLinkHold = true;
+      var found = currentSelection(true);
+      var host = found ? found.host : selectedTextHost();
+      if (host && items[Number(host.getAttribute('data-studio-edit'))]) window.parent.postMessage(describeLink(host, found ? found.range : null, found ? found.part : '', true), '*');
+      else window.parent.postMessage({ type: 'sec-selection', id: -1, part: '', none: true }, '*');
+    } else if (d.type === 'studio-link-release') {
+      window.__studioLinkHold = false; lastRange = null; lastPick = '';
+    } else if (d.type === 'studio-apply-link') {
+      applyLinkInPreview(d);
+      window.__studioLinkHold = false; lastRange = null; lastPick = '';
+    }
+  });
+  // The link shows at once; it is written into the website's code with everything else when Save is pressed.
+  function textPieces(host) {
+    var out = []; var w = document.createTreeWalker(host, NodeFilter.SHOW_TEXT); var n;
+    while ((n = w.nextNode())) out.push(n);
+    return out;
+  }
+  // The place of the words in the text: the highlighted Range when it still matches, else the n-th time the words appear.
+  function rangeFor(host, d) {
+    if (lastRange && lastRange.startContainer.isConnected && host.contains(lastRange.startContainer) && (!d.part || norm(lastRange.toString()) === d.part)) return lastRange;
+    var range = document.createRange();
+    if (!d.part) { range.selectNodeContents(host); return range; }
+    var nodes = textPieces(host); var full = nodes.map(function (t) { return t.nodeValue; }).join('');
+    var at = -1; var from = 0; var want = Number(d.partIndex) || 0;
+    for (var k = 0; k <= want; k += 1) { at = full.indexOf(d.part, from); if (at < 0) break; from = at + d.part.length; }
+    if (at < 0) return null;
+    var pos = 0; var started = false;
+    for (var i = 0; i < nodes.length; i += 1) {
+      var len = nodes[i].nodeValue.length;
+      if (!started && at < pos + len) { range.setStart(nodes[i], at - pos); started = true; }
+      if (started && at + d.part.length <= pos + len) { range.setEnd(nodes[i], at + d.part.length - pos); return range; }
+      pos += len;
+    }
+    return null;
+  }
+  function applyLinkInPreview(d) {
+    var host = document.querySelector('[data-studio-edit="' + Number(d.id) + '"]');
+    if (!host) return;
+    var range = rangeFor(host, d);
+    if (!range) return;
+    var pieces = textPieces(host).filter(function (n) { return range.intersectsNode(n); });
+    var seen = [];
+    pieces.forEach(function (node) {
+      var from = node === range.startContainer ? range.startOffset : 0;
+      var to = node === range.endContainer ? range.endOffset : node.nodeValue.length;
+      if (to <= from) return;
+      var around = node.parentElement && node.parentElement.closest('a');
+      if (d.remove) { if (around && seen.indexOf(around) < 0) { seen.push(around); if (host.contains(around)) around.replaceWith.apply(around, Array.prototype.slice.call(around.childNodes)); else around.removeAttribute('href'); } return; }
+      var set = function (a) { a.setAttribute('href', d.url); if (d.newTab) { a.setAttribute('target', '_blank'); a.setAttribute('rel', 'noopener noreferrer'); } else { a.removeAttribute('target'); a.removeAttribute('rel'); } };
+      if (around) { if (seen.indexOf(around) < 0) { seen.push(around); set(around); } return; }
+      var part = document.createRange(); part.setStart(node, from); part.setEnd(node, to);
+      var made = document.createElement('a'); set(made); made.setAttribute('data-studio-pending-link', '');
+      part.surroundContents(made);
+    });
+    if (d.remove && !pieces.length) { var holder = host.closest('a'); if (holder) holder.removeAttribute('href'); }
+  }
   root.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
   window.addEventListener('load', function () { height(); setTimeout(height, 600); });
   window.addEventListener('resize', height);
@@ -628,7 +738,7 @@ export function sectionVisualScript() {
   grips.style.cssText = 'position:absolute;left:0;top:0;right:0;bottom:0';
   box.appendChild(grips);
   // The eight resize boxes. Dragging them is handled by sectionResizeScript.
-  [['nw', 'left:-7px;top:-7px;cursor:nwse-resize'], ['n', 'left:50%;margin-left:-6px;top:-7px;cursor:ns-resize'], ['ne', 'right:-7px;top:-7px;cursor:nesw-resize'], ['w', 'left:-7px;top:50%;margin-top:-6px;cursor:ew-resize'], ['e', 'right:-7px;top:50%;margin-top:-6px;cursor:ew-resize'], ['sw', 'left:-7px;bottom:-7px;cursor:nesw-resize'], ['s', 'left:50%;margin-left:-6px;bottom:-7px;cursor:ns-resize'], ['se', 'right:-7px;bottom:-7px;cursor:nwse-resize']].forEach(function (h) {
+  [['nw', 'left:-11px;top:-11px;cursor:nwse-resize'], ['n', 'left:50%;margin-left:-6px;top:-11px;cursor:ns-resize'], ['ne', 'right:-11px;top:-11px;cursor:nesw-resize'], ['w', 'left:-11px;top:50%;margin-top:-6px;cursor:ew-resize'], ['e', 'right:-11px;top:50%;margin-top:-6px;cursor:ew-resize'], ['sw', 'left:-11px;bottom:-11px;cursor:nesw-resize'], ['s', 'left:50%;margin-left:-6px;bottom:-11px;cursor:ns-resize'], ['se', 'right:-11px;bottom:-11px;cursor:nwse-resize']].forEach(function (h) {
     var n = document.createElement('i');
     n.setAttribute('data-studio-handle', h[0]);
     n.style.cssText = 'position:absolute;width:12px;height:12px;background:#fff;border:2px solid ' + COLOR + ';border-radius:2px;pointer-events:auto;box-sizing:border-box;' + h[1];
@@ -725,9 +835,9 @@ export function sectionVisualScript() {
       additive: !!window.__studioAdd, tagName: tag, text: norm(el.textContent).slice(0, 600), className: cls, id: el.id || '', elementId: vid(el),
       selector: tag + (el.id ? '#' + el.id : (cls ? '.' + cls.split(' ')[0] : '')), elementPath: path,
       size: { width: Math.round(r.width), height: Math.round(r.height) }, rect: r,
-      isImage: tag === 'img' || !!(img && tag === 'img'), isLink: !!anchor, leafText: leaf && !!norm(el.textContent),
+      isImage: tag === 'img' || !!(img && tag === 'img'), isLink: (!!anchor && !el.hasAttribute('data-studio-link-removed')) || el.hasAttribute('data-studio-link'), leafText: leaf && !!norm(el.textContent),
       childCount: el.children.length, childList: kids.slice(0, 16).map(function (c, i) { return { index: Array.prototype.indexOf.call(el.children, c), tag: c.tagName.toLowerCase(), label: norm(c.textContent).slice(0, 24) }; }),
-      attributes: { src: (el.getAttribute('src') || (img && img.getAttribute('src')) || ''), alt: (el.getAttribute('alt') || ''), href: (anchor && anchor.getAttribute('href')) || '', placeholder: el.getAttribute('placeholder') || '', title: el.getAttribute('title') || '' },
+      attributes: { src: (el.getAttribute('src') || (img && img.getAttribute('src')) || ''), alt: (el.getAttribute('alt') || ''), href: el.hasAttribute('data-studio-link-removed') ? '' : el.getAttribute('data-studio-link') || (anchor && anchor.getAttribute('href')) || '', linkNewTab: el.hasAttribute('data-studio-link') ? el.getAttribute('data-studio-link-tab') === '1' : !!anchor && anchor.getAttribute('target') === '_blank', placeholder: el.getAttribute('placeholder') || '', title: el.getAttribute('title') || '' },
       imageInfo: img ? { width: img.naturalWidth || 0, height: img.naturalHeight || 0, renderedWidth: Math.round(img.getBoundingClientRect().width), renderedHeight: Math.round(img.getBoundingClientRect().height) } : undefined,
       sourceFile: s.file, sourceLine: s.line, sourceColumn: s.column, sourceExact: true, sourceComponent: '<' + tag + ' />',
       ref: refOf(el),
@@ -855,7 +965,7 @@ export function sectionVisualScript() {
   var committing = false;
   var commitSeq = 0;
   var injected = document.createElement('style');
-  injected.textContent = '[data-studio-edit]:not([data-studio-typing]){cursor:default!important;-webkit-user-select:none!important;user-select:none!important}[data-studio-edit][data-studio-typing]{cursor:text!important}[data-studio-selected]{cursor:move!important}[data-studio-held]{visibility:visible!important;opacity:1!important;pointer-events:auto!important;transition:none!important}[data-studio-held-x]{--tw-translate-x:0px!important}[data-studio-held-y]{--tw-translate-y:0px!important}[data-studio-held="block"]{display:block!important}[data-studio-held="flex"]{display:flex!important}[data-studio-held="grid"]{display:grid!important}[data-studio-dragging]{opacity:.35!important}body[data-studio-busy-drag],body[data-studio-busy-drag] *{cursor:grabbing!important;-webkit-user-select:none!important;user-select:none!important}';
+  injected.textContent = '[data-studio-edit]:not([data-studio-typing]){cursor:default!important;-webkit-user-select:none!important;user-select:none!important}[data-studio-edit][data-studio-typing]{cursor:text!important}[data-studio-selected]{cursor:move!important}[data-studio-link]:not([data-studio-selected]){outline:1px dotted rgba(47,123,255,.8)!important;outline-offset:2px}[data-studio-held]{visibility:visible!important;opacity:1!important;pointer-events:auto!important;transition:none!important}[data-studio-held-x]{--tw-translate-x:0px!important}[data-studio-held-y]{--tw-translate-y:0px!important}[data-studio-held="block"]{display:block!important}[data-studio-held="flex"]{display:flex!important}[data-studio-held="grid"]{display:grid!important}[data-studio-dragging]{opacity:.35!important}body[data-studio-busy-drag],body[data-studio-busy-drag] *{cursor:grabbing!important;-webkit-user-select:none!important;user-select:none!important}';
   document.head.appendChild(injected);
   var ghost = make('studio-vghost', 'position:absolute;display:none;pointer-events:none;z-index:2147483001;border:2px dashed ' + COLOR + ';background:rgba(94,123,95,.16);box-sizing:border-box;border-radius:3px');
   var dropLine = make('studio-vdrop', 'position:absolute;display:none;pointer-events:none;z-index:2147483002;background:#2F7BFF;border-radius:2px');
@@ -920,7 +1030,7 @@ export function sectionVisualScript() {
   function unfreeLive(freed, el, keep) {
     freed.undo.slice().reverse().forEach(function (c) { if (c[2] === '') c[0].style.removeProperty(kebab(c[1])); else c[0].style.setProperty(kebab(c[1]), c[2]); });
     if (keep) return;
-    el.removeAttribute('data-studio-free-was');
+    el.removeAttribute('data-studio-free-was'); el.removeAttribute('data-studio-free-rel'); el.__studioHost = null;
     freed.plan.forEach(function (c) {
       if (!c[0].removeAttribute) return;
       if (c[1] === 'minHeight') c[0].removeAttribute('data-studio-free-minh');
@@ -1297,7 +1407,7 @@ export function sectionVisualScript() {
     t.setAttribute('contenteditable', 'true'); t.setAttribute('data-studio-typing', ''); t.focus();
     try { var r = document.caretRangeFromPoint(x, y); if (r && t.contains(r.startContainer)) { var sl = window.getSelection(); sl.removeAllRanges(); sl.addRange(r); } } catch (err) { /* caret stays where focus put it */ }
   }
-  document.addEventListener('focusout', function (e) { var t = e.target; if (t && t.hasAttribute && t.hasAttribute('data-studio-typing')) { t.setAttribute('contenteditable', 'false'); t.removeAttribute('data-studio-typing'); } }, true);
+  document.addEventListener('focusout', function (e) { var t = e.target; if (window.__studioLinkHold) return; if (t && t.hasAttribute && t.hasAttribute('data-studio-typing')) { t.setAttribute('contenteditable', 'false'); t.removeAttribute('data-studio-typing'); } }, true);
   document.addEventListener('dblclick', function (e) {
     var t = e.target && e.target.closest ? e.target.closest('[data-studio-edit]') : null;
     if (!t) { var host = pick(e.target); var inner = host ? host.querySelectorAll(':scope > [data-studio-edit]') : []; if (inner.length === 1) t = inner[0]; }
@@ -1481,6 +1591,25 @@ export function sectionVisualScript() {
         else result = { kind: 'moveTo', ref: refOf(mover), anchor: refOf(kids[kids.length - 1]), container: refOf(toBox), placement: 'after' };
       }
       window.parent.postMessage({ type: 'sec-drag-end', history: d.history, reorder: result }, '*');
+    }
+    else if (d.type === 'studio-link-element' && el) {
+      // A link on a whole element shows as a dotted mark; the page is not restructured here (that would disturb dragging and sizing).
+      // The element is then written as a link with Save.
+      if (d.url) { el.setAttribute('data-studio-link', d.url); el.setAttribute('data-studio-link-tab', d.newTab ? '1' : '0'); }
+      else { el.removeAttribute('data-studio-link'); el.removeAttribute('data-studio-link-tab'); el.setAttribute('data-studio-link-removed', ''); }
+      refresh();
+    }
+    else if (d.type === 'studio-bg-preview') {
+      // A background chosen here shows behind the section at once; it is written into the website when Save is pressed.
+      var oldBg = document.getElementById('studio-bg-preview'); if (oldBg) oldBg.remove();
+      Array.prototype.forEach.call(document.querySelectorAll('[data-veave-bg]'), function (layer) { layer.style.display = d.hideSaved ? 'none' : ''; });
+      if (d.url || d.color) {
+        var bgEl = document.createElement('div'); bgEl.id = 'studio-bg-preview'; bgEl.setAttribute('data-studio-ui', '');
+        bgEl.style.cssText = 'position:absolute;top:0;left:0;right:0;bottom:0;z-index:-1;pointer-events:none;background:' + (d.url ? 'url("' + String(d.url).replace(/"/g, '%22') + '") center/cover no-repeat' : d.color);
+        if (d.url && d.overlay !== 'none') bgEl.style.boxShadow = 'inset 0 0 0 100vmax rgba(0,0,0,0.35)';
+        document.body.style.position = 'relative';
+        document.body.insertBefore(bgEl, document.body.firstChild);
+      }
     }
     else if (d.type === 'sec-layout' && el) { layoutAction(el, d); }
     else if (d.type === 'sec-snap') { snapCfg = window.__studioSnap = d.snap || { enabled: false }; sendGuides(); }

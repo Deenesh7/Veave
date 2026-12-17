@@ -17,7 +17,7 @@ const { getPage } = require('./templateSiteService');
 const { parseSource, walk } = require('./templateDependencyGraph');
 const { assertNoRunningJob, changeFiles } = require('./templatePageService');
 const { ValidationError, ConflictError } = require('../../utils/errors');
-const { trackProjectEdit, commitTextChange } = require('./templateTextEditor');
+const { trackProjectEdit, commitTextChange, applyTextBatch } = require('./templateTextEditor');
 const { createState, itemOf, mergeItems, clearItems, mapsAround, componentOf, isReused } = require('./templateItemStyles');
 const resolver = require('./templateTargetResolver');
 const responsive = require('./templateResponsiveStyles');
@@ -1165,6 +1165,80 @@ function classEdit(ctx, hit, done) {
   return cls;
 }
 
+
+// ---- links on any element --------------------------------------------------------------------------------------------------------
+const LINK_TAGS = new Set(['a', 'Link', 'NavLink']);
+const ROUTER_LINKS = new Set(['Link', 'NavLink']);
+
+/**
+ * The edits that make one selected element a link (or take its link away), written against the code as it is now:
+ *  - the element is a link itself, or sits inside one: that link's address is changed (a link is never put inside a link);
+ *  - a button: it becomes a link (same classes and styles, only the tag changes);
+ *  - anything else (picture, icon, number, card, container): the element is wrapped in <a> that takes no space of its own,
+ *    so the element keeps its look and its place. A list item's key moves to the wrapper, where React needs it.
+ * An empty `url` removes the link.
+ */
+function linkEdits(content, hit, url, newTab) {
+  const node = hit.node;
+  const opening = node.openingElement;
+  const name = jsxName(opening.name);
+  const attrOf = (open, wanted) => open.attributes.find((attr) => attr.type === 'JSXAttribute' && attr.name?.name === wanted);
+  const dropRange = (attr) => { let start = attr.start; while (start > 0 && /\s/.test(content[start - 1])) start -= 1; return { start, end: attr.end }; };
+  // Sets (string) or removes (null) the named attributes of an opening tag in one go.
+  const rewrite = (open, wanted) => {
+    const edits = [];
+    let added = '';
+    Object.entries(wanted).forEach(([attrName, value]) => {
+      const found = attrOf(open, attrName);
+      if (found && value === null) { const r = dropRange(found); edits.push({ start: r.start, end: r.end, text: '' }); }
+      else if (found) edits.push({ start: found.start, end: found.end, text: `${attrName}="${value}"` });
+      else if (value !== null) added += ` ${attrName}="${value}"`;
+    });
+    if (added) { const last = open.attributes[open.attributes.length - 1]; const at = last ? last.end : open.name.end; edits.push({ start: at, end: at, text: added }); }
+    return edits;
+  };
+  const rename = (element, to) => {
+    const edits = [{ start: element.openingElement.name.start, end: element.openingElement.name.end, text: to }];
+    if (element.closingElement) edits.push({ start: element.closingElement.name.start, end: element.closingElement.name.end, text: to });
+    return edits;
+  };
+  const external = /^(?:https?:)?\/\//i.test(url) || /^(?:mailto|tel):/i.test(url);
+  const targetAttrs = newTab ? { target: '_blank', rel: 'noopener noreferrer' } : { target: null, rel: null };
+  const inside = (element) => { let found = false; walk(element, (child) => { if (child !== element && child.type === 'JSXElement' && LINK_TAGS.has(jsxName(child.openingElement.name))) found = true; return !found; }); return found; };
+
+  let anchor = LINK_TAGS.has(name) ? node : null;
+  if (!anchor) for (let i = hit.parents.length - 1; i >= 0 && !anchor; i -= 1) { const up = hit.parents[i]; if (up.type === 'JSXElement' && LINK_TAGS.has(jsxName(up.openingElement.name))) anchor = up; }
+
+  if (anchor) {
+    const open = anchor.openingElement;
+    if (!url) {
+      if (!anchor.closingElement) return [{ start: anchor.start, end: anchor.end, text: '' }];
+      return [{ start: anchor.start, end: open.end, text: '' }, { start: anchor.closingElement.start, end: anchor.end, text: '' }];
+    }
+    const tag = jsxName(open.name);
+    if (ROUTER_LINKS.has(tag) && (external || newTab)) {
+      // A router link cannot open outside addresses or a new tab: it becomes a plain link with the same classes.
+      return [...rename(anchor, 'a'), ...rewrite(open, { href: url, to: null, ...targetAttrs })];
+    }
+    const own = ROUTER_LINKS.has(tag) ? 'to' : 'href';
+    return rewrite(open, { [own]: url, ...(ROUTER_LINKS.has(tag) ? {} : targetAttrs) });
+  }
+  if (!url) throw new ValidationError('This element has no link to remove.');
+  if (inside(node)) throw new ValidationError('This element already contains a link. Select that link to change it, or remove it first.');
+  if (name === 'button') {
+    const type = attrOf(opening, 'type');
+    return [...rename(node, 'a'), ...rewrite(opening, { href: url, ...targetAttrs }), ...(type ? [{ start: dropRange(type).start, end: type.end, text: '' }] : [])];
+  }
+  const edits = [];
+  let keyText = '';
+  const root = mapRootOf(node, hit.parents);
+  const key = root ? attrOf(opening, 'key') : null;
+  if (key) { keyText = ` ${content.slice(key.start, key.end)}`; const r = dropRange(key); edits.push({ start: r.start, end: r.end, text: '' }); }
+  const open = `<a href="${url}"${newTab ? ' target="_blank" rel="noopener noreferrer"' : ''}${keyText} style={{ display: 'contents', color: 'inherit', textDecoration: 'inherit' }}>`;
+  edits.push({ start: node.start, end: node.start, text: open }, { start: node.end, end: node.end, text: '</a>' });
+  return edits;
+}
+
 /**
  * @param files   the site's files
  * @param page    the page being edited ({ componentPath, name })
@@ -1187,13 +1261,15 @@ function applyElementOps(files, page, ops, { otherPages = [], acceptShared = fal
   ctx.renamed = new Map();
   const responsiveChanges = [];
   const classEdits = new Map();
+  const linkList = [];
+  const linkNodes = [];
 
   ops.forEach((op) => {
     if (!op || typeof op !== 'object') throw new ValidationError('That change is not valid.');
     const ref = cleanRef(op.ref);
     const scope = resolver.cleanScope(op.scope ?? requestScope);
     // Copying is only offered for the items of a list (a new record); a single element is not copied.
-    if (op.op !== 'style' && op.op !== 'attr' && op.op !== 'duplicate' && !STRUCTURAL.has(op.op)) throw new ValidationError('That kind of change is not supported.');
+    if (op.op !== 'style' && op.op !== 'attr' && op.op !== 'link' && op.op !== 'duplicate' && !STRUCTURAL.has(op.op)) throw new ValidationError('That kind of change is not supported.');
     // Which exact element, item and place is meant, and where the change is written. An unclear target is refused, never guessed.
     const resolved = resolver.resolveTarget(ctx, { ref, operation: op.op, scope, page, attrs: op.attrs });
     if (resolved.status === 'stale') throw new ConflictError(resolved.reason, 'ELEMENT_NOT_FOUND', { stale: true, reason: resolved.reason });
@@ -1212,6 +1288,20 @@ function applyElementOps(files, page, ops, { otherPages = [], acceptShared = fal
       responsiveChanges.push({ cls, breakpoint, styles: Object.fromEntries(entries) });
       ensureShared(ctx, hit.path, shared);
       results.push({ op: 'style', file: hit.path, line: ref.line, scope, breakpoint, responsiveClass: cls, reachesAllItems: resolved.target.repeated, target: where });
+      return;
+    }
+    if (op.op === 'link') {
+      const address = String(op.url ?? '').trim();
+      if (address.length > 2000 || /[\s"'`{}<>\\]/.test(address) || /^(?:javascript|data|vbscript):/i.test(address)) throw new ValidationError('That address has characters that can\'t be used in a link.');
+      // In a list or a component used in several places the link is written once, so it reaches every item: only on a yes.
+      if (resolved.target.repeated && scope !== 'all-instances') {
+        throw resolver.sharedTemplate('This element is drawn from a list or a shared component, so a link on it would reach every item. Confirm to link all of them.', { target: where });
+      }
+      ensureShared(ctx, hit.path, shared);
+      const code = ctx.text(hit.path);
+      linkEdits(code, hit, address, Boolean(op.newTab)).forEach((edit) => linkList.push({ path: hit.path, ...edit }));
+      linkNodes.push({ path: hit.path, start: hit.node.start, end: hit.node.end });
+      results.push({ op: 'link', file: hit.path, line: ref.line, scope, target: where });
       return;
     }
     if (op.op === 'style' || op.op === 'attr') {
@@ -1295,6 +1385,11 @@ function applyElementOps(files, page, ops, { otherPages = [], acceptShared = fal
     push(plan.path, styleEdit(ctx, plan));
     attributeEdits(ctx, plan, params).forEach((edit) => push(edit.path || plan.path, edit));
   });
+  // Two links in one save must not end up inside each other (a card and a picture in it): that would be a link inside a link.
+  linkNodes.forEach((one, index) => linkNodes.forEach((other, at) => {
+    if (index !== at && one.path === other.path && one.start <= other.start && other.end <= one.end && !(one.start === other.start && one.end === other.end)) throw new ValidationError('A link cannot sit inside another link: link either the outer element or the one inside it.');
+  }));
+  linkList.forEach((edit) => push(edit.path, { start: edit.start, end: edit.end, text: edit.text }));
   copies.edits.forEach((list, path) => list.forEach((edit) => push(path, edit)));
   classEdits.forEach((item) => { if (item.edit) push(item.path, item.edit); });
 
@@ -1392,21 +1487,37 @@ function inspectElement(files, page, rawRef, { otherPages = [] } = {}) {
   };
 }
 
-async function editElements({ user, siteId, pageId, ops, acceptShared = false, scope, expectedRevision }) {
+/**
+ * One save of the section editor: the typed texts, the style / attribute / structural changes and the links, all worked out against the
+ * same files in memory, validated once, written once (conditional on the project revision just read) and recorded as ONE revision.
+ * A failure anywhere writes nothing. `expectedSourceRevision` is the fingerprint of the code the editor was built from.
+ */
+async function editElements({ user, siteId, pageId, ops = [], texts = [], links = [], acceptShared = false, scope, expectedRevision, expectedSourceRevision }) {
+  if (!Array.isArray(ops) || !Array.isArray(texts) || !Array.isArray(links)) throw new ValidationError('That change is not valid.');
+  if (ops.length + texts.length + links.length > MAX_OPS) throw new ValidationError('Too many changes at once. Save fewer.');
+  if (!ops.length && !texts.length && !links.length) throw new ValidationError('There is nothing to save.');
   const { site, page } = await getPage(user, siteId, pageId);
   const others = await TemplatePage.find({ siteId: site._id, _id: { $ne: page._id } }).select('name route componentPath').lean();
   return trackProjectEdit(site.projectId, async () => {
     await assertNoRunningJob(site._id, page._id);
-    const change = await changeFiles(site, (files) => applyElementOps(files, page, ops, { otherPages: others, acceptShared: Boolean(acceptShared), scope }), { expectedRevision });
-    if (!change.changed.length) return { changed: false, files: [], verified: true };
-    const instruction = `Visual edit on ${page.name}: ${[...new Set(ops.map((op) => op.op))].join(', ')} (${ops.length} change${ops.length === 1 ? '' : 's'})`;
+    const compute = (files) => {
+      const typed = texts.length ? applyTextBatch(files, page, { texts, scope, others }) : { files };
+      const styled = ops.length ? applyElementOps(typed.files, page, ops, { otherPages: others, acceptShared: Boolean(acceptShared), scope }) : { files: typed.files, path: typed.path, results: [] };
+      const linked = links.length ? applyTextBatch(styled.files, page, { links, others }) : { files: styled.files };
+      return { files: linked.files, path: linked.path || styled.path || typed.path || null, results: styled.results };
+    };
+    const change = await changeFiles(site, compute, { expectedRevision, expectedSourceRevision });
+    if (!change.changed.length) return { changed: false, files: [], verified: true, sourceRevision: store.sourceRevisionOf(change.before) };
+    const kinds = [...new Set([...(texts.length ? ['text'] : []), ...ops.map((op) => op.op), ...(links.length ? ['link'] : [])])];
+    const total = ops.length + texts.length + links.length;
+    const instruction = `Visual edit on ${page.name}: ${kinds.join(', ')} (${total} change${total === 1 ? '' : 's'})`;
     const done = await commitTextChange({ site, user, change, instruction });
     // The change counts as saved only when the stored files really hold it.
     const after = await store.readSite(site);
     const stored = new Map(after.files.map((file) => [file.path, file.content]));
     const verified = change.changed.every((file) => stored.get(file.path) === file.content);
     if (!verified) throw new ConflictError('The change was written but could not be confirmed. Reload the preview and check it.', 'NOT_VERIFIED');
-    return { ...done, files: change.changed.map((file) => file.path), verified, results: change.extra.results };
+    return { ...done, files: change.changed.map((file) => file.path), verified, results: change.extra.results, sourceRevision: store.sourceRevisionOf(after.files) };
   });
 }
 
@@ -1416,7 +1527,7 @@ async function editElements({ user, siteId, pageId, ops, acceptShared = false, s
  * hold exactly what that edit wrote (or, for redo, what it replaced): a later change to them is never overwritten. The step is
  * itself saved as a new revision, so history only grows.
  */
-async function stepRevision({ user, siteId, pageId, number, direction, expectedRevision }) {
+async function stepRevision({ user, siteId, pageId, number, direction, expectedRevision, expectedSourceRevision }) {
   if (direction !== 'undo' && direction !== 'redo') throw new ValidationError('Say whether to undo or redo.');
   const { site, page } = await getPage(user, siteId, pageId);
   return trackProjectEdit(site.projectId, async () => {
@@ -1436,10 +1547,10 @@ async function stepRevision({ user, siteId, pageId, number, direction, expectedR
       const next = files.filter((file) => !touched.has(file.path) || target.has(file.path)).map((file) => (target.has(file.path) ? { ...file, content: target.get(file.path).content, blob: null } : file));
       target.forEach((file, path) => { if (!byPath.has(path) && !file.deleted) next.push({ path, content: file.content, language: file.language || 'plaintext' }); });
       return { files: next, path: [...touched][0] };
-    }, { expectedRevision });
+    }, { expectedRevision, expectedSourceRevision });
     if (!change.changed.length) return { changed: false, files: [] };
     const done = await commitTextChange({ site, user, change, instruction: `${undo ? 'Undid' : 'Redid'} visual edit ${rev.number} on ${page.name}` });
-    return { ...done, files: change.changed.map((file) => file.path), step: direction, of: rev.number };
+    return { ...done, files: change.changed.map((file) => file.path), step: direction, of: rev.number, sourceRevision: store.sourceRevisionOf(change.after) };
   });
 }
 
@@ -1457,7 +1568,7 @@ async function inspect({ user, siteId, pageId, ref }) {
   const out = inspectElement(files, page, ref, { otherPages: others });
   out.instance.identity.siteId = String(site._id);
   out.instance.identity.pageId = String(page._id);
-  return { ...out, projectRevision };
+  return { ...out, projectRevision, sourceRevision: store.sourceRevisionOf(files) };
 }
 
 module.exports = { applyElementOps, stepRevision, instanceText, reachesOtherPages, cleanAt, itemOfSource, inspectElement, resolveElement, editElements, inspect, resolve, internals: { createContext, locate, describe, bindingFor } };

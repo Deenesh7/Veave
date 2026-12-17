@@ -47,6 +47,14 @@ function assertRevision(expected, current) {
   }
 }
 
+/** The same check against the fingerprint of the site's source (see siteFileStore.sourceRevisionOf). */
+function assertSourceRevision(expected, current) {
+  if (expected === undefined || expected === null || expected === '') return;
+  if (String(expected) !== String(current)) {
+    throw new ConflictError('The website changed since this preview was loaded. Reload the preview and select the element again.', 'STALE_REVISION', { expected: String(expected), current: String(current) });
+  }
+}
+
 const text = (value, max) => (typeof value === 'string' && value.length <= max && !/[\u0000-\u001f]/.test(value) ? value : null);
 const id = (value) => (typeof value === 'string' && /^[\w:.@/#=-]{1,200}$/.test(value) ? value : null);
 const whole = (value, max = 1e6) => (Number.isInteger(Number(value)) && value !== null && value !== '' && Number(value) >= 0 && Number(value) <= max ? Number(value) : null);
@@ -171,7 +179,7 @@ function itemIndexByKey(records, binding, itemKey) {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // The resolver.
 
-const OPERATIONS = new Set(['style', 'attr', 'text', 'duplicate', 'delete', 'move', 'reorder', 'moveTo', 'insert', 'extract']);
+const OPERATIONS = new Set(['style', 'attr', 'text', 'link', 'duplicate', 'delete', 'move', 'reorder', 'moveTo', 'insert', 'extract']);
 
 /**
  * @param ctx   the editor's file context (createContext)
@@ -235,6 +243,9 @@ function resolveTarget(ctx, { ref, operation, scope, page, attrs = null }) {
     }
   } else if (op === 'text') {
     target.change = repeated ? 'data' : 'jsx';
+  } else if (op === 'link') {
+    // A link is written into the element's own code (or its wrapper); in a list or a shared component that code is shared.
+    target.change = 'jsx';
   } else if (info.kind === 'record') {
     target.change = 'record';
     if (mode === 'all-instances') return unclear('Copying, moving or deleting works on one item at a time.', { target });
@@ -247,6 +258,6 @@ function resolveTarget(ctx, { ref, operation, scope, page, attrs = null }) {
 }
 
 module.exports = {
-  SCOPES, DEFAULT_SCOPE, cleanScope, cleanIdentity, ambiguous, sharedTemplate, assertRevision,
+  SCOPES, DEFAULT_SCOPE, cleanScope, cleanIdentity, ambiguous, sharedTemplate, assertRevision, assertSourceRevision,
   returnedElement, memberPath, keyBinding, valueAt, propertyAt, literal, itemIndexByKey, resolveTarget
 };

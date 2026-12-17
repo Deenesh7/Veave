@@ -5,6 +5,7 @@ import { templateSiteService, apiMessage } from '../../services/templateSiteServ
 import { Modal, ConfirmModal, PrimaryButton, GhostButton, Spinner, Skeleton, ink, muted, line } from './ui';
 import { validatePhotoFile, isVideoFile, matchSection, wholeSectionNote, parseYouTubeUrl, YOUTUBE_OVERLAYS, youtubeBackgroundNote } from './panelLogic';
 import { useImageSrc } from './imageUtils';
+import CompareSlider from './CompareSlider';
 
 // The address the website names for a picture: the preview serves the site's files under /api/preview-assets/<token>/…, the code names them as /…
 export const pathInCode = (src) => {
@@ -21,9 +22,94 @@ export function Thumb({ siteId, image }) {
   return <Skeleton className="h-full w-full !rounded-none" />;
 }
 
+/** The finished enhancement next to the original: a slider, or both pictures side by side, with their sizes. */
+function EnhanceResult({ siteId, image, compare, rejected, busy, onUse, onReject, onRestore }) {
+  const e = image.enhancement || {};
+  const [view, setView] = useState('slider');
+  const before = useImageSrc(siteId, image, { full: true });
+  const after = useImageSrc(siteId, image, { full: true, version: 'enhanced' });
+  const aspect = image.width && image.height ? image.width / image.height : 4 / 3;
+  const size = (bytes) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round((bytes || 0) / 1024))} KB`);
+  const ready = before.src && after.src;
+  const tile = (label, src, tone, meta) => (
+    <figure className="min-w-0">
+      <div className={`relative overflow-hidden rounded border bg-[#EFEBE1] ${tone}`} style={{ aspectRatio: Math.min(Math.max(aspect, 0.6), 2) }}>
+        {src ? <img src={src} alt={`${label} picture`} draggable={false} className="h-full w-full object-contain" /> : <Skeleton className="h-full w-full !rounded-none" />}
+        <span className="absolute left-1 top-1 rounded bg-black/65 px-1.5 py-px text-[10px] font-medium text-white">{label}</span>
+      </div>
+      <figcaption className={`mt-1 truncate text-[11px] ${muted}`}>{meta}</figcaption>
+    </figure>
+  );
+  return (
+    <div className="mt-2 rounded-md border border-[#B8CBB9] bg-white/70 p-2">
+      <div className="mb-1.5 flex items-center gap-2">
+        <p className="flex min-w-0 flex-1 items-center gap-1 truncate text-xs font-medium text-[#33503A]"><Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{compare ? 'Enhanced by the AI. Compare it with your original, then press the button to use it.' : `${image.name}: enhanced`}</p>
+        <div role="tablist" aria-label="How to compare" className="flex shrink-0 overflow-hidden rounded border border-[#B8CBB9] text-[11px]">
+          {[['slider', 'Slider'], ['side', 'Side by side']].map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={view === value} onClick={() => setView(value)} className={`px-2 py-0.5 ${view === value ? 'bg-[#5E7B5F] text-white' : 'bg-white text-[#33503A]'}`}>{label}</button>)}
+        </div>
+      </div>
+      {rejected ? (
+        <p className="mb-1.5 flex items-center gap-2 rounded border border-[#E5C4BC] bg-[#FBEFEC] px-2 py-1 text-xs text-[#A4493A]"><X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span className="min-w-0 flex-1">Rejected. Your original picture will be used.</span><button type="button" onClick={onRestore} className="shrink-0 font-medium underline underline-offset-2">Use the enhanced one instead</button></p>
+      ) : null}
+      {view === 'slider' && ready ? <CompareSlider before={before.src} after={after.src} aspect={Math.min(Math.max(aspect, 0.6), 2)} /> : (
+        <div className="grid grid-cols-2 gap-2">
+          {tile('Original', before.src, 'border-[#CFC8B6]', `${image.width} × ${image.height}px · ${size(image.size)}`)}
+          {tile('Enhanced', after.src, 'border-[#5E7B5F]', `${e.enhancedWidth || image.width} × ${e.enhancedHeight || image.height}px · ${size(e.enhancedSize)}`)}
+        </div>
+      )}
+      {view === 'slider' && ready ? <p className={`mt-1 text-[11px] ${muted}`}>Original {image.width} × {image.height}px · {size(image.size)}  →  Enhanced {e.enhancedWidth || image.width} × {e.enhancedHeight || image.height}px · {size(e.enhancedSize)}</p> : null}
+      {rejected ? null : (
+        <div className="mt-2 flex items-center justify-end gap-2">
+          <button type="button" disabled={busy} onClick={onReject} aria-label="Reject the enhanced picture and keep the original" title="Reject: keep my original" className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#E5C4BC] bg-white px-3 text-xs font-medium text-[#A4493A] hover:bg-[#FBEFEC] disabled:opacity-50"><X className="h-4 w-4" aria-hidden="true" />Keep original</button>
+          <button type="button" disabled={busy} onClick={onUse} aria-label="Use the enhanced picture" title="Use the enhanced picture" className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[#5E7B5F] px-3 text-xs font-medium text-white hover:bg-[#3F5E41] disabled:opacity-50"><Check className="h-4 w-4" aria-hidden="true" />Use enhanced</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const ENHANCE_STAGES = ['Uploading image', 'Analyzing image', 'Enhancing image with AI', 'Processing completed'];
+
+/**
+ * What the AI is doing to one picture while the switch is on: sent to the image model, progress, then the result next to the original.
+ * The picture is used (enhanced) only when the owner presses the main button.
+ */
+function EnhanceStatus({ siteId, image, compare, onRetry, rejected, busy, onUse, onReject, onRestore }) {
+  const e = image.enhancement || {};
+  const before = useImageSrc(siteId, image, { full: true, skip: !compare || e.status !== 'completed' });
+  const after = useImageSrc(siteId, image, { full: true, version: 'enhanced', skip: !compare || e.status !== 'completed' });
+  const stage = e.status === 'queued' || e.status === 'analyzing' ? 1 : e.status === 'enhancing' ? 2 : e.status === 'completed' ? 3 : 0;
+  const aspect = image.width && image.height ? image.width / image.height : 4 / 3;
+  if (e.active || e.status === 'queued') {
+    return (
+      <div className="mt-2 rounded-md border border-[#B8CBB9] bg-white/70 p-2" role="status" aria-live="polite">
+        <p className={`flex items-center gap-1.5 text-xs font-medium ${ink}`}><Spinner className="h-3 w-3 text-[#5E7B5F]" />{e.step || 'Sending the picture to the AI…'}</p>
+        <ol className="mt-1.5 flex gap-1" aria-label="Enhancement progress">
+          {ENHANCE_STAGES.map((label, index) => <li key={label} title={label} className={`h-1 flex-1 rounded ${index < stage ? 'bg-[#5E7B5F]' : index === stage ? 'animate-pulse bg-[#5E7B5F]/60' : 'bg-[#E2DCCF]'}`} />)}
+        </ol>
+        <p className={`mt-1 text-[11px] ${muted}`}>{image.name}: the AI is improving it. The AI model usually answers in 15 to 40 seconds.</p>
+      </div>
+    );
+  }
+  if (e.status === 'failed' || e.status === 'skipped') {
+    return (
+      <div className="mt-2 rounded-md border border-[#E5C4BC] bg-[#FBEFEC] p-2" role="alert">
+        <p className="text-xs text-[#A4493A]">{e.error || 'The enhancement did not finish.'}</p>
+        <button type="button" onClick={onRetry} className="mt-1 text-xs font-medium text-[#A4493A] underline underline-offset-2">Try again</button>
+      </div>
+    );
+  }
+  if (e.status === 'completed') {
+    return <EnhanceResult siteId={siteId} image={image} compare={compare} rejected={rejected} busy={busy} onUse={onUse} onReject={onReject} onRestore={onRestore} />;
+  }
+  return null;
+}
+
 /** Opened by the image button in the preview: pick a picture from the library or upload one (it is stored in the site's storage), then use it. */
-export default function ImageChangeModal({ target, onClose, mode = 'swap', onPick = null, onVideo = null, onDone = null, zClass = 'z-50', container = null, onRemove = null, onChoose = null, title = '' }) {
+export default function ImageChangeModal({ target, onClose, mode = 'swap', onPick = null, onVideo = null, onDone = null, zClass = 'z-50', container = null, onRemove = null, onChoose = null, onChooseMany = null, title = '', multiple = false }) {
   const background = mode === 'background';
+  // Several pictures or videos can be chosen at once: for a background, and when adding pictures to a section.
+  const many = background || multiple;
   // A video cannot replace a picture, but when the section of the picture is known it can play behind that section.
   const videoOk = background || Boolean(target.section) || Boolean(onVideo);
   const canYouTube = videoOk;
@@ -43,12 +129,18 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
   const youtube = parseYouTubeUrl(ytUrl);
   const fromPath = pathInCode(target.src);
   const library = (images || []).filter((image) => (videoOk || image.kind !== 'video') && !image.deletedAt);
-  const isChosen = (id) => (background ? chosenIds.includes(id) : chosenId === id);
-  const choose = (id) => { if (background) setChosenIds((list) => (list.includes(id) ? list.filter((item) => item !== id) : [...list, id])); else setChosenId(id); };
+  const isChosen = (id) => (many ? chosenIds.includes(id) : chosenId === id);
+  const choose = (id) => { if (many) setChosenIds((list) => (list.includes(id) ? list.filter((item) => item !== id) : [...list, id])); else setChosenId(id); };
   const chosen = library.find((image) => image.id === chosenId) || null;
   const chosenIsVideo = chosen?.kind === 'video';
   const [prompt, setPrompt] = useState('');
   const [generating, setGenerating] = useState(false);
+  const [enhance, setEnhance] = useState(false);          // improve the chosen picture(s) with AI before using them
+  const [enhanceNote, setEnhanceNote] = useState('');
+  const [rejected, setRejected] = useState([]);           // ids of pictures whose enhanced version the owner turned down: the original is used
+  const alive = useRef(true);
+  // Set again on every mount: in development React mounts, unmounts and mounts again, and the flag must not stay false after that.
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const busy = uploading || applying || generating;
   // The picture is made in the shape it will be shown in: the section background is wide, a picture on the page keeps its own shape.
   const aspect = (() => {
@@ -59,9 +151,10 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
   useEffect(() => { if (!imagesLoaded) loadImages(); }, [imagesLoaded, loadImages]);
 
   const upload = async (fileList) => {
-    const files = Array.from(fileList || []).slice(0, background ? 8 : 1);
+    const files = Array.from(fileList || []).slice(0, 8);
     if (!files.length || busy) return;
-    for (const file of files) await uploadOne(file);
+    // Every file goes into the library; when only one can be used, the first one is the one selected.
+    for (let index = 0; index < files.length; index += 1) await uploadOne(files[index], many || index === 0);
   };
 
   const generate = async () => {
@@ -83,20 +176,61 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
     }
   };
 
-  const uploadOne = async (file) => {
+  const uploadOne = async (file, select = true) => {
     if (!videoOk && isVideoFile(file)) { setError('A video cannot replace a picture. To play a video, open the section with its pen icon and use the Background button.'); return; }
     const problem = validatePhotoFile(file, { allowVideo: videoOk });
     if (problem) { setError(problem); return; }
     setError(null); setUploading(true);
     try {
       const res = await templateSiteService.uploadPhoto(siteId, file, { pageId: activePageId });
-      choose(res.data.photo.id);
+      if (select) choose(res.data.photo.id);
       await loadImages();
     } catch (failure) {
       setError(apiMessage(failure, 'The picture could not be uploaded.'));
     } finally {
       setUploading(false);
     }
+  };
+
+  // The switch really sends the chosen picture(s) to the image model right away; the result comes back into this box.
+  const chosenList = (many ? chosenIds : [chosenId]).map((id) => library.find((image) => image.id === id)).filter((image) => image && image.kind !== 'video');
+  const chosenKey = chosenList.map((image) => image.id).join(',');
+  const asked = useRef(new Set());
+  useEffect(() => {
+    if (!enhance || background) return;
+    chosenList.forEach((image) => {
+      const status = image.enhancement?.status;
+      if (asked.current.has(image.id) || image.enhancement?.active || status === 'completed') return;
+      asked.current.add(image.id);
+      useTemplateStudioStore.getState().enhanceImage(image.id);
+    });
+  }, [enhance, chosenKey, imagesLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
+  const retryEnhance = (image) => { asked.current.add(image.id); useTemplateStudioStore.getState().enhanceImage(image.id); };
+
+  // With the switch on, the chosen picture is first improved by the AI (the original is always kept) and the improved one is used.
+  // The enhancement runs on the server; this waits for it, and stops with a message when it fails, so nothing is used half-done.
+  const withEnhancement = async (image) => {
+    if (!enhance || image.kind === 'video' || rejected.includes(image.id)) return image;
+    const store = useTemplateStudioStore.getState();
+    const latest = () => (useTemplateStudioStore.getState().images || []).find((item) => item.id === image.id) || image;
+    let live = latest();
+    if (live.enhancement?.status !== 'completed') {
+      if (!live.enhancement?.active) {
+        try { const res = await templateSiteService.enhanceImage(siteId, image.id); live = { ...live, ...res.data.image }; }
+        catch (failure) { if (failure?.response?.status !== 409) throw new Error(apiMessage(failure, 'The enhancement could not be started.')); await store.loadImages(); live = latest(); }
+      }
+      setEnhanceNote('Enhancing with AI… this can take a minute. You can cancel and use the original.');
+      for (let round = 0; round < 180 && live.enhancement?.status !== 'completed'; round += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        if (!alive.current) throw new Error('Cancelled');
+        await useTemplateStudioStore.getState().loadImages();
+        live = latest();
+        if (live.enhancement?.status === 'failed' || live.enhancement?.status === 'skipped') throw new Error(live.enhancement.error || 'The enhancement failed. Turn the switch off to use the original picture.');
+      }
+      if (live.enhancement?.status !== 'completed') throw new Error('The enhancement is taking longer than expected. Try again in a moment, or turn the switch off to use the original.');
+    }
+    const done = live.enhancement;
+    return { ...live, path: done.enhancedPath || live.path, width: done.enhancedWidth || live.width, height: done.enhancedHeight || live.height, version: 'enhanced' };
   };
 
   // The section the picture is in: by its name or position, otherwise by the texts it shows (the preview and the page code do not always
@@ -141,16 +275,46 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
       if (!picked.length || busy) return;
       onPick?.(picked); onClose(); return;
     }
+    if (multiple) {
+      const list = chosenIds.map((id) => library.find((image) => image.id === id)).filter(Boolean);
+      if (!list.length || busy) return;
+      const videos = list.filter((image) => image.kind === 'video');
+      let pictures = list.filter((image) => image.kind !== 'video');
+      if (enhance && pictures.length) {
+        setError(null); setApplying(true);
+        try { pictures = await Promise.all(pictures.map(withEnhancement)); }
+        catch (failure) { if (alive.current) { setError(failure.message); setApplying(false); setEnhanceNote(''); } return; }
+        if (!alive.current) return;
+        setApplying(false);
+      }
+      if (pictures.length) { if (onChooseMany) onChooseMany(pictures); else pictures.forEach((image) => onChoose?.(image)); }
+      if (videos.length) onVideo?.(videos.map((image) => ({ ...image, overlay })));
+      onClose(); return;
+    }
     if (!chosenId || busy) return;
-    if (onChoose) { if (chosen && !chosenIsVideo) { onChoose(chosen); onClose(); } return; }
-    if (chosenIsVideo && onVideo) { onVideo(chosen); onClose(); return; }
+    if (chosenIsVideo && onVideo) { onVideo({ ...chosen, overlay }); onClose(); return; }
+    if (onChoose) {
+      if (!chosen || chosenIsVideo) return;
+      if (!enhance) { onChoose(chosen); onClose(); return; }
+      setError(null); setApplying(true);
+      try { const entry = await withEnhancement(chosen); if (!alive.current) return; onChoose(entry); onClose(); }
+      catch (failure) { if (alive.current) { setError(failure.message); setApplying(false); setEnhanceNote(''); } }
+      return;
+    }
     if (chosenIsVideo) { await putBehindSection({ ...chosen, overlay }); return; }
+    let picked = chosen;
+    if (enhance && chosen && !chosenIsVideo) {
+      setError(null); setApplying(true);
+      try { picked = await withEnhancement(chosen); }
+      catch (failure) { if (alive.current) { setError(failure.message); setApplying(false); setEnhanceNote(''); } return; }
+      setApplying(false);
+    }
     if (target.placeholder) {
       // An empty picture frame names no file in the code, so the AI puts the chosen picture into that frame (only in its section).
       const name = target.section?.name || '';
       const wording = `Put this picture in the empty picture frame${target.alt ? ` described as "${target.alt.replace(/"/g, "'").slice(0, 120)}"` : ''}${name ? ` in the "${name.replace(/"/g, "'")}" section` : ''}. Fill the frame with it whole (object-contain or its own proportions, never stretched), keep the section's text and layout, and change nothing else.`;
       setApplying(true);
-      const started = await regenerate(wording, [{ path: chosen.path, placement: name ? `section:${name}` : 'section', note: 'Fills the empty picture frame' }], name);
+      const started = await regenerate(wording, [{ path: picked.path, placement: name ? `section:${name}` : 'section', note: 'Fills the empty picture frame' }], name);
       setApplying(false);
       if (started) onClose(); else setError('The picture could not be placed. Please try again.');
       return;
@@ -158,6 +322,8 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
     setError(null); setApplying(true);
     try {
       await templateSiteService.swapImage(siteId, fromPath, chosenId);
+      // The website uses the enhanced version of the chosen picture (the original stays in the library).
+      if (picked?.version === 'enhanced') await templateSiteService.chooseEnhancement(siteId, chosenId, 'enhanced');
       useTemplateStudioStore.setState((state) => ({ previewKey: state.previewKey + 1 }));
       loadImages();
       flash('success', 'The picture was changed.');
@@ -198,7 +364,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
   );
 
   return (
-    <Modal open onClose={busy ? () => {} : onClose} title={title || (background ? 'Set the background of this section' : onChoose ? 'Add an image to this section' : 'Change this image')} wide zClass={zClass} container={container}>
+    <Modal open onClose={busy && !(applying && enhance) ? () => {} : onClose} title={title || (background ? 'Set the background of this section' : onChoose ? 'Add an image to this section' : 'Change this image')} wide zClass={zClass} container={container}>
       <div className={`grid gap-4 ${background ? '' : 'sm:grid-cols-[230px_1fr]'}`}>
         {background ? null : <div>
           <p className={`mb-1 text-[11px] font-medium uppercase tracking-wide ${muted}`}>Now</p>
@@ -257,14 +423,30 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
             className={`rounded-md border border-dashed px-3 py-3 text-center ${dragging ? 'border-[#5E7B5F] bg-[#E8F0E8]' : 'border-[#CFC8B6] bg-white'}`}>
             <p className={`flex items-center justify-center gap-1.5 text-xs ${ink}`}>
               {uploading ? <Spinner className="h-4 w-4" /> : <UploadCloud className={`h-4 w-4 ${muted}`} aria-hidden="true" />}
-              {uploading ? 'Uploading…' : <>Drop a picture, or <button type="button" disabled={busy} onClick={() => input.current?.click()} className="font-medium text-[#5E7B5F] underline underline-offset-2">upload from your computer</button></>}
+              {uploading ? 'Uploading…' : <>Drop pictures, or <button type="button" disabled={busy} onClick={() => input.current?.click()} className="font-medium text-[#5E7B5F] underline underline-offset-2">upload from your computer</button></>}
             </p>
             <p className={`mt-0.5 text-[11px] ${muted}`}>{videoOk ? 'PNG, JPEG, WebP, GIF, AVIF (8 MB) · MP4, MOV or WebM video (25 MB)' : 'PNG, JPEG, WebP, GIF, AVIF · up to 8 MB. For a video, use Background in the section edit (pen icon).'}</p>
-            <input ref={input} type="file" multiple={background} accept={videoOk ? MEDIA_TYPES.join(',') : 'image/png,image/jpeg,image/webp,image/gif,image/avif'} className="hidden" onChange={(event) => { upload(event.target.files); event.target.value = ''; }} />
+            <input ref={input} type="file" multiple accept={videoOk ? MEDIA_TYPES.join(',') : 'image/png,image/jpeg,image/webp,image/gif,image/avif'} className="hidden" onChange={(event) => { upload(event.target.files); event.target.value = ''; }} />
           </div>
+          {background || chosenIsVideo ? null : (
+            <div className={`rounded-md border px-3 py-2 transition-colors ${enhance ? 'border-[#5E7B5F] bg-[#E8F0E8]' : `${line} bg-white`}`}>
+              <div className="flex items-start gap-2.5">
+              <Sparkles className={`mt-0.5 h-4 w-4 shrink-0 ${enhance ? 'text-[#33503A]' : muted}`} aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <p className={`text-xs font-medium ${enhance ? 'text-[#33503A]' : ink}`}>Enhance with AI</p>
+                <p className={`text-[11px] ${muted}`}>{applying && enhanceNote ? enhanceNote : enhance ? (chosenList.length ? 'The picture is sent to the AI image model and comes back enhanced. Your original is always kept; credits are used only when it succeeds.' : 'Choose a picture below (or upload one): it is sent to the AI as soon as you pick it.') : 'Improves lighting, colour and sharpness before the picture is used. Your original is always kept.'}</p>
+              </div>
+              <button type="button" role="switch" aria-checked={enhance} aria-label="Enhance with AI" disabled={busy} onClick={() => setEnhance((on) => !on)}
+                className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5E7B5F] disabled:cursor-not-allowed disabled:opacity-60 ${enhance ? 'border-[#5E7B5F] bg-[#5E7B5F]' : 'border-[#CFC8B6] bg-[#D9D4C7]'}`}>
+                <span className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-white shadow transition-transform duration-200 ${enhance ? 'translate-x-[18px]' : 'translate-x-[2px]'}`}>{applying && enhance ? <Spinner className="h-2.5 w-2.5 text-[#5E7B5F]" /> : null}</span>
+              </button>
+              </div>
+              {enhance ? chosenList.map((image) => <EnhanceStatus key={image.id} siteId={siteId} image={image} compare onRetry={() => retryEnhance(image)} rejected={rejected.includes(image.id)} busy={busy} onUse={apply} onReject={() => setRejected((list) => [...list, image.id])} onRestore={() => setRejected((list) => list.filter((id) => id !== image.id))} />) : null}
+            </div>
+          )}
           {background ? promptBar : null}
           <div>
-            <p className={`mb-1 text-[11px] font-medium uppercase tracking-wide ${muted}`}>{background ? 'Or choose from your library (pick one or several)' : 'Or choose from your library'}</p>
+            <p className={`mb-1 text-[11px] font-medium uppercase tracking-wide ${muted}`}>{many ? 'Or choose from your library (pick one or several)' : 'Or choose from your library'}</p>
             {!imagesLoaded ? <Skeleton className="h-16 w-full" /> : library.length ? (
               <div className="grid max-h-56 grid-cols-4 gap-2 overflow-y-auto pr-1 sm:grid-cols-5">
                 {library.map((image) => (
@@ -285,8 +467,8 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
           {background && chosenIds.length ? overlayPicker : null}
           {error ? <p role="alert" className="text-xs text-[#A4493A]">{error}</p> : null}
           <div className="flex justify-end gap-2">
-            <GhostButton disabled={busy} onClick={onClose}>Cancel</GhostButton>
-            <PrimaryButton disabled={(background ? !chosenIds.length : !chosenId) || busy} onClick={apply}>{applying ? <Spinner className="h-4 w-4" /> : null}{background ? (chosenIds.length > 1 ? `Use ${chosenIds.length} as background` : 'Use as background') : chosenIsVideo ? (onVideo ? 'Use as section background' : 'Play as section background') : 'Use this image'}</PrimaryButton>
+            <GhostButton disabled={busy && !(applying && enhance)} onClick={onClose}>Cancel</GhostButton>
+            <PrimaryButton disabled={(many ? !chosenIds.length : !chosenId) || busy} onClick={apply}>{applying ? <Spinner className="h-4 w-4" /> : null}{applying && enhance ? 'Enhancing…' : background ? (chosenIds.length > 1 ? `Use ${chosenIds.length} as background` : 'Use as background') : multiple ? (chosenIds.length > 1 ? `Add ${chosenIds.length} to this section` : 'Add to this section') : chosenIsVideo ? (onVideo ? 'Use as section background' : 'Play as section background') : 'Use this image'}</PrimaryButton>
           </div>
           </>)}
         </div>

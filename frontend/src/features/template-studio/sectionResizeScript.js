@@ -13,7 +13,7 @@ export function sectionResizeScript() {
   var root = document.getElementById('studio-edit-root');
   if (!root) return;
   var COLOR = '#2F7BFF';
-  var HANDLES = [['nw', 'left:-7px;top:-7px;cursor:nwse-resize'], ['n', 'left:50%;margin-left:-6px;top:-7px;cursor:ns-resize'], ['ne', 'right:-7px;top:-7px;cursor:nesw-resize'], ['w', 'left:-7px;top:50%;margin-top:-6px;cursor:ew-resize'], ['e', 'right:-7px;top:50%;margin-top:-6px;cursor:ew-resize'], ['sw', 'left:-7px;bottom:-7px;cursor:nesw-resize'], ['s', 'left:50%;margin-left:-6px;bottom:-7px;cursor:ns-resize'], ['se', 'right:-7px;bottom:-7px;cursor:nwse-resize']];
+  var HANDLES = [['nw', 'left:-11px;top:-11px;cursor:nwse-resize'], ['n', 'left:50%;margin-left:-6px;top:-11px;cursor:ns-resize'], ['ne', 'right:-11px;top:-11px;cursor:nesw-resize'], ['w', 'left:-11px;top:50%;margin-top:-6px;cursor:ew-resize'], ['e', 'right:-11px;top:50%;margin-top:-6px;cursor:ew-resize'], ['sw', 'left:-11px;bottom:-11px;cursor:nesw-resize'], ['s', 'left:50%;margin-left:-6px;bottom:-11px;cursor:ns-resize'], ['se', 'right:-11px;bottom:-11px;cursor:nwse-resize']];
   var group = [];        // two or more selected elements (one element alone belongs to sectionVisualScript)
   var gesture = null;
   var commits = 0;
@@ -210,7 +210,7 @@ export function sectionResizeScript() {
   function reclamp(parent) {
     var extra = [];
     Array.prototype.forEach.call(parent.querySelectorAll('[data-veave-src]'), function (kid) {
-      if (!L.isAbsolute(kid) || L.boxParent(kid) !== parent) return;
+      if (!L.isFree(kid) || L.boxParent(kid) !== parent) return;
       var room = roomOf(kid); if (!room) return;
       var r = kid.getBoundingClientRect(); var dx = 0; var dy = 0;
       if (r.right > room.right + 0.5) dx = room.right - r.right;

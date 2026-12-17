@@ -5,6 +5,7 @@ const jobs = require('../services/templateSites/templateJobManager');
 const TemplateGenerationJob = require('../models/TemplateGenerationJob');
 const logger = require('../utils/logger');
 const TemplateRevision = require('../models/TemplateRevision');
+const PublishedSite = require('../models/PublishedSite');
 const uploads = require('../services/templateSites/templateUploadService');
 const assets = require('../services/templateSites/templateAssetService');
 const favicons = require('../services/templateSites/templateFaviconService');
@@ -55,7 +56,9 @@ exports.createSite = wrap(async (req, res) => {
 
 exports.listSites = wrap(async (req, res) => {
   const entries = await siteService.listSites(req.user);
-  send(res, { sites: entries.map((entry) => site(entry.site, entry.pageCount)) });
+  const live = await PublishedSite.find({ projectId: { $in: entries.map((entry) => entry.site.projectId) }, status: 'published' }).select('projectId').lean();
+  const published = new Set(live.map((record) => String(record.projectId)));
+  send(res, { sites: entries.map((entry) => ({ ...site(entry.site, entry.pageCount), published: published.has(String(entry.site.projectId)) })) });
 });
 
 const healChecked = new Map(); // siteId -> the revision and page routes whose sample routes were last found fine
@@ -123,11 +126,11 @@ exports.editText = wrap(async (req, res) => {
 });
 
 exports.stepElementEdit = wrap(async (req, res) => {
-  const result = await require('../services/templateSites/templateElementEditor').stepRevision({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, number: req.body?.number, direction: req.body?.direction, expectedRevision: req.body?.expectedRevision });
+  const result = await require('../services/templateSites/templateElementEditor').stepRevision({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, number: req.body?.number, direction: req.body?.direction, expectedRevision: req.body?.expectedRevision, expectedSourceRevision: req.body?.expectedSourceRevision });
   send(res, result);
 });
 exports.editElements = wrap(async (req, res) => {
-  const result = await require('../services/templateSites/templateElementEditor').editElements({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, ops: req.body?.ops, acceptShared: req.body?.acceptShared === true, scope: req.body?.scope, expectedRevision: req.body?.expectedRevision });
+  const result = await require('../services/templateSites/templateElementEditor').editElements({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, ops: req.body?.ops, texts: req.body?.texts, links: req.body?.links, acceptShared: req.body?.acceptShared === true, scope: req.body?.scope, expectedRevision: req.body?.expectedRevision, expectedSourceRevision: req.body?.expectedSourceRevision });
   send(res, result);
 });
 

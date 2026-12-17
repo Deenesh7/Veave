@@ -63,7 +63,10 @@ export default function MySitesPanel({ className = '', embedded = false, onSelec
                         {site.thumbnailUrl ? <img src={site.thumbnailUrl} alt="" loading="lazy" className="h-full w-full object-cover" onError={(event) => { event.currentTarget.style.display = 'none'; }} /> : null}
                       </span>
                       <span className="min-w-0">
-                        <span className={`block truncate font-serif text-sm ${ink}`}>{site.name}</span>
+                        <span className={`flex items-center gap-1.5 font-serif text-sm ${ink}`}>
+                          <span className="truncate">{site.name}</span>
+                          {site.published ? <span role="img" aria-label="Published" title="Published" className="h-2 w-2 shrink-0 rounded-full bg-green-500" /> : null}
+                        </span>
                         <span className={`block truncate text-[11px] ${muted}`}>{site.branchOf ? `Branch of ${site.branchOf.mainName}` : (site.category || 'Website')} · {site.pageCount ?? 0} pages</span>
                       </span>
                     </button>
