@@ -74,9 +74,18 @@ async function prepareOriginal(original) {
   const encode = (image) => (family === 'png' ? image.png() : image.jpeg({ quality: 95 }));
   const oriented = turned ? await encode(sharp(original.buffer).rotate()).toBuffer() : original.buffer;
   const orientedMime = turned ? `image/${family}` : original.mime;
-  if (Math.max(width, height) <= SEND_MAX_SIDE) return { sent: oriented, sentMime: orientedMime, oriented, width, height };
-  const sent = await encode(sharp(oriented).resize({ width: width >= height ? SEND_MAX_SIDE : undefined, height: height > width ? SEND_MAX_SIDE : undefined, fit: 'inside' })).toBuffer();
-  return { sent, sentMime: turned ? orientedMime : (original.mime === 'image/webp' ? 'image/jpeg' : original.mime), oriented, width, height };
+  // What the model receives is always an ordinary 8-bit sRGB picture, whatever the file was: image services refuse grayscale, CMYK,
+  // 16-bit, animated and other special files ("only RGB, RGBA and palette-based GIF images are supported"). A picture with see-through
+  // parts stays a PNG with its transparency; everything else is a JPEG.
+  const longest = Math.max(width, height);
+  // A plain 8-bit sRGB JPEG or PNG that is upright and not too large goes as it is (nothing is re-encoded, so nothing is lost).
+  const plain = ['jpeg', 'png'].includes(meta.format) && meta.space === 'srgb' && meta.depth === 'uchar' && [3, 4].includes(meta.channels) && !turned && !(meta.pages > 1) && longest <= SEND_MAX_SIDE;
+  if (plain) return { sent: original.buffer, sentMime: original.mime, oriented, width, height };
+  let pipeline = sharp(original.buffer, { animated: false }).rotate().toColourspace('srgb');
+  if (longest > SEND_MAX_SIDE) pipeline = pipeline.resize({ width: width >= height ? SEND_MAX_SIDE : undefined, height: height > width ? SEND_MAX_SIDE : undefined, fit: 'inside' });
+  const keepsAlpha = Boolean(meta.hasAlpha);
+  const sent = await (keepsAlpha ? pipeline.ensureAlpha().png() : pipeline.removeAlpha().jpeg({ quality: 95 })).toBuffer();
+  return { sent, sentMime: keepsAlpha ? 'image/png' : 'image/jpeg', oriented, width, height };
 }
 
 const fallbackModel = () => { const value = String(process.env.IMAGE_ENHANCE_FALLBACK_MODEL ?? 'openai/gpt-image-2.6-flare').trim(); return value && value !== model() ? value : ''; };
