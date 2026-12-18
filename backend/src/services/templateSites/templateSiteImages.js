@@ -26,7 +26,11 @@ async function generateSiteImages({ userId, projectId, plan, deps = {}, signal, 
   const credits = imageGen.creditsPerImage();
   const charge = !deps.skipCreditCheck;
   // A real photograph is looked for first (the browser research's own photographs of the organisation, then the photo search); only when none fits is one generated. Tests that stub the image model also stub (or skip) this.
-  const searchPhoto = deps.searchPhoto !== undefined ? deps.searchPhoto : (deps.requestImage !== undefined ? null : require('./templateBrowserResearch').findPhoto);
+  // "Use Google Drive Media": the pictures come only from the user's Drive. No web search, no stock photo, no generated picture replaces them.
+  const driveMode = deps.driveMedia ? await deps.driveMedia.mode() : { active: false };
+  const drive = driveMode.active ? deps.driveMedia : null;
+  if (drive && !driveMode.unavailable) await drive.prepare({ plan, entries: images, pages: deps.pages || [] }).catch((error) => { driveMode.unavailable = error.message; });
+  const searchPhoto = drive ? null : deps.searchPhoto !== undefined ? deps.searchPhoto : (deps.requestImage !== undefined ? null : require('./templateBrowserResearch').findPhoto);
   // Every picture the site already has (and every one made in this run) is known, so no new picture repeats one of them.
   const known = await knownPictures(siteFiles, images);
   const taken = { sha256: new Set(known.map((item) => item.sha256).filter(Boolean)), hashes: known.map((item) => item.hash).filter(Boolean) };
@@ -42,6 +46,7 @@ async function generateSiteImages({ userId, projectId, plan, deps = {}, signal, 
   const save = async (entry, picture, origin) => {
     const file = { path: `public${pathFor(entry.key)}`, content: picture.buffer.toString('base64'), language: 'binary', encoding: 'base64' };
     await persist({ file, entry, made: picture });
+    if (picture.drive) await drive?.recordSource({ sha256: require('node:crypto').createHash('sha256').update(picture.buffer).digest('hex'), drive: picture.drive });
     entry.status = 'ready'; entry.path = pathFor(entry.key); entry.error = null; entry.width = picture.width; entry.height = picture.height; entry.origin = origin;
     const print = await fingerprint(picture.buffer);
     known.push({ ...print, id: pathFor(entry.key), subject: entry.subject, url: picture.credit?.sourceUrl || null });
@@ -53,6 +58,26 @@ async function generateSiteImages({ userId, projectId, plan, deps = {}, signal, 
   const work = async (entry) => {
     if (entry.status === 'ready') return;
     signal?.throwIfAborted();
+    if (drive) {
+      if (driveMode.unavailable) { entry.status = 'missing'; entry.error = driveMode.unavailable; entry.driveMiss = true; entry.diagnostics = { reason: driveMode.unavailable }; await progress?.(images, entry); return; }
+      let reason = 'no suitable file was found in your Google Drive';
+      for (let attempt = 0; attempt < DUPLICATE_RETRIES; attempt += 1) {
+        let found;
+        try { found = await drive.findPicture({ plan, entry, taken, signal, excludeUrls: rejectedSources }); if (attempt && found?.unavailable) found.unavailable = `the best matching file repeats a picture the website already has (${found.unavailable})`; }
+        catch (error) {
+          if (signal?.aborted || error?.name === 'AbortError') throw error;
+          reason = error.message; logger.warn(`Google Drive search for picture ${entry.key} failed: ${error.message}`); break;
+        }
+        if (found?.unavailable) { reason = found.unavailable; break; }
+        const twin = await duplicateOf(found, entry, known);
+        if (twin) { logger.info(`The Drive picture for ${entry.key} repeats ${twin.of} (${twin.detail}); looking for another one.`); rejectedSources.add(found.credit.sourceUrl); const { hash } = await fingerprint(found.buffer); if (hash) taken.hashes.push(hash); continue; }
+        try { await save(entry, found, 'drive'); entry.credit = found.credit; } catch (error) { if (signal?.aborted) throw error; reason = `the picture could not be saved: ${error.message}`; }
+        break;
+      }
+      if (entry.status !== 'ready') { entry.status = 'missing'; entry.driveMiss = true; entry.error = reason; entry.diagnostics = { reason }; }
+      await progress?.(images, entry);
+      return;
+    }
     if (searchPhoto) {
       // Self-healing: a found photo that repeats a picture of the site is refused and the search runs again, skipping it.
       for (let attempt = 0; attempt < DUPLICATE_RETRIES; attempt += 1) {

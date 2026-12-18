@@ -23,7 +23,9 @@ const templateRevisionSchema = new mongoose.Schema({
   validation: { type: mongoose.Schema.Types.Mixed, default: null },
   jobId: { type: String, default: null },
   restoredFrom: { type: Number, default: null },
-  siteRevision: { type: Number, default: null }
+  siteRevision: { type: Number, default: null },
+  // The page a site-level change (a visual edit) was made on, for the website history (pageId stays null: these have no page revision number).
+  affectedPageId: { type: mongoose.Schema.Types.ObjectId, default: null }
 }, { timestamps: true });
 
 templateRevisionSchema.index({ siteId: 1, pageId: 1, number: 1 }, { unique: true });

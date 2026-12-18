@@ -1,3 +1,4 @@
+import { noteRename, rekey } from '../features/template-studio/identityAliases';
 import { useJobNoticeStore, JOB_LABELS } from './jobNoticeStore';
 import { collaborationService } from '../services/collaborationService';
 import { create } from 'zustand';
@@ -404,7 +405,7 @@ export const useTemplateStudioStore = create((set, get) => ({
           const res = await templateSiteService.editText(snapshot.siteId, snapshot.pageId, {
             oldText: snapshot.oldText,
             newText: snapshot.newText,
-            ...(snapshot.source ? { source: snapshot.source } : {})
+            ...(snapshot.source ? { source: rekey(snapshot.source) } : {})
           });
           if (!res?.data?.success || res.data.changed === false) {
             throw new Error('The server did not confirm that this text change was saved.');
@@ -427,6 +428,9 @@ export const useTemplateStudioStore = create((set, get) => ({
             get().flash?.('success', snapshot.isLink ? 'The link was deleted.' : 'The text was deleted.');
           } else {
             savedBaselineById.set(snapshot.key, { saved: snapshot.newText, previewKey: get().previewKey });
+            // The saved text may have been the item's key: its identity moves to the new value (the item is the same item).
+            noteRename(snapshot.oldText, snapshot.newText);
+            for (const [pendingKey, pending] of pendingTextSaves) if (pending.source) pendingTextSaves.set(pendingKey, { ...pending, source: rekey(pending.source) });
             // A section's name comes from its heading in the code: after a text change the list is read again so a renamed title shows.
             clearTimeout(sectionRefreshTimer);
             sectionRefreshTimer = setTimeout(() => { if (get().activePageId === snapshot.pageId) get().loadSections(snapshot.pageId); }, 600);
@@ -448,6 +452,7 @@ export const useTemplateStudioStore = create((set, get) => ({
               set({
                 selectedText: {
                   ...nowSel,
+                  source: rekey(nowSel.source),
                   saved: snapshot.newText,
                   status: matchesSaved ? 'saved' : 'unsaved',
                   error: null,

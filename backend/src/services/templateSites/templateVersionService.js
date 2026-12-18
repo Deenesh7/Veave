@@ -57,6 +57,16 @@ async function assetsOf(site, files) {
   return binaries.map((file) => ({ path: `/${file.path.slice('public/'.length)}`, sha256: shaOfFile(file), size: sizeOfFile(file), assetId: byPath.get(file.path) ? String(byPath.get(file.path)._id) : null, source: byPath.get(file.path)?.source || null }));
 }
 
+/** Files that differ between two file lists (by content hash): [{ path, status }] capped at 300, plus the real count. */
+function diffFileLists(parentFiles, files) {
+  const before = new Map((parentFiles || []).map((file) => [file.path, shaOfFile(file)]));
+  const after = new Map(files.map((file) => [file.path, shaOfFile(file)]));
+  const list = [];
+  for (const [path, hash] of after) { if (!before.has(path)) list.push({ path, status: 'added' }); else if (before.get(path) !== hash) list.push({ path, status: 'modified' }); }
+  for (const path of before.keys()) if (!after.has(path)) list.push({ path, status: 'removed' });
+  return { list: list.sort((a, b) => (a.path < b.path ? -1 : 1)).slice(0, 300), total: list.length };
+}
+
 async function nextNumber(siteId) {
   const site = await TemplateSite.findOneAndUpdate({ _id: siteId }, { $inc: { versionSeq: 1 } }, { new: true }).select('versionSeq').lean();
   return site.versionSeq;
@@ -67,10 +77,11 @@ async function nextProjectVersion(projectId) {
   return (last?.version || 0) + 1;
 }
 
+const authorOf = (version) => (version.origin === 'ai' ? 'AI' : version.origin === 'mixed' ? 'AI and you' : version.origin === 'user' ? (version.createdByName || 'You') : 'Veave');
 const present = (version, current = null) => ({
   id: String(version._id), siteId: String(version.siteId), number: version.number, name: version.name, description: version.description || '', kind: version.kind, origin: version.origin,
   operation: version.operation || null, status: version.status, createdAt: version.createdAt, createdBy: version.createdByName || '', parentId: version.parentId ? String(version.parentId) : null,
-  restoredFromId: version.restoredFromId ? String(version.restoredFromId) : null, jobId: version.jobId || null, pageCount: (version.pages || []).length, affectedPages: (version.affectedPages || []).length,
+  author: authorOf(version), changeCount: Array.isArray(version.changes) ? version.changes.length : 0, restoredFromId: version.restoredFromId ? String(version.restoredFromId) : null, jobId: version.jobId || null, pageCount: (version.pages || []).length, affectedPages: (version.affectedPages || []).length,
   fileCount: version.fileCount, bytes: version.bytes, protected: Boolean(version.protected), published: Boolean(version.published),
   isCurrent: current ? version.treeHash === current.treeHash && version.pagesHash === current.pagesHash : false, verifiedAt: version.verifiedAt || null
 });
@@ -79,13 +90,19 @@ const present = (version, current = null) => ({
  * Saves the site as a new version. `dedupe`: when the site is exactly what a saved version already holds, that version is returned and
  * nothing new is made (so a safety snapshot never creates clutter). The version is only marked complete once its files are saved and checked.
  */
-async function createVersion({ site, user, kind, name, description = '', origin = 'system', jobId = null, operation = null, parentId, restoredFromId = null, affectedPages = [], protectedFlag = false, dedupe = false, state = null }) {
+async function createVersion({ site, user, kind, name, description = '', origin = 'system', jobId = null, operation = null, parentId, restoredFromId = null, affectedPages = [], protectedFlag = false, dedupe = false, state = null, extra = {} }) {
   const now = state || await currentState(site);
   if (dedupe) {
-    const same = await TemplateVersion.findOne({ siteId: site._id, status: 'complete', treeHash: now.treeHash, pagesHash: now.pagesHash }).sort({ number: -1 });
-    if (same) return { version: same, created: false };
+    // 'head': only the newest version counts (an edit that returns the site to an older state is still a new entry); true: any version.
+    const same = await TemplateVersion.findOne({ siteId: site._id, status: 'complete', ...(dedupe === 'head' ? {} : { treeHash: now.treeHash, pagesHash: now.pagesHash }) }).sort({ number: -1 });
+    if (same && same.treeHash === now.treeHash && same.pagesHash === now.pagesHash) return { version: same, created: false };
   }
-  const head = parentId === undefined ? await TemplateVersion.findOne({ siteId: site._id, status: 'complete' }).sort({ number: -1 }).select('_id').lean() : null;
+  const head = parentId === undefined ? await TemplateVersion.findOne({ siteId: site._id, status: 'complete' }).sort({ number: -1 }).select('_id snapshotId').lean() : null;
+  let filesChanged = extra.filesChanged || null;
+  const parentRef = parentId === undefined ? head : parentId ? await TemplateVersion.findById(parentId).select('_id snapshotId').lean() : null;
+  if (!filesChanged && parentRef?.snapshotId) {
+    try { const diff = diffFileLists(await snapshotFiles(parentRef), now.files); filesChanged = { files: diff.list, total: diff.total }; } catch { filesChanged = null; }
+  }
   const owner = await User.findById(idOf(user)).select('name').lean().catch(() => null);
   const number = await nextNumber(site._id);
   const fresh = await TemplateSite.findById(site._id).select('brief plan').lean();
@@ -93,6 +110,7 @@ async function createVersion({ site, user, kind, name, description = '', origin 
     siteId: site._id, projectId: site.projectId, userId: site.userId, createdByName: origin === 'user' ? (owner?.name || '') : origin === 'ai' ? 'Veave AI' : 'Veave', number, name: String(name).slice(0, 120), description: String(description || '').slice(0, 600),
     kind, origin, operation, status: 'pending', parentId: parentId === undefined ? (head?._id || null) : parentId, restoredFromId, jobId,
     pages: now.pages, affectedPages, brief: fresh?.brief || '', plan: fresh?.plan || null, assets: await assetsOf(site, now.files),
+    ...(extra.changes ? { changes: extra.changes } : {}), ...(extra.affectedSections ? { affectedSections: extra.affectedSections } : {}), filesChanged,
     fileCount: now.files.length, bytes: now.files.reduce((total, file) => total + sizeOfFile(file), 0), treeHash: now.treeHash, pagesHash: now.pagesHash, protected: protectedFlag
   });
   try {
@@ -120,16 +138,23 @@ async function createVersion({ site, user, kind, name, description = '', origin 
 }
 
 /** A recoverable copy before a risky operation (nothing new is made when the site is already exactly a saved version). */
-const snapshotBefore = (site, user, name, { operation = null, jobId = null } = {}) => createVersion({ site, user, kind: 'snapshot', name, origin: 'system', operation, jobId, dedupe: true });
+const snapshotBefore = async (site, user, name, { operation = null, jobId = null } = {}) => {
+  // Edits made so far get their own entry first, so the safety copy is not mixed up with them.
+  await require('./templateChangeRecorder').flush(site, { force: true, ignoreRunning: true, user }).catch((error) => logger.warn(`Pending edits were not recorded before "${name}": ${error.message}`));
+  return snapshotOf(site, user, name, { operation, jobId });
+};
+const snapshotOf = (site, user, name, { operation = null, jobId = null } = {}) => createVersion({ site, user, kind: 'snapshot', name, origin: 'system', operation, jobId, dedupe: true });
 
 /* ------------------------------------------------ reading ------------------------------------------------ */
 
 const FILTERS = {
-  all: {}, website: {}, ai: { $or: [{ origin: 'ai' }, { kind: 'generate' }] }, manual: { kind: 'manual' }
+  all: {}, website: {}, ai: { $or: [{ origin: { $in: ['ai', 'mixed'] } }, { kind: 'generate' }] }, manual: { kind: 'manual' }, user: { origin: { $in: ['user', 'mixed'] }, kind: 'edit' }
 };
 
 async function listVersions(user, siteId, { filter = 'all' } = {}) {
   const site = await getSite(user, siteId);
+  // Edits that were made but not yet grouped into an entry are recorded now, so the list is always complete.
+  await require('./templateChangeRecorder').flush(site, { force: true, user }).catch((error) => logger.warn(`Pending edits were not recorded: ${error.message}`));
   const query = { siteId: site._id, status: 'complete', ...(FILTERS[filter] || {}) };
   const [versions, current] = await Promise.all([TemplateVersion.find(query).sort({ number: -1 }).lean(), currentState(site)]);
   const items = versions.map((version) => present(version, current));
@@ -143,11 +168,12 @@ async function listVersions(user, siteId, { filter = 'all' } = {}) {
 async function history(user, siteId, { filter = 'all', limit = 200 } = {}) {
   const site = await getSite(user, siteId);
   const entries = [];
-  if (['all', 'website', 'ai', 'manual'].includes(filter)) {
+  if (['all', 'website', 'ai', 'manual', 'user'].includes(filter)) {
     const { versions } = await listVersions(user, siteId, { filter: filter === 'website' ? 'all' : filter });
     entries.push(...versions.map((version) => ({ type: 'website', at: version.createdAt, ...version })));
   }
-  if (['all', 'page', 'ai'].includes(filter)) {
+  // The one timeline is the website's versions; the older page-by-page revisions are kept and shown only on request.
+  if (['page'].includes(filter)) {
     const pages = await TemplatePage.find({ siteId: site._id }).select('name route currentRevision').lean();
     const names = new Map(pages.map((page) => [String(page._id), page]));
     const revisions = await TemplateRevision.find({ siteId: site._id, pageId: { $ne: null }, ...(filter === 'ai' ? { kind: 'regenerate' } : {}) }).sort({ createdAt: -1 }).limit(limit).select('-files -before').lean();
@@ -172,7 +198,21 @@ async function getVersion(user, siteId, versionId) {
   const site = await getSite(user, siteId);
   const version = await getVersionDoc(site, versionId);
   const current = await currentState(site);
-  return { ...present(version, current), pages: version.pages.map((page) => ({ pageId: String(page.pageId), name: page.name, route: page.route, order: page.order })), assets: version.assets || [], brief: version.brief || '', hasPlan: Boolean(version.plan) };
+  let filesChanged = version.filesChanged;
+  if (!filesChanged && version.parentId) {
+    // Older versions did not record it: worked out now from the two saved states.
+    const parent = await TemplateVersion.findOne({ _id: version.parentId, siteId: site._id, status: 'complete' });
+    if (parent && version.snapshotId) {
+      const [a, b] = await Promise.all([snapshotFiles(parent).catch(() => null), snapshotFiles(version).catch(() => null)]);
+      if (a && b) { const diff = diffFileLists(a, b); filesChanged = { files: diff.list, total: diff.total }; }
+    }
+  }
+  const pageName = new Map(version.pages.map((page) => [String(page.pageId), page]));
+  return {
+    ...present(version, current), pages: version.pages.map((page) => ({ pageId: String(page.pageId), name: page.name, route: page.route, order: page.order })), assets: version.assets || [], brief: version.brief || '', hasPlan: Boolean(version.plan),
+    affectedPageList: (version.affectedPages || []).map((id) => pageName.get(String(id))).filter(Boolean).map((page) => ({ pageId: String(page.pageId), name: page.name, route: page.route })),
+    affectedSections: version.affectedSections || [], changes: version.changes || [], filesChanged: filesChanged || null, parentNumber: version.parentId ? (await TemplateVersion.findById(version.parentId).select('number').lean())?.number || null : null
+  };
 }
 
 /** The saved files of a version (references). */
@@ -294,4 +334,4 @@ async function assetVersions(user, siteId, assetId) {
   return { assetId: String(asset._id), versions: versionsOf };
 }
 
-module.exports = { assetVersions, shaOfFile, treeHashOf, pagesHashOf, currentState, createVersion, snapshotBefore, listVersions, history, getVersion, getVersionDoc, snapshotFiles, verify, updateVersion, deleteVersion, prune, present, pageView, assetsOf, TEXT_PATH };
+module.exports = { diffFileLists, assetVersions, shaOfFile, treeHashOf, pagesHashOf, currentState, createVersion, snapshotBefore, listVersions, history, getVersion, getVersionDoc, snapshotFiles, verify, updateVersion, deleteVersion, prune, present, pageView, assetsOf, TEXT_PATH };

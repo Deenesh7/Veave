@@ -39,14 +39,14 @@ async function waitForActiveEdits(projectId) {
   }
 }
 
-async function commitTextChange({ site, user, change, instruction }) {
+async function commitTextChange({ site, user, change, instruction, page = null }) {
   let bumped = false;
   try {
     const updated = await bumpSite(site._id);
     bumped = Boolean(updated);
     await TemplateRevision.create({
       siteId: site._id, pageId: null, userId: idOf(user), number: updated.revision, kind: 'text-edit',
-      instruction, files: change.changed, before: change.previous, siteRevision: updated.revision
+      instruction, files: change.changed, before: change.previous, siteRevision: updated.revision, affectedPageId: page?._id || null
     });
     return { changed: true, path: change.extra.path, siteRevision: updated.revision, projectRevision: change.written, ...(change.extra.wholeOnly ? { wholeOnly: true } : {}) };
   } catch (error) {
@@ -1278,7 +1278,7 @@ async function editText({ user, siteId, pageId, oldText, newText, source = null,
     const change = await changeFiles(site, (files) => (mode === 'single-instance' && clicked?.file ? editInstance(files, page, from, to, clicked, others) : applyEdit(files, page, from, to, clicked, mode)), { expectedRevision });
     if (!change.changed.length) return { changed: false, path: null };
     const instruction = to ? `Edited text on ${page.name}: "${from.slice(0, 60)}" -> "${to.slice(0, 60)}"` : `Deleted the text "${from.slice(0, 60)}" on ${page.name}`;
-    return commitTextChange({ site, user, change, instruction });
+    return commitTextChange({ site, user, change, instruction, page });
   });
 }
 
@@ -1614,7 +1614,7 @@ async function setLink({ user, siteId, pageId, text, part, url, source = null })
     const change = await changeFiles(site, (files) => applyLink(files, page, from, piece, address, clicked));
     if (!change.changed.length) return { changed: false, path: null };
     const instruction = address ? `Linked "${(piece || from).slice(0, 60)}" to ${address.slice(0, 120)} on ${page.name}` : `Removed the link from "${from.slice(0, 60)}" on ${page.name}`;
-    return commitTextChange({ site, user, change, instruction });
+    return commitTextChange({ site, user, change, instruction, page });
   });
 }
 

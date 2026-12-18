@@ -8,6 +8,7 @@ import SitePreviewPanel from './SitePreviewPanel';
 import VersionHistory from './VersionHistory';
 import VersionCompare from './VersionCompare';
 import PublishModal from './PublishModal';
+import DriveMediaSettings from './DriveMediaSettings';
 import TemplateImageReview from './TemplateImageReview';
 import { ink, muted, line, ConfirmModal } from './ui';
 
@@ -58,6 +59,7 @@ export default function TemplateStudio() {
         </div>
         <div className="flex items-center gap-3">
           {site?.branchOf ? <span className={`hidden items-center gap-1 rounded-full border ${line} bg-[#F3EFE5] px-2.5 py-0.5 text-[11px] sm:flex`}>Branch · {site.branchOf.name}</span> : null}
+          <DriveMediaSettings />
           {site ? <button type="button" onClick={openVersions} className={`inline-flex items-center gap-1.5 rounded-md border ${line} bg-white px-2.5 py-1 text-xs ${ink} transition hover:bg-[#EFEBE1]`}><History className="h-3.5 w-3.5" />Version history</button> : null}
           {site ? <button type="button" onClick={() => setPublishOpen(true)} className="inline-flex items-center gap-1.5 rounded-md bg-[#5E7B5F] px-3 py-1 text-xs font-medium text-white transition hover:bg-[#4F6A50] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5E7B5F] focus-visible:ring-offset-1"><Globe className="h-3.5 w-3.5" />Publish</button> : null}
           {!site ? <span className={`hidden shrink-0 text-xs sm:block ${muted}`}>Pick a site from the sidebar</span> : null}

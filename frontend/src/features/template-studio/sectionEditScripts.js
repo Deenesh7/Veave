@@ -1403,10 +1403,27 @@ export function sectionVisualScript() {
     if (problem) window.parent.postMessage({ type: 'sec-layout-problem', text: problem }, '*');
     return plan.length > 0;
   }
+  // Double-click starts typing AND selects the word under the pointer; a third click selects the whole text of the element
+  // (the browser's own triple-click only selects one line or paragraph, which stops at a line break such as "learn,<br>live").
   function startTyping(t, x, y) {
     t.setAttribute('contenteditable', 'true'); t.setAttribute('data-studio-typing', ''); t.focus();
-    try { var r = document.caretRangeFromPoint(x, y); if (r && t.contains(r.startContainer)) { var sl = window.getSelection(); sl.removeAllRanges(); sl.addRange(r); } } catch (err) { /* caret stays where focus put it */ }
+    try {
+      var sl = window.getSelection();
+      var r = document.caretRangeFromPoint(x, y);
+      if (r && t.contains(r.startContainer)) {
+        sl.removeAllRanges(); sl.addRange(r);
+        if (sl.modify) { sl.modify('move', 'backward', 'word'); sl.modify('extend', 'forward', 'word'); }
+      }
+    } catch (err) { /* caret stays where focus put it */ }
   }
+  document.addEventListener('mousedown', function (e) {
+    if (e.button !== 0 || e.detail < 3 || !e.target || !e.target.closest) return;
+    var t = e.target.closest('[data-studio-typing]');
+    if (!t) return;
+    e.preventDefault();
+    var range = document.createRange(); range.selectNodeContents(t);
+    var sl = window.getSelection(); sl.removeAllRanges(); sl.addRange(range);
+  }, true);
   document.addEventListener('focusout', function (e) { var t = e.target; if (window.__studioLinkHold) return; if (t && t.hasAttribute && t.hasAttribute('data-studio-typing')) { t.setAttribute('contenteditable', 'false'); t.removeAttribute('data-studio-typing'); } }, true);
   document.addEventListener('dblclick', function (e) {
     var t = e.target && e.target.closest ? e.target.closest('[data-studio-edit]') : null;

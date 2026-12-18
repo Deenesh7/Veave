@@ -103,6 +103,7 @@ sites.get('/:siteId/pages/:pageId/revisions/:number/preview', controller.preview
 
 sites.post('/:siteId/uploads', uploadLimiter, singleMedia, controller.uploadPhoto);
 sites.post('/:siteId/uploads/from-url', uploadLimiter, controller.uploadPhotoFromUrl);
+sites.post('/:siteId/uploads/from-drive', uploadLimiter, controller.uploadPhotoFromDrive);
 sites.post('/:siteId/documents', uploadLimiter, singleDocument, controller.uploadDocument);
 sites.post('/:siteId/documents/from-url', uploadLimiter, controller.uploadDocumentFromUrl);
 sites.get('/:siteId/documents/engines', controller.documentEngines);

@@ -9,6 +9,7 @@ const TemplateRevision = require('../../models/TemplateRevision');
 const versions = require('./templateVersionService');
 const store = require('./siteFileStore');
 const { extractHeadings } = require('./templatePageService');
+const detail = require('./templateVersionDetail');
 const { ownerRequest } = require('./instructionText');
 const { hydrateFiles } = require('../storage/s3BlobStorage');
 const { getSite, getPage, objectId } = require('./templateSiteService');
@@ -100,7 +101,8 @@ async function compare(user, aRef, bRef) {
       componentPath, status, name: after?.name || before?.name, route: after?.route || before?.route, ...(before && after && before.route !== after.route ? { routeFrom: before.route, routeTo: after.route } : {}),
       ...(before && after && before.name !== after.name ? { nameFrom: before.name, nameTo: after.name } : {}),
       headingsAdded: headingsAfter.filter((item) => !headingsBefore.includes(item)).slice(0, 8), headingsRemoved: headingsBefore.filter((item) => !headingsAfter.includes(item)).slice(0, 8),
-      linesAdded: delta?.linesAdded || 0, linesRemoved: delta?.linesRemoved || 0
+      linesAdded: delta?.linesAdded || 0, linesRemoved: delta?.linesRemoved || 0,
+      ...(before && after && fileChanged ? (() => { const details = detail.pageDetails(textOf('a', componentPath), textOf('b', componentPath)); return detail.isEmpty(details) ? {} : { details }; })() : {})
     };
   }).sort((x, y) => (x.status === 'unchanged') - (y.status === 'unchanged'));
 
@@ -113,11 +115,15 @@ async function compare(user, aRef, bRef) {
     design.push({ path, tokens: path.endsWith('.json') ? changedKeys(flatten(safeJson(from)), flatten(safeJson(to))) : changedKeys(cssVars(from), cssVars(to)), ...lineDelta(from, to) });
   }
   const assets = files.filter((file) => file.kind === 'asset').map((file) => ({ path: `/${file.path.slice('public/'.length)}`, status: file.status }));
+  const parts = pages.map((page) => page.details).filter(Boolean);
+  const total = (pick) => parts.reduce((sum, item) => sum + pick(item), 0);
   const count = (list, status) => list.filter((item) => item.status === status).length;
   return {
     a: { id: a.id, siteId: a.siteId, label: a.label, number: a.number || null }, b: { id: b.id, siteId: b.siteId, label: b.label, number: b.number || null },
     identical: changed.length === 0 && pages.every((page) => page.status === 'unchanged'),
-    summary: { pagesAdded: count(pages, 'added'), pagesRemoved: count(pages, 'removed'), pagesModified: count(pages, 'modified'), routeChanges: pages.filter((page) => page.routeFrom).length, filesChanged: files.length, assetsChanged: assets.length, designChanged: design.length, navigationChanged: navigation.changed },
+    summary: { pagesAdded: count(pages, 'added'), pagesRemoved: count(pages, 'removed'), pagesModified: count(pages, 'modified'), routeChanges: pages.filter((page) => page.routeFrom).length, filesChanged: files.length, assetsChanged: assets.length, designChanged: design.length, navigationChanged: navigation.changed,
+      sectionsAdded: total((d) => d.sections.added.length), sectionsRemoved: total((d) => d.sections.removed.length), sectionsModified: total((d) => d.sections.modified.length + d.sections.moved.length), textChanges: total((d) => d.text.total),
+      imagesReplaced: total((d) => d.images.replaced.length + d.images.added.length + d.images.removed.length) + assets.length, styleChanges: total((d) => d.style.added.length + d.style.removed.length) + design.length, layoutChanges: total((d) => d.layout.added.length + d.layout.removed.length + (d.layout.sectionOrderChanged ? 1 : 0)) },
     pages, files, navigation, design, assets
   };
 }

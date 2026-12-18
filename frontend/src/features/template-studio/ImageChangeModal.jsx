@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { UploadCloud, Globe, Check, ImageOff, Film, Link2, Youtube, X, Sparkles, ArrowUp, Trash2 } from 'lucide-react';
+import { HardDrive, UploadCloud, Globe, Check, ImageOff, Film, Link2, Youtube, X, Sparkles, ArrowUp, Trash2 } from 'lucide-react';
 import { useTemplateStudioStore, MEDIA_TYPES } from '../../store/templateStudioStore';
 import { templateSiteService, apiMessage } from '../../services/templateSiteService';
 import { Modal, ConfirmModal, PrimaryButton, GhostButton, Spinner, Skeleton, ink, muted, line } from './ui';
 import { validatePhotoFile, isVideoFile, matchSection, wholeSectionNote, parseYouTubeUrl, YOUTUBE_OVERLAYS, youtubeBackgroundNote } from './panelLogic';
 import { useImageSrc } from './imageUtils';
 import CompareSlider from './CompareSlider';
+import DriveBrowser from './DriveBrowser';
 
 // The address the website names for a picture: the preview serves the site's files under /api/preview-assets/<token>/…, the code names them as /…
 export const pathInCode = (src) => {
@@ -422,17 +423,22 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
           {promptBar}
         </div>}
         <div className="min-w-0 space-y-3">
-          {canYouTube ? (
-            <div role="tablist" aria-label="Background source" className={`grid grid-cols-2 gap-1 rounded-lg border ${line} bg-[#EFEBE1] p-1`}>
-              {[['upload', background ? 'Image / video upload' : 'Image upload', UploadCloud], ['youtube', 'YouTube URL', Youtube]].map(([value, label, Icon]) => (
-                <button key={value} type="button" role="tab" aria-selected={source === value} disabled={busy} onClick={() => { setSource(value); setError(null); }}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${source === value ? 'bg-white text-[#2B2823] shadow-sm' : `${muted} hover:text-[#2B2823]`}`}>
-                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />{label}
-                </button>
-              ))}
-            </div>
+          <div role="tablist" aria-label="Picture source" className={`grid gap-1 rounded-lg border ${line} bg-[#EFEBE1] p-1 ${canYouTube ? 'grid-cols-3' : 'grid-cols-2'}`}>
+            {[['upload', background ? 'Image / video upload' : 'Image upload', UploadCloud], ...(canYouTube ? [['youtube', 'YouTube URL', Youtube]] : []), ['drive', 'Google Drive', HardDrive]].map(([value, label, Icon]) => (
+              <button key={value} type="button" role="tab" aria-selected={source === value} disabled={busy} onClick={() => { setSource(value); setError(null); }}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${source === value ? 'bg-white text-[#2B2823] shadow-sm' : `${muted} hover:text-[#2B2823]`}`}>
+                <Icon className="h-3.5 w-3.5" aria-hidden="true" />{label}
+              </button>
+            ))}
+          </div>
+          {source === 'drive' ? (
+            <>
+              <DriveBrowser siteId={siteId} pageId={activePageId} videoOk={videoOk} disabled={busy}
+                onImported={async (photo) => { choose(photo.id); await loadImages(); setSource('upload'); setError(null); flash('success', `${photo.kind === 'video' ? 'The video' : 'The picture'} was imported from Google Drive into your library and is selected: press the button below to use it.`); }} />
+              <div className="flex justify-end"><GhostButton disabled={busy} onClick={onClose}>Cancel</GhostButton></div>
+            </>
           ) : null}
-          {canYouTube && source === 'youtube' ? (
+          {source === 'drive' ? null : canYouTube && source === 'youtube' ? (
             <div className="space-y-3">
               <div>
                 <label htmlFor="bg-youtube-url" className={`mb-1 block text-[11px] font-medium uppercase tracking-wide ${muted}`}>YouTube link</label>

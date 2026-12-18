@@ -29,6 +29,7 @@ const invitationRoutes = require('./routes/invitations');
 const notificationRoutes = require('./routes/notifications');
 const templateRoutes = require('./routes/templates');
 const templateSiteRoutes = require('./routes/templateSites');
+const driveRoutes = require('./routes/drive');
 const adminRoutes = require('./routes/admin');
 
 const app = express();
@@ -94,6 +95,7 @@ app.use('/api/ai', aiCreationRoutes);
 app.use('/api/prompt', promptEngineRoutes);
 app.use('/api/billing', billingRoutes);
 app.use('/api/hosting', hostingRoutes);
+app.use('/api/drive', driveRoutes);
 app.use('/api/groups', groupRoutes);
 app.use('/api/invitations', invitationRoutes);
 app.use('/api/notifications', notificationRoutes);

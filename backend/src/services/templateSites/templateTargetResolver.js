@@ -76,7 +76,8 @@ function cleanIdentity(raw) {
     elementType: /^[A-Za-z][\w.:-]{0,40}$/.test(String(raw.elementType || '')) ? String(raw.elementType) : null,
     propertyPath: text(String(raw.propertyPath ?? ''), 120) || null,
     sectionId: id(raw.sectionId), parentElementId: id(raw.parentElementId), instanceId: id(raw.instanceId) || id(raw.componentInstanceId),
-    sourceNodeId: text(String(raw.sourceNodeId ?? ''), 320) || null, repeatedItemKey: text(String(raw.repeatedItemKey ?? ''), 160) || null
+    sourceNodeId: text(String(raw.sourceNodeId ?? ''), 320) || null, repeatedItemKey: text(String(raw.repeatedItemKey ?? ''), 160) || null,
+    keyRenamed: raw.keyRenamed === true ? true : null
   };
   return Object.fromEntries(Object.entries(out).filter(([, value]) => value !== null && !(Array.isArray(value) && !value.length)));
 }
@@ -166,14 +167,33 @@ const valueAt = (record, path) => { const found = propertyAt(record, path); retu
 /**
  * Which record of the list the selected item is. By key when the list has a readable key; the position is fallback evidence only.
  * Returns { by: 'key', index } | { by: 'position' } (no readable key) | { by: 'missing' } | { by: 'duplicate', indexes }.
+ *
+ * A list's key is often a field the owner can edit (a card's title is its React key). Editing that field changes the key, so the key the
+ * selection carries is no longer found. That is the item being renamed, not the item disappearing: when the list still has the same
+ * number of items and the place the selected item had holds a record, that record is the item ({ by: 'key', renamed: true }).
+ * `position` is { index, total }: where the selected item was in a list of how many.
  */
-function itemIndexByKey(records, binding, itemKey) {
+function itemIndexByKey(records, binding, itemKey, position = null) {
   if (!binding || itemKey === null || itemKey === undefined) return { by: 'position' };
   const values = records.map((record) => valueAt(record, binding.path));
   if (values.some((value) => value === undefined)) return { by: 'position' };
   const indexes = values.map((value, index) => (String(value) === String(itemKey) ? index : -1)).filter((index) => index >= 0);
   if (indexes.length === 1) return { by: 'key', index: indexes[0] };
-  return indexes.length ? { by: 'duplicate', indexes } : { by: 'missing' };
+  if (indexes.length) return { by: 'duplicate', indexes };
+  if (position && Number.isInteger(position.index) && position.total === records.length && records[position.index]) return { by: 'key', index: position.index, renamed: true, now: values[position.index] };
+  return { by: 'missing' };
+}
+
+/**
+ * Where the selected item was among its siblings, from what the preview reported: { index, total } or null. Only given when the editor says
+ * the item's key was renamed by an edit it made (identity.keyRenamed): a key that no record has is otherwise a different item, never guessed.
+ */
+function positionOf(ref, count) {
+  if (ref?.identity?.keyRenamed !== true) return null;
+  const chain = Array.isArray(ref.identity.itemChain) ? ref.identity.itemChain : [];
+  const candidates = [[ref.copyIndex, ref.copyTotal], [ref.repeatIndex, ref.repeatTotal], [ref.identity.itemIndex, ref.identity.itemCount], [ref.srcIndex, ref.srcTotal], [chain.length ? chain[chain.length - 1].index : null, ref.repeatTotal ?? ref.identity.itemCount]];
+  for (const [index, total] of candidates) if (Number.isInteger(index) && total === count) return { index, total };
+  return null;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -263,5 +283,5 @@ function resolveTarget(ctx, { ref, operation, scope, page, attrs = null }) {
 
 module.exports = {
   SCOPES, DEFAULT_SCOPE, cleanScope, cleanIdentity, ambiguous, sharedTemplate, assertRevision, assertSourceRevision,
-  returnedElement, memberPath, keyBinding, valueAt, propertyAt, literal, itemIndexByKey, resolveTarget
+  returnedElement, memberPath, keyBinding, valueAt, propertyAt, literal, itemIndexByKey, positionOf, resolveTarget
 };

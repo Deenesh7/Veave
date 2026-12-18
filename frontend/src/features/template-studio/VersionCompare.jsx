@@ -28,6 +28,27 @@ function Section({ title, count, children }) {
 
 const Delta = ({ added, removed }) => (added || removed ? <span className={`font-mono text-[10px] ${muted}`}><span className="text-[#33503A]">+{added || 0}</span> <span className="text-[#A4493A]">-{removed || 0}</span></span> : null);
 
+const Row = ({ mark, tone, children }) => <li className="flex gap-1.5"><span className={`w-3 shrink-0 text-center font-mono ${tone}`}>{mark}</span><span className={`min-w-0 break-words ${ink}`}>{children}</span></li>;
+const ADD = 'text-[#33503A]'; const DEL = 'text-[#A4493A]'; const MOD = 'text-[#7A5A1E]';
+
+/** What changed inside one page: added / removed / changed sections, text, pictures, style and layout, each in its own colour. */
+function PageDetails({ details: d }) {
+  const groups = [
+    ['Sections', [...d.sections.added.map((item) => ['+', ADD, `Added section "${item}"`]), ...d.sections.removed.map((item) => ['−', DEL, `Removed section "${item}"`]), ...d.sections.modified.map((item) => ['~', MOD, `Changed section "${item}"`]), ...d.sections.moved.map((item) => ['~', MOD, `Moved section "${item}"`])]],
+    ['Text', [...d.text.modified.map((item) => ['~', MOD, <span key={item.from}><span className="text-[#A4493A] line-through">{item.from}</span> → <span className="text-[#33503A]">{item.to}</span></span>]), ...d.text.added.map((item) => ['+', ADD, item]), ...d.text.removed.map((item) => ['−', DEL, item])]],
+    ['Pictures', [...d.images.replaced.map((item) => ['~', MOD, <span key={item.from} className="font-mono text-[11px]">{item.from} → {item.to}</span>]), ...d.images.added.map((item) => ['+', ADD, <span key={item} className="font-mono text-[11px]">{item}</span>]), ...d.images.removed.map((item) => ['−', DEL, <span key={item} className="font-mono text-[11px]">{item}</span>])]],
+    ['Style', [...d.style.added.map((item) => ['+', ADD, <code key={item}>{item}</code>]), ...d.style.removed.map((item) => ['−', DEL, <code key={item}>{item}</code>])]],
+    ['Layout', [...d.layout.added.map((item) => ['+', ADD, <code key={item}>{item}</code>]), ...d.layout.removed.map((item) => ['−', DEL, <code key={item}>{item}</code>])]]
+  ].filter(([, rows]) => rows.length);
+  return (
+    <div className="mt-2 space-y-2">
+      {groups.map(([title, rows]) => (
+        <div key={title}><p className={`mb-0.5 text-[10px] font-semibold uppercase tracking-wider ${muted}`}>{title}</p><ul className="space-y-0.5 text-xs">{rows.slice(0, 12).map(([mark, tone, content], index) => <Row key={index} mark={mark} tone={tone}>{content}</Row>)}{rows.length > 12 ? <li className={muted}>and {rows.length - 12} more</li> : null}</ul></div>
+      ))}
+    </div>
+  );
+}
+
 /** The comparison of two saved states of the website (or of one page against an earlier revision). It looks at what is stored, not at dates. */
 export default function VersionCompare() {
   const state = useTemplateStudioStore((s) => s.compareState);
@@ -65,7 +86,7 @@ export default function VersionCompare() {
           {c.identical ? <p className="rounded-md border border-[#B8CBB9] bg-[#E8F0E8] p-3 text-sm text-[#33503A]">These are exactly the same website: every file and page matches.</p> : (
             <>
               <ul className="flex flex-wrap gap-2 text-xs" aria-label="Summary">
-                {[['pagesAdded', 'pages added'], ['pagesRemoved', 'pages removed'], ['pagesModified', 'pages changed'], ['routeChanges', 'address changes'], ['filesChanged', 'files changed'], ['assetsChanged', 'pictures changed'], ['designChanged', 'design files changed']].filter(([key]) => c.summary[key]).map(([key, label]) => (
+                {[['pagesAdded', 'pages added'], ['pagesRemoved', 'pages removed'], ['pagesModified', 'pages changed'], ['routeChanges', 'address changes'], ['filesChanged', 'files changed'], ['assetsChanged', 'pictures changed'], ['designChanged', 'design files changed'], ['sectionsAdded', 'sections added'], ['sectionsRemoved', 'sections removed'], ['sectionsModified', 'sections changed'], ['textChanges', 'text changes'], ['imagesReplaced', 'picture changes'], ['styleChanges', 'style changes'], ['layoutChanges', 'layout changes']].filter(([key]) => c.summary[key]).map(([key, label]) => (
                   <li key={key} className={`rounded-full border ${line} bg-white px-2.5 py-1 ${ink}`}><span className="font-semibold">{c.summary[key]}</span> {label}</li>
                 ))}
                 {c.summary.navigationChanged ? <li className={`rounded-full border ${line} bg-white px-2.5 py-1 ${ink}`}>menu changed</li> : null}
@@ -77,7 +98,8 @@ export default function VersionCompare() {
                     <li key={page.componentPath} className={`rounded border ${line} p-2`}>
                       <div className="flex flex-wrap items-center gap-2"><Chip status={page.status} /><span className={`text-sm font-medium ${ink}`}>{page.name}</span><span className={`font-mono text-[11px] ${muted}`}>{page.routeFrom ? `${page.routeFrom} → ${page.routeTo}` : page.route}</span><Delta added={page.linesAdded} removed={page.linesRemoved} /></div>
                       {page.nameFrom ? <p className={`mt-1 text-[11px] ${muted}`}>Renamed from "{page.nameFrom}"</p> : null}
-                      {page.headingsAdded.length || page.headingsRemoved.length ? (
+                      {page.details ? <PageDetails details={page.details} /> : null}
+                      {!page.details && (page.headingsAdded.length || page.headingsRemoved.length) ? (
                         <ul className="mt-1 space-y-0.5 text-xs">
                           {page.headingsAdded.map((item) => <li key={`a-${item}`} className="text-[#33503A]">+ {item}</li>)}
                           {page.headingsRemoved.map((item) => <li key={`r-${item}`} className="text-[#A4493A]">- {item}</li>)}

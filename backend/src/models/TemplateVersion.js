@@ -23,10 +23,10 @@ const templateVersionSchema = new mongoose.Schema({
   number: { type: Number, required: true },
   name: { type: String, required: true, maxlength: 120 },
   description: { type: String, default: '', maxlength: 600 },
-  // create: the original template. generate: the whole website written by the AI. snapshot: an automatic safety copy taken before a risky
+  // edit: edits made since the previous version, grouped into one entry. create: the original template. generate: the whole website written by the AI. snapshot: an automatic safety copy taken before a risky
   // operation. restore / rollback / promote: a state brought back from another version or branch. manual: saved by the owner.
-  kind: { type: String, enum: ['create', 'generate', 'snapshot', 'restore', 'rollback', 'promote', 'manual', 'branch'], required: true },
-  origin: { type: String, enum: ['system', 'ai', 'user'], default: 'system' },
+  kind: { type: String, enum: ['create', 'generate', 'snapshot', 'restore', 'rollback', 'promote', 'manual', 'branch', 'edit'], required: true },
+  origin: { type: String, enum: ['system', 'ai', 'user', 'mixed'], default: 'system' },
   operation: { type: String, default: null },
   // 'pending' until every file and page of the version is saved and checked: a version that is not 'complete' is never offered or restored.
   status: { type: String, enum: ['pending', 'complete', 'failed'], default: 'pending', index: true },
@@ -41,6 +41,10 @@ const templateVersionSchema = new mongoose.Schema({
   plan: { type: mongoose.Schema.Types.Mixed, default: null },
   // Pictures the version's files point at: [{ path, sha256, size, assetId, source }]
   assets: { type: mongoose.Schema.Types.Mixed, default: [] },
+  // What the edits in this version were (grouped), the sections they touched and the files that differ from the parent version.
+  changes: { type: mongoose.Schema.Types.Mixed, default: [] },
+  affectedSections: { type: mongoose.Schema.Types.Mixed, default: [] },
+  filesChanged: { type: mongoose.Schema.Types.Mixed, default: null },
   // Integrity: what was saved, so it can be checked later without trusting the copy.
   fileCount: { type: Number, default: 0 },
   bytes: { type: Number, default: 0 },

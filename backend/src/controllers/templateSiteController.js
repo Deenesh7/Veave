@@ -231,6 +231,31 @@ exports.uploadPhotoFromUrl = wrap(async (req, res) => {
   send(res, { photo: { ...photo, reused } }, reused ? 200 : 201);
 });
 
+// A picture or video the owner picked in the Google Drive tab: downloaded by the server with their stored authorisation, validated like any
+// upload and stored once per site. The Drive file id is kept on the asset; no Drive link or token is ever placed in the website.
+exports.uploadPhotoFromDrive = wrap(async (req, res) => {
+  const { ValidationError } = require('../utils/errors');
+  const drive = require('../services/drive/googleDriveService');
+  const TemplateAsset = require('../models/TemplateAsset');
+  const fileId = String(req.body?.fileId || '');
+  if (!/^[A-Za-z0-9_-]{6,128}$/.test(fileId)) throw new ValidationError('Choose a file from your Google Drive.');
+  const owner = await siteService.getSite(req.user, req.params.siteId);
+  const userId = String(req.user._id || req.user.id);
+  const meta = await drive.getFile(userId, fileId);
+  // Already imported from this exact version of the file: the existing library entry is used, nothing is downloaded again.
+  const known = await TemplateAsset.findOne({ siteId: owner._id, driveFileId: fileId, driveModifiedTime: meta.modifiedTime || '', deletedAt: null });
+  if (known) return send(res, { photo: { ...uploads.present(known), reused: true } });
+  const video = String(meta.mimeType).startsWith('video/');
+  const limit = video ? (Number.parseInt(process.env.TEMPLATE_VIDEO_MAX_BYTES, 10) || 25 * 1024 * 1024) : (Number.parseInt(process.env.TEMPLATE_UPLOAD_MAX_BYTES, 10) || 8 * 1024 * 1024);
+  let buffer;
+  try { ({ buffer } = await drive.download(userId, fileId, { maxBytes: video ? limit : 40 * 1024 * 1024 })); } catch (error) { throw error; }
+  // A large photograph is reduced to the size the site stores; Drive keeps the original.
+  if (!video && buffer.length > limit) buffer = await require('sharp')(buffer).rotate().resize({ width: 3000, height: 3000, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer();
+  const { photo, reused } = await uploads.addUpload({ user: req.user, siteId: req.params.siteId, buffer, originalName: meta.name, pageId: req.body?.pageId });
+  await TemplateAsset.updateOne({ _id: photo.id }, { $set: { driveFileId: fileId, driveName: String(meta.name || '').slice(0, 200), driveModifiedTime: meta.modifiedTime || '' } });
+  send(res, { photo: { ...photo, reused } }, reused ? 200 : 201);
+});
+
 exports.listImages = wrap(async (req, res) => {
   send(res, { images: await assets.listAssets(req.user, req.params.siteId) });
 });

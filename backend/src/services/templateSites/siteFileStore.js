@@ -85,6 +85,8 @@ async function writeSite(site, files, expectedRevision) {
   if (!Array.isArray(saved.files) || saved.files.length !== files.length) {
     throw new Error('The updated site files could not be verified after saving.');
   }
+  // Edits to the site are grouped into one entry of the website's version history once it has been quiet for a while.
+  try { require('./templateChangeRecorder').schedule(site._id); } catch { /* history grouping never blocks a save */ }
   return saved.revision;
 }
 

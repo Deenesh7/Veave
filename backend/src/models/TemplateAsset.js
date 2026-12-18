@@ -18,6 +18,10 @@ const templateAssetSchema = new mongoose.Schema({
   durationSeconds: { type: Number, default: null },
   size: { type: Number, default: 0 },
   jobId: { type: String, default: null },
+  // Where a picture or video imported from Google Drive came from (the file id, never a link or a token).
+  driveFileId: { type: String, default: null, index: true },
+  driveName: { type: String, default: '' },
+  driveModifiedTime: { type: String, default: '' },
   // Library fields of a picture the owner uploaded.
   source: { type: String, enum: ['upload', 'generated', 'enhanced'], default: 'generated' },
   // On an AI-enhanced picture: the owner's original it was made from (the original is never changed or removed).

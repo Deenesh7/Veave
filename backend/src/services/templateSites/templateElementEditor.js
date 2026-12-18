@@ -327,7 +327,7 @@ function resolveUsage(ctx, hit, ref, root) {
   let keyed = null;
   if (ref.identity?.itemKey && counted.length === 1 && counted[0].list) {
     const [only] = counted;
-    const found = resolver.itemIndexByKey(only.list.array.elements, resolver.keyBinding(only.map.fn, ctx.text(only.use.path)), ref.identity.itemKey);
+    const found = resolver.itemIndexByKey(only.list.array.elements, resolver.keyBinding(only.map.fn, ctx.text(only.use.path)), ref.identity.itemKey, resolver.positionOf(ref, only.list.array.elements.length));
     if (found.by === 'key') keyed = found.index;
     else if (found.by === 'missing') return none(`The selected item (${ref.identity.itemKey}) is not in the list of ${root.name} in this revision any more.`);
     else if (found.by === 'duplicate') return none(`Several items of the list of ${root.name} have the key “${ref.identity.itemKey}”, so which one this is cannot be told.`);
@@ -365,7 +365,7 @@ function describe(ctx, hit, ref, depth = 0) {
     if (!list) { info.reason = 'This item is drawn from a list that is built in code, so it cannot be copied, moved or removed here.'; return info; }
     const records = list.array.elements;
     // The key of the selected item decides which record it is; its position on the page only when the list has no readable key.
-    const byKey = resolver.itemIndexByKey(records, resolver.keyBinding(root.fn, ctx.text(path)), ref.identity?.itemKey);
+    const byKey = resolver.itemIndexByKey(records, resolver.keyBinding(root.fn, ctx.text(path)), ref.identity?.itemKey, resolver.positionOf(ref, records.length));
     const positional = ref.copyTotal === records.length ? ref.copyIndex : ref.repeatTotal === records.length ? ref.repeatIndex : null;
     const index = byKey.by === 'key' ? byKey.index : byKey.by === 'position' ? (list.nested ? list.index : positional) : null;
     info.kind = 'record';
@@ -495,7 +495,7 @@ function recordFieldEdit(ctx, list, index, path, raw) {
 /** The item that was selected inside its list, from its key (or, when the list has no readable key, from its place on the page). */
 function selectedItem(ctx, hit, ref, map, list) {
   const records = list.array.elements;
-  const byKey = resolver.itemIndexByKey(records, resolver.keyBinding(map.fn, ctx.text(hit.path)), ref.identity?.itemKey);
+  const byKey = resolver.itemIndexByKey(records, resolver.keyBinding(map.fn, ctx.text(hit.path)), ref.identity?.itemKey, resolver.positionOf(ref, records.length));
   if (byKey.by === 'key') return byKey.index;
   if (byKey.by === 'missing') throw resolver.ambiguous(`The selected item (${ref.identity.itemKey}) is not in this list any more: the website changed since it was selected.`);
   if (byKey.by === 'duplicate') throw resolver.ambiguous(`${byKey.indexes.length} items of this list have the key “${ref.identity.itemKey}”, so which one was selected cannot be told.`, { candidates: byKey.indexes });
@@ -1005,7 +1005,7 @@ function itemOfSource(files, page, source) {
     const list = resolveList(ctx, hit.path, ctx.ast(hit.path), map.call);
     if (!list) return null;
     const records = list.array.elements;
-    return { ...resolver.itemIndexByKey(records, resolver.keyBinding(map.fn, ctx.text(hit.path)), source.identity.itemKey), total: records.length };
+    return { ...resolver.itemIndexByKey(records, resolver.keyBinding(map.fn, ctx.text(hit.path)), source.identity.itemKey, resolver.positionOf(source, records.length)), total: records.length };
   }
   return null;
 }
@@ -1518,7 +1518,7 @@ async function editElements({ user, siteId, pageId, ops = [], texts = [], links 
     const kinds = [...new Set([...(texts.length ? ['text'] : []), ...ops.map((op) => op.op), ...(links.length ? ['link'] : [])])];
     const total = ops.length + texts.length + links.length;
     const instruction = `Visual edit on ${page.name}: ${kinds.join(', ')} (${total} change${total === 1 ? '' : 's'})`;
-    const done = await commitTextChange({ site, user, change, instruction });
+    const done = await commitTextChange({ site, user, change, instruction, page });
     // The change counts as saved only when the stored files really hold it.
     const after = await store.readSite(site);
     const stored = new Map(after.files.map((file) => [file.path, file.content]));
@@ -1556,7 +1556,7 @@ async function stepRevision({ user, siteId, pageId, number, direction, expectedR
       return { files: next, path: [...touched][0] };
     }, { expectedRevision, expectedSourceRevision });
     if (!change.changed.length) return { changed: false, files: [] };
-    const done = await commitTextChange({ site, user, change, instruction: `${undo ? 'Undid' : 'Redid'} visual edit ${rev.number} on ${page.name}` });
+    const done = await commitTextChange({ site, user, change, instruction: `${undo ? 'Undid' : 'Redid'} visual edit ${rev.number} on ${page.name}`, page });
     return { ...done, files: change.changed.map((file) => file.path), step: direction, of: rev.number, sourceRevision: store.sourceRevisionOf(change.after) };
   });
 }

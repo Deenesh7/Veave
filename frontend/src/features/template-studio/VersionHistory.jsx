@@ -1,20 +1,36 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { userPrompt } from './panelLogic';
-import { History, Lock, Unlock, Eye, RotateCcw, GitBranch, GitCompare, Trash2, ShieldCheck, Save, ArrowUpRight, Check, FileText, Sparkles, ArrowLeft } from 'lucide-react';
+import { History, Lock, Unlock, Eye, RotateCcw, GitBranch, GitCompare, Trash2, ShieldCheck, Save, ArrowUpRight, Check, FileText, Sparkles, ArrowLeft, Pencil } from 'lucide-react';
 import { useTemplateStudioStore } from '../../store/templateStudioStore';
 import { templateSiteService, apiMessage } from '../../services/templateSiteService';
 import { Modal, ConfirmModal, PrimaryButton, GhostButton, IconButton, Spinner, Skeleton, inputClass, ink, muted, line } from './ui';
 import Dropdown from './Dropdown';
 
-const FILTERS = [['all', 'All'], ['website', 'Website versions'], ['page', 'Page revisions'], ['ai', 'AI-generated'], ['manual', 'Manually saved']];
+const FILTERS = [['all', 'All changes'], ['ai', 'AI generated'], ['user', 'Manually edited'], ['manual', 'Saved by you'], ['page', 'Older page revisions']];
 const KIND = {
   create: ['Original template', 'bg-[#E8F0E8] text-[#33503A]'], generate: ['AI generated', 'bg-[#EEE9DC] text-[#2B2823]'], snapshot: ['Automatic snapshot', 'bg-[#EFEBE1] text-[#7A7366]'],
   restore: ['Restored', 'bg-[#FBF1DC] text-[#7A5A1E]'], rollback: ['Automatic rollback', 'bg-[#FBF1DC] text-[#7A5A1E]'], promote: ['Branch promoted', 'bg-[#E8F0E8] text-[#33503A]'],
   manual: ['Saved by you', 'bg-[#E8F0E8] text-[#33503A]'], branch: ['Branch start', 'bg-[#EFEBE1] text-[#7A7366]'], regenerate: ['AI generated', 'bg-[#EEE9DC] text-[#2B2823]'],
+  edit: ['Edited', 'bg-[#EFEBE1] text-[#7A7366]'],
   'page-add': ['Page added', 'bg-[#EFEBE1] text-[#7A7366]'], 'replace-image': ['Photo replaced', 'bg-[#EFEBE1] text-[#7A7366]']
 };
 const when = (value) => { try { return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }); } catch { return ''; } };
 const kb = (bytes) => (bytes > 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+
+/** Who made a version and how, in the words the timeline shows. */
+function sourceLabel(entry) {
+  if (entry.type === 'page') return entry.origin === 'ai' ? 'AI generated' : 'Manually edited';
+  if (entry.kind === 'create') return 'Original template';
+  if (entry.kind === 'manual') return 'Saved by you';
+  if (entry.kind === 'restore' || entry.kind === 'rollback') return 'Restored';
+  if (entry.kind === 'promote' || entry.kind === 'branch') return 'Branch';
+  if (entry.kind === 'snapshot') return 'Automatic snapshot';
+  if (entry.origin === 'ai' || entry.kind === 'generate') return 'AI generated';
+  if (entry.origin === 'mixed') return 'AI and manual edits';
+  return 'Manually edited';
+}
+const STATUS_TONE = { added: 'text-[#33503A]', removed: 'text-[#A4493A]', modified: 'text-[#7A5A1E]' };
+const STATUS_MARK = { added: '+', removed: '−', modified: '~' };
 
 function Badge({ kind }) { const [label, tone] = KIND[kind] || [kind, 'bg-[#EFEBE1] text-[#7A7366]']; return <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${tone}`}>{label}</span>; }
 
@@ -38,7 +54,7 @@ function SaveVersionDialog({ open, onClose }) {
   );
 }
 
-function WebsiteDetail({ summary, onClose }) {
+function WebsiteDetail({ summary, onClose, onRestored }) {
   const { site, job, busy, restoreVersion, previewVersion, compareVersions, updateVersion, deleteVersion, verifyVersion, createBranch, versionHistory, selectSite } = useTemplateStudioStore();
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState(null);
@@ -67,30 +83,56 @@ function WebsiteDetail({ summary, onClose }) {
       <div>
         <div className="flex flex-wrap items-center gap-2"><Badge kind={summary.kind} />{summary.isCurrent ? <span className="rounded bg-[#5E7B5F] px-1.5 py-0.5 text-[10px] font-medium text-white">Current version</span> : null}{summary.protected ? <span className="inline-flex items-center gap-1 text-[11px] text-[#7A5A1E]"><Lock className="h-3 w-3" />Protected</span> : null}</div>
         <input value={name} onChange={(event) => setName(event.target.value)} onBlur={saveName} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} maxLength={120} aria-label="Version name" className={`mt-2 w-full border-0 border-b border-transparent bg-transparent px-0 font-serif text-xl ${ink} hover:border-[#D8D2C3] focus:border-[#5E7B5F] focus:outline-none focus:ring-0`} />
-        <p className={`mt-1 text-xs ${muted}`}>Version {summary.number} · {when(summary.createdAt)} · {summary.createdBy || 'Veave'}</p>
+        <p className={`mt-1 text-xs ${muted}`}>Version {summary.number} · {sourceLabel(summary)}{summary.author && summary.origin !== 'system' ? ` (${summary.author})` : ''} · {when(summary.createdAt)}{detail?.parentNumber ? ` · after version ${detail.parentNumber}` : ''}</p>
         {summary.description ? <p className={`mt-2 text-sm leading-relaxed ${ink}`}>{userPrompt(summary.description)}</p> : null}
       </div>
       {error ? <p role="alert" className="text-xs text-[#5C564B]">{error}</p> : null}
       {!detail && !error ? <Skeleton className="h-24" /> : null}
       {detail ? (
         <>
+          {detail.changes.length ? (
+            <div>
+              <p className={`mb-1 text-[11px] font-medium uppercase tracking-wider ${muted}`}>Change summary · {detail.changes.length} change{detail.changes.length === 1 ? '' : 's'}</p>
+              <ul className={`space-y-1 rounded-md border ${line} bg-white p-2.5 text-xs`}>
+                {detail.changes.slice(0, 8).map((change, index) => (
+                  <li key={index} className="flex gap-2"><span className={`mt-0.5 shrink-0 ${change.source === 'ai' ? 'text-[#5E7B5F]' : muted}`}>{change.source === 'ai' ? <Sparkles className="h-3 w-3" aria-label="AI" /> : <Pencil className="h-3 w-3" aria-label="Manual" />}</span><span className={ink}>{change.pageName ? <span className="font-medium">{change.pageName}: </span> : null}{userPrompt(change.summary)}</span></li>
+                ))}
+                {detail.changes.length > 8 ? <li className={muted}>and {detail.changes.length - 8} more</li> : null}
+              </ul>
+            </div>
+          ) : null}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <p className={`mb-1 text-[11px] font-medium uppercase tracking-wider ${muted}`}>Pages affected</p>
+              {detail.affectedPageList.length ? <ul className="flex flex-wrap gap-1.5">{detail.affectedPageList.map((page) => <li key={page.pageId} className={`rounded-full border ${line} bg-white px-2.5 py-0.5 text-[11px] ${ink}`}>{page.name} <span className={`font-mono ${muted}`}>{page.route}</span></li>)}</ul> : <p className={`text-xs ${muted}`}>{detail.filesChanged?.total ? 'No page was edited; other files changed.' : `The whole website: ${detail.pages.length} pages.`}</p>}
+            </div>
+            <div>
+              <p className={`mb-1 text-[11px] font-medium uppercase tracking-wider ${muted}`}>Sections affected</p>
+              {detail.affectedSections.length ? <ul className="flex flex-wrap gap-1.5">{detail.affectedSections.map((section) => <li key={`${section.pageId}-${section.name}`} className={`rounded-full border ${line} bg-white px-2.5 py-0.5 text-[11px] ${ink}`}>{section.name}{section.pageName ? <span className={muted}> · {section.pageName}</span> : null}</li>)}</ul> : <p className={`text-xs ${muted}`}>Not recorded for this version.</p>}
+            </div>
+          </div>
+          <div>
+            <p className={`mb-1 text-[11px] font-medium uppercase tracking-wider ${muted}`}>Files changed{detail.filesChanged ? ` · ${detail.filesChanged.total}` : ''}</p>
+            {detail.filesChanged?.files?.length ? (
+              <ul className={`max-h-32 space-y-0.5 overflow-y-auto rounded-md border ${line} bg-white p-2 font-mono text-[11px]`}>
+                {detail.filesChanged.files.slice(0, 40).map((file) => <li key={file.path} className="flex gap-2"><span className={`w-3 shrink-0 text-center ${STATUS_TONE[file.status]}`}>{STATUS_MARK[file.status]}</span><span className={`min-w-0 truncate ${ink}`} title={file.path}>{file.path}</span></li>)}
+              </ul>
+            ) : <p className={`text-xs ${muted}`}>{detail.filesChanged ? 'No files differ from the version before.' : 'Not available for this version.'}</p>}
+          </div>
           <dl className={`grid grid-cols-3 gap-2 rounded-md border ${line} bg-white p-3 text-center text-xs`}>
             <div><dt className={muted}>Pages</dt><dd className={`text-base font-semibold ${ink}`}>{detail.pages.length}</dd></div>
             <div><dt className={muted}>Files</dt><dd className={`text-base font-semibold ${ink}`}>{detail.fileCount}</dd></div>
             <div><dt className={muted}>Size</dt><dd className={`text-base font-semibold ${ink}`}>{kb(detail.bytes)}</dd></div>
           </dl>
-          <div>
-            <p className={`mb-1 text-[11px] font-medium uppercase tracking-wider ${muted}`}>Pages in this version</p>
-            <ul className="flex flex-wrap gap-1.5">{detail.pages.map((page) => <li key={page.pageId} className={`rounded-full border ${line} bg-white px-2.5 py-0.5 text-[11px] ${ink}`}>{page.name} <span className={`font-mono ${muted}`}>{page.route}</span></li>)}</ul>
-          </div>
           {detail.assets.length ? <p className={`text-xs ${muted}`}>{detail.assets.length} picture{detail.assets.length === 1 ? '' : 's'} saved with this version, so restoring it shows the right ones.</p> : null}
         </>
       ) : null}
 
       <div className="flex flex-wrap gap-2">
-        <GhostButton onClick={() => { previewVersion(summary.id, summary.name); onClose(); }}><Eye className="h-3.5 w-3.5" />Preview</GhostButton>
+        <GhostButton onClick={() => { previewVersion(summary.id, summary.name); onClose(); }}><Eye className="h-3.5 w-3.5" />Preview version</GhostButton>
+        {summary.parentId ? <GhostButton onClick={() => compareVersions({ siteId: site.id, id: summary.parentId }, { siteId: site.id, id: summary.id })}><GitCompare className="h-3.5 w-3.5" />Compare changes</GhostButton> : null}
         <GhostButton onClick={() => compareVersions({ siteId: site.id, id: summary.id }, { siteId: site.id, id: 'current' })} disabled={summary.isCurrent}><GitCompare className="h-3.5 w-3.5" />Compare with current</GhostButton>
-        <PrimaryButton onClick={() => setConfirm('restore')} disabled={summary.isCurrent || running || working}>{working ? <Spinner /> : <RotateCcw className="h-4 w-4" />}Restore</PrimaryButton>
+        <PrimaryButton onClick={() => setConfirm('restore')} disabled={summary.isCurrent || running || working}>{working ? <Spinner /> : <RotateCcw className="h-4 w-4" />}Restore this version</PrimaryButton>
       </div>
       {running ? <p className={`text-[11px] ${muted}`}>A generation is running. Restore is available when it finishes.</p> : null}
 
@@ -120,8 +162,8 @@ function WebsiteDetail({ summary, onClose }) {
       ) : null}
 
       <ConfirmModal zClass="z-[95]" open={confirm === 'restore'} title={`Restore version ${summary.number}?`} confirmLabel="Restore this version" busy={working}
-        message={`Your website goes back to "${summary.name}": its pages, addresses, menu, design and pictures. Nothing is deleted: your current website is saved first, all newer versions stay, and the restore is recorded as a new version.`}
-        onClose={() => setConfirm(null)} onConfirm={async () => { setConfirm(null); await restoreVersion(summary.id); }} />
+        message={`Version ${summary.number} "${summary.name}" will become the active version of your whole website: every page, section, text, picture, layout, design, menu and setting goes back to how it was then. Nothing is deleted: your current website is saved first, all newer versions stay in the timeline, and the restore is recorded as a new version you can undo.`}
+        onClose={() => setConfirm(null)} onConfirm={async () => { setConfirm(null); if (await restoreVersion(summary.id)) onRestored?.(); }} />
       <ConfirmModal zClass="z-[95]" open={confirm === 'delete'} danger title={`Delete version ${summary.number}?`} confirmLabel="Delete permanently" busy={working}
         message={`"${summary.name}" will be deleted permanently and cannot be restored afterwards. Other versions are not affected, and no picture another version uses is removed.`}
         onClose={() => setConfirm(null)} onConfirm={async () => { setConfirm(null); await deleteVersion(summary.id); }} />
@@ -186,7 +228,7 @@ function BranchPanel() {
   );
 }
 
-/** The version history of the open website: every saved website version and page revision, to look at, compare, restore, branch and protect. */
+/** The version history of the open website: ONE timeline of the whole site (every page, section, picture and setting), to look at, compare, restore, branch and protect. */
 export default function VersionHistory() {
   const { versionsOpen, closeVersions, versionHistory, loadVersionHistory, site, compareState } = useTemplateStudioStore();
   const [selectedId, setSelectedId] = useState(null);
@@ -204,7 +246,7 @@ export default function VersionHistory() {
         <div className="space-y-3">
           {dirty ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E7D6A9] bg-[#FBF1DC] px-3 py-2 text-xs text-[#7A5A1E]">
-              <span>The website has changes that are not saved as a version yet. Page changes are always kept as page revisions; save a version to be able to come back to the whole website as it is now.</span>
+              <span>The website has changes that are still being grouped into a version. Save a version now to keep the website exactly as it is.</span>
               <GhostButton className="!px-2.5 !py-1 text-xs" onClick={() => setSaving(true)}><Save className="h-3 w-3" />Save a version</GhostButton>
             </div>
           ) : null}
@@ -221,17 +263,26 @@ export default function VersionHistory() {
               <div className={`max-h-[52vh] overflow-y-auto rounded-md border ${line} bg-white`}>
                 {loading && !loaded ? <div className="space-y-2 p-3"><Skeleton className="h-14" /><Skeleton className="h-14" /><Skeleton className="h-14" /></div> : null}
                 {error ? <p role="alert" className="p-3 text-xs text-[#5C564B]">{error}</p> : null}
-                {loaded && !entries.length ? <p className={`p-6 text-center text-sm ${muted}`}>Nothing here yet. Saved versions and page revisions appear in this list.</p> : null}
+                {loaded && !entries.length ? <p className={`p-6 text-center text-sm ${muted}`}>Nothing here yet. Every change to the website appears in this timeline.</p> : null}
                 <ul>
                   {entries.map((entry) => (
                     <li key={`${entry.type}:${entry.id}`}>
-                      <button type="button" onClick={() => setSelectedId(entry.id)} aria-current={selectedId === entry.id ? 'true' : undefined} className={`flex w-full gap-3 border-b ${line} px-3 py-2.5 text-left transition ${selectedId === entry.id ? 'bg-[#EEE9DC]' : 'hover:bg-[#F5F1E8]'}`}>
+                      <button type="button" ref={selectedId === entry.id ? (node) => node?.scrollIntoView({ block: 'nearest' }) : undefined} onClick={() => setSelectedId(entry.id)} aria-current={selectedId === entry.id ? 'true' : undefined} className={`flex w-full gap-3 border-b ${line} px-3 py-2.5 text-left transition ${selectedId === entry.id ? 'bg-[#EEE9DC]' : 'hover:bg-[#F5F1E8]'}`}>
                         <span className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${entry.type === 'website' ? 'bg-[#E8F0E8] text-[#33503A]' : 'bg-[#EFEBE1] text-[#7A7366]'}`}>{entry.type === 'website' ? <History className="h-3.5 w-3.5" /> : <FileText className="h-3.5 w-3.5" />}</span>
                         <span className="min-w-0 flex-1">
-                          <span className="flex flex-wrap items-center gap-1.5"><span className={`truncate text-sm font-medium ${ink}`}>{entry.type === 'website' ? `v${entry.number} · ${entry.name}` : entry.name}</span>{entry.isCurrent || entry.current ? <span className="rounded bg-[#5E7B5F] px-1.5 py-0.5 text-[9px] font-medium text-white">Current</span> : null}{entry.protected ? <Lock className="h-3 w-3 text-[#7A5A1E]" aria-label="Protected" /> : null}</span>
-                          <span className="mt-0.5 flex flex-wrap items-center gap-1.5"><Badge kind={entry.kind} />{entry.origin === 'ai' ? <Sparkles className="h-3 w-3 text-[#5E7B5F]" aria-label="AI generated" /> : null}<span className={`text-[11px] ${muted}`}>{when(entry.at)}</span></span>
-                          {entry.description ? <span className={`mt-0.5 line-clamp-2 block text-[11px] leading-snug ${muted}`}>{userPrompt(entry.description)}</span> : null}
-                          <span className={`mt-0.5 block text-[10px] ${muted}`}>{entry.type === 'website' ? `${entry.pageCount} pages${entry.affectedPages ? ` · ${entry.affectedPages} affected` : ''} · ${entry.createdBy || 'Veave'}` : `${entry.route}`}</span>
+                          {entry.type === 'website' ? (
+                            <>
+                              <span className="flex flex-wrap items-center gap-1.5"><span className={`text-sm font-semibold ${ink}`}>Version {entry.number}</span>{entry.isCurrent ? <span className="rounded bg-[#5E7B5F] px-1.5 py-0.5 text-[9px] font-medium text-white">Current</span> : null}{entry.protected ? <Lock className="h-3 w-3 text-[#7A5A1E]" aria-label="Protected" /> : null}</span>
+                              <span className={`mt-0.5 block truncate text-[13px] ${ink}`}>{entry.name}</span>
+                              <span className={`mt-0.5 flex items-center gap-1 text-[11px] ${muted}`}>{entry.origin === 'ai' || entry.kind === 'generate' ? <Sparkles className="h-3 w-3 text-[#5E7B5F]" aria-label="AI" /> : null}{sourceLabel(entry)} · {when(entry.at)}</span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="flex flex-wrap items-center gap-1.5"><span className={`truncate text-sm font-medium ${ink}`}>{entry.name}</span>{entry.current ? <span className="rounded bg-[#5E7B5F] px-1.5 py-0.5 text-[9px] font-medium text-white">Current</span> : null}</span>
+                              <span className={`mt-0.5 block text-[11px] ${muted}`}>{sourceLabel(entry)} · {when(entry.at)} · {entry.route}</span>
+                              {entry.description ? <span className={`mt-0.5 line-clamp-2 block text-[11px] leading-snug ${muted}`}>{userPrompt(entry.description)}</span> : null}
+                            </>
+                          )}
                         </span>
                       </button>
                     </li>
@@ -240,7 +291,7 @@ export default function VersionHistory() {
               </div>
             </div>
             <div className={`min-w-0 rounded-md border ${line} bg-[#FBF9F4] p-4`}>
-              {!selected ? <p className={`text-sm ${muted}`}>Choose a version on the left to open it.</p> : selected.type === 'website' ? <WebsiteDetail key={selected.id} summary={selected} onClose={closeVersions} /> : <PageDetail entry={selected} onClose={closeVersions} />}
+              {!selected ? <p className={`text-sm ${muted}`}>Choose a version on the left to open it.</p> : selected.type === 'website' ? <WebsiteDetail key={selected.id} summary={selected} onClose={closeVersions} onRestored={() => setSelectedId(null)} /> : <PageDetail entry={selected} onClose={closeVersions} />}
             </div>
           </div>
         </div>

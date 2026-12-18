@@ -477,11 +477,22 @@ class TemplateJobManager {
     };
   }
 
+  /** The Google Drive media source of this job (one per job, so a file is never used twice); null without a user. */
+  driveFor(job) {
+    this.driveProviders = this.driveProviders || new Map();
+    if (!this.driveProviders.has(job.jobId)) {
+      if (this.driveProviders.size > 50) this.driveProviders.delete(this.driveProviders.keys().next().value);
+      this.driveProviders.set(job.jobId, require('../drive/driveMediaProvider').forUser({ userId: job.userId, siteId: job.siteId, onState: (text) => this.progress(job.jobId, 'processing', text).catch(() => {}) }));
+    }
+    return this.driveProviders.get(job.jobId);
+  }
+
   reviewDeps(job) {
     const setting = String(process.env.IMAGE_APPROVAL || 'manual').toLowerCase();
     const setStage = (id, status, detail) => TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { 'researchQueue.stages.$[s].status': status, 'researchQueue.stages.$[s].detail': String(detail || '').slice(0, 160) } }, { arrayFilters: [{ 's.id': id }] }).catch(() => {});
     return {
       ...this.deps,
+      driveMedia: this.deps.driveMedia !== undefined ? this.deps.driveMedia : this.driveFor(job),
       onResearchProgress: this.researchWriter(job),
       ...(setting === 'off' || this.deps.imageReview === null ? {} : { imageReview: { jobId: job.jobId, mode: job.type === 'site-customize' && setting !== 'auto' ? 'manual' : 'auto', onState: (text) => this.progress(job.jobId, 'processing', text).catch(() => {}), onStage: setStage } })
     };
@@ -1130,6 +1141,8 @@ class TemplateJobManager {
       if (!target) continue;
       await revisions.recordPageRevision({ site, page: target, userId: job.userId, kind: 'regenerate', instruction: job.instruction, changed: pending.changed.filter((file) => file.path === entry.path), previous: pending.previous.filter((file) => file.path === entry.path), jobId: `${job.jobId}:${entry.pageId}`, validation: pending.validation });
     }
+    // The finished AI change is recorded as its own entry of the website's history right away (edits made before it were recorded when it started).
+    await require('./templateChangeRecorder').flush(site, { force: true, ignoreRunning: true, user: job.userId, origin: 'ai', jobId: job.jobId }).catch((error) => logger.warn(`Template job ${job.jobId}: the change was not recorded in the version history: ${error.message}`));
     await this.chargeOnce(job);
     const fresh = page ? await TemplatePage.findById(page._id) : null;
     const done = await this.move(job.jobId, 'completed', {
@@ -1266,6 +1279,14 @@ class TemplateJobManager {
   }
 
   /** Saves one finished picture into the site (right away, so an interrupted run keeps what it already paid for). */
+  /** Pictures the Drive had no suitable file for: the owner is told which, and what they can do (nothing was taken from the web). */
+  async noteDriveMisses(job, images) {
+    const missed = (images || []).filter((entry) => entry.driveMiss);
+    if (!missed.length) return;
+    for (const entry of missed.slice(0, 12)) await addNotice(job, `No suitable picture for "${String(entry.alt || entry.subject || entry.key).slice(0, 80)}" was found in your Google Drive (${String(entry.error || '').slice(0, 160)}). Nothing was put in its place.`);
+    await addNotice(job, `${missed.length} picture${missed.length === 1 ? '' : 's'} could not be taken from your Google Drive. You can continue without ${missed.length === 1 ? 'it' : 'them'}, add matching files to your Drive and generate again, or switch off "Use Google Drive Media" to use the usual picture sources.`);
+  }
+
   async persistPicture(job, file) {
     const fresh = await this.context(job);
     const next = [...fresh.files.filter((item) => item.path !== file.path), file];
@@ -1371,7 +1392,7 @@ class TemplateJobManager {
     for (const entry of outcome.images) {
       if (entry.status === 'ready') { images.push(entry); continue; }
       const reason = entry.diagnostics?.reason || entry.error || 'no picture came back';
-      missing.push({ key: entry.key, subject: String(entry.subject || '').slice(0, 160), reason: String(reason).slice(0, 240), diagnostics: entry.diagnostics || null });
+      missing.push({ driveMiss: Boolean(entry.driveMiss), key: entry.key, subject: String(entry.subject || '').slice(0, 160), reason: String(reason).slice(0, 240), diagnostics: entry.diagnostics || null });
       if (String(process.env.TEMPLATE_PLACEHOLDERS || 'false').toLowerCase() !== 'true') continue;
       try {
         const file = pictures.placeholderFile(entry);
@@ -1393,7 +1414,8 @@ class TemplateJobManager {
       imageCandidates: require('./templateBrowserResearch').poolSummary(identity?.name || '').slice(0, 80)
     } });
     logger.info(`[ASSET_STORAGE] Template job ${job.jobId}: ${real} real picture(s) stored for the ${page.name} page, ${missing.length} missing${missing.length ? ` (${missing.map((item) => item.key).join(', ')})` : ''}.`);
-    for (const item of missing) await addNotice(job, `No real photograph was found for "${item.subject || item.key}" (${item.reason}). Nothing was put in its place: search again, upload a photo, or ask for a placeholder.`);
+    await this.noteDriveMisses(job, missing.filter((item) => item.driveMiss).map((item) => ({ driveMiss: true, key: item.key, subject: item.subject, error: item.reason })));
+    for (const item of missing.filter((entry) => !entry.driveMiss)) await addNotice(job, `No real photograph was found for "${item.subject || item.key}" (${item.reason}). Nothing was put in its place: search again, upload a photo, or ask for a placeholder.`);
     return pictures.asAttachments(images);
   }
 
@@ -1473,6 +1495,7 @@ class TemplateJobManager {
       sitePlan.imagesApplied = true;
       await savePlanState();
       imageSummary = { ready: outcome.ready, failed: outcome.failed, skipped: outcome.skipped, notes: outcome.notes };
+      await this.noteDriveMisses(job, outcome.images);
       ctx = await this.context(job);
     }
 
@@ -1648,6 +1671,22 @@ class TemplateJobManager {
       const entry = plan.find((item) => item.pageId === pageId);
       if (entry) { entry.state = 'needs-review'; entry.error = messages.slice(0, 3).join(' ').slice(0, 500); }
       await setGeneration(pageId, 'needs-review', messages.slice(0, 3).join(' '));
+    }
+
+    // Google Drive videos: the best matching one is put behind the first section of the home page (and up to two more pages).
+    try {
+      const drive = this.deps.driveMedia !== undefined ? this.deps.driveMedia : this.driveFor(job);
+      if (drive && (await drive.mode()).active && !(await drive.mode()).unavailable) {
+        await this.progress(job.jobId, 'processing', 'Adding selected media to your website…', { progress: 96 });
+        const fresh = await this.context(job);
+        const done = await drive.placeVideos({ user: job.userId, site: fresh.site, pages: fresh.pages.filter((page) => generatedIds.has(String(page._id))), plan: sitePlan || {}, signal });
+        for (const item of done.placed) await addNotice(job, `Video "${item.file}" from your Google Drive plays behind "${item.section}" on the ${item.page} page.`);
+        for (const note of done.notes) await addNotice(job, note);
+      }
+    } catch (error) {
+      if (signal?.aborted || error?.name === 'AbortError') throw error;
+      logger.warn(`Website job ${job.jobId}: Google Drive videos were not placed: ${error.message}`);
+      await addNotice(job, `Videos from your Google Drive were not added: ${String(error.message).slice(0, 200)}`);
     }
 
     const attention = plan.filter((entry) => entry.state === 'failed' || entry.state === 'needs-review');

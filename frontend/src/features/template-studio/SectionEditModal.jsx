@@ -15,6 +15,7 @@ import TextToolbar, { ImageToolbar } from './TextToolbar';
 import { GridGuide, GridMenu, DEFAULT_GRID, snapOf } from './SectionGuides';
 
 const isTextElement = (element) => Boolean(element.leafText) || ['p', 'span', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'a', 'button', 'label', 'li'].includes(element.tagName);
+import { noteRename, rekey, sequenceSources } from './identityAliases';
 import { imageFilesOf, pagePhotos, matchSection, parseYouTubeUrl, cleanSource, pageAnchorLine, PENDING_FILE, applyPendingOp, movePending, codePathOfImage } from './panelLogic';
 import { useImageSrc } from './imageUtils';
 import { YOUTUBE_STILL_SCRIPT } from './previewScripts';
@@ -175,7 +176,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
 
   useEffect(() => {
     const onMessage = (data) => {
-      if (data.type === 'sec-edit-change') setEdits(Array.isArray(data.edits) ? data.edits.map((item) => ({ id: Number.isInteger(item.id) ? item.id : undefined, old: String(item.old || ''), next: String(item.next || ''), source: cleanSource(item.source) })) : []);
+      if (data.type === 'sec-edit-change') setEdits(Array.isArray(data.edits) ? data.edits.map((item) => ({ id: Number.isInteger(item.id) ? item.id : undefined, old: String(item.old || ''), next: String(item.next || ''), source: rekey(cleanSource(item.source)) })) : []);
       if (data.type === 'sec-selection') {
         if (data.none) { setLinkSel(null); if (linkOpen.current) flashRef.current?.('error', 'Select some text first, then add the link.'); }
         else if (data.part || data.inLink || data.forced) setLinkSel({ id: data.id, part: String(data.part || '').slice(0, 500), partIndex: Number(data.partIndex) || 0, href: String(data.href || ''), newTab: Boolean(data.newTab), inLink: Boolean(data.inLink), old: String(data.old || ''), source: cleanSource(data.source) });
@@ -186,8 +187,8 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       if (data.type === 'studio-insert-moved' && data.pendId && data.ref) setInserts((list) => movePending(list, data.pendId, data.ref, data.placement));
       if (data.type === 'sec-edit-height') setHeight(Math.max(120, Math.min(Number(data.height) || 160, 4000)));
       if (data.type === 'sec-edit-ready') { setReady(true); toFrame({ type: 'sec-snap', snap: snapOf(gridRef.current) }); setTimeout(() => toFrame({ type: 'describe-section-root' }), 60); }
-      if (data.type === 'section-root' && data.element) { refs.current.set(data.element.elementId, data.element.ref); setSectionRoot(data.element); }
-      if (data.type === 'visual-element-selected' && data.element) { refs.current.set(data.element.elementId, data.element.ref); useVisualEditorStore.setState({ selectedElement: data.element }); keyActions.current.afterSelect?.(data.element); }
+      if (data.type === 'section-root' && data.element) { refs.current.set(data.element.elementId, rekey(data.element.ref)); setSectionRoot(data.element); }
+      if (data.type === 'visual-element-selected' && data.element) { refs.current.set(data.element.elementId, rekey(data.element.ref)); useVisualEditorStore.setState({ selectedElement: { ...data.element, ref: rekey(data.element.ref) } }); keyActions.current.afterSelect?.(data.element); }
       if (data.type === 'clear-inspect-selection') useVisualEditorStore.setState({ selectedElement: null });
       if (data.type === 'visual-element-rect-updated') {
         useVisualEditorStore.setState((state) => (state.selectedElement && state.selectedElement.elementId === data.elementId
@@ -204,7 +205,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       }
       if (data.type === 'sec-op') {
         // A group change names each element's place in the code itself: those elements were never selected one by one.
-        if (data.ref) refs.current.set(data.elementId, data.ref);
+        if (data.ref) refs.current.set(data.elementId, rekey(data.ref));
         // At tablet or mobile size a drag or resize belongs to that screen size only: the frame moves it from the inline style to a media rule.
         const bp = data.kind === 'style' ? (data.bp || (deviceRef.current !== 'desktop' ? deviceRef.current : null)) : null;
         if (bp && !data.bp) toFrame({ type: 'move-to-bp', elementId: data.elementId, property: data.property, prev: data.prev, next: data.next, bp });
@@ -474,6 +475,11 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
 
   const commitSavedEdits = (items) => {
     if (!items.length) return;
+    // A saved title may be its list item's key: the elements being edited keep pointing at the same item under its new key.
+    items.forEach((item) => noteRename(item.old, item.next));
+    refs.current.forEach((ref, id) => refs.current.set(id, rekey(ref)));
+    setEdits((list) => list.map((entry) => (entry.source ? { ...entry, source: rekey(entry.source) } : entry)));
+    useVisualEditorStore.setState((state) => (state.selectedElement?.ref ? { selectedElement: { ...state.selectedElement, ref: rekey(state.selectedElement.ref) } } : {}));
     toFrame({ type: 'sec-edit-committed', saved: items.map((item) => ({ id: item.id, old: item.old, next: item.next })) });
     useTemplateStudioStore.setState((state) => ({ previewKey: state.previewKey + 1 }));
     useTemplateStudioStore.getState().loadRevisions?.(activePageId);
@@ -688,7 +694,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     let opsSaved = 0;
     const scope = isGlobal || acceptShared === 'items' ? 'all-instances' : 'single-instance';
     const shareOk = acceptShared === true || isGlobal;
-    const texts = changed.map((item) => ({ id: item.id, oldText: item.old, newText: item.next, ...(item.source ? { source: item.source } : {}) }));
+    const texts = sequenceSources(changed.map((item) => ({ id: item.id, oldText: item.old, newText: item.next, ...(item.source ? { source: rekey(item.source) } : {}) })));
     const linkItems = links.map((link) => ({ text: changed.find((item) => item.id === link.id)?.next ?? link.old, part: link.part, partIndex: link.partIndex || 0, url: link.remove ? '' : link.url, newTab: Boolean(link.newTab), ...(link.source ? { source: link.source } : {}) }));
     const ops = withOps ? [...elementOps, ...extra] : [];
     if (texts.length || ops.length || linkItems.length) {
