@@ -17,6 +17,7 @@ const { getPage } = require('./templateSiteService');
 const { parseSource, walk } = require('./templateDependencyGraph');
 const { assertNoRunningJob, changeFiles } = require('./templatePageService');
 const { ValidationError, ConflictError } = require('../../utils/errors');
+const logger = require('../../utils/logger');
 const { trackProjectEdit, commitTextChange, applyTextBatch } = require('./templateTextEditor');
 const { createState, itemOf, mergeItems, clearItems, mapsAround, componentOf, isReused } = require('./templateItemStyles');
 const resolver = require('./templateTargetResolver');
@@ -563,6 +564,21 @@ function itemAttrEdit(ctx, plan, name, changes) {
   return { start, end, text: `${lead}${name}={{ ${entries} }[${item.expr}] ?? ${fallback ?? 'undefined'}}` };
 }
 
+/**
+ * Whether the field an attribute reads is also shown to the visitor (or is the item's key) inside the same repeated item. A picture's alt
+ * text is often the item's caption (`alt={tile.label}` with `{tile.label}` printed on the card): writing a new alt into it would rewrite the
+ * caption, so it is left alone when a picture is replaced.
+ */
+function fieldShownElsewhere(ctx, plan, binding) {
+  const fn = binding.fn;
+  const param = fn?.params?.[0]?.type === 'Identifier' ? fn.params[0].name : null;
+  if (!param) return false;
+  const body = ctx.text(plan.path).slice(fn.start, fn.end);
+  const expression = `${param}.${binding.path.join('.')}`;
+  const uses = body.split(expression).length - 1;
+  return uses > 1;
+}
+
 function attributeEdits(ctx, plan, params) {
   const { node, path } = plan;
   const content = ctx.text(path);
@@ -583,6 +599,7 @@ function attributeEdits(ctx, plan, params) {
         const bound = bindingFor(ctx, { ...plan }, name);
         if (bound?.problem) throw resolver.ambiguous(bound.problem);
         // A value read from the item's data record is changed in that record, for the selected item only (or every item on request).
+        if (bound && name === 'alt' && plan.attrs.src !== undefined && fieldShownElsewhere(ctx, plan, bound)) { plan.keptAlt = true; return; }
         if (bound) { dataEdits(ctx, plan, bound, remove ? '' : String(raw)).forEach((edit) => edits.push(edit)); return; }
       }
       if (remove) { edits.push({ start: content.slice(0, attr.start).search(/\s*$/), end: attr.end, text: '' }); return; }
@@ -1433,9 +1450,17 @@ function applyElementOps(files, page, ops, { otherPages = [], acceptShared = fal
   }
 
   let next = files.map((file) => (working.has(file.path) && working.get(file.path) !== file.content ? { ...file, content: working.get(file.path) } : file));
+  // A picture change is never reported as saved unless the new picture really is in the code (a lost picture was once reported as saved).
+  ops.forEach((op, opIndex) => {
+    const wanted = op?.op === 'attr' && op.attrs && typeof op.attrs.src === 'string' ? op.attrs.src : '';
+    if (!wanted) return;
+    const present = [...working.values()].some((text) => text.includes(wanted) || text.includes(JSON.stringify(wanted).slice(1, -1)));
+    if (!present) throw Object.assign(new ConflictError('The new picture could not be written into the page, so nothing was saved. Your changes are all still here: select the picture itself and replace it again.', 'PICTURE_NOT_APPLIED'), { details: { item: { kind: 'op', op: 'attr', index: opIndex, tag: op.ref?.tag || null, line: op.ref?.line || null } } });
+  });
   if (ctx.renamed.size) next = cloneInstances(next, ctx.renamed);
   if (responsiveChanges.length) next = writeStylesheet(next, page, responsiveChanges);
   const first = next.find((file, index) => file !== files[index]);
+  results.forEach((item) => { if (item.op === 'attr' && [...plans.values()].some((plan) => plan.keptAlt && plan.path === item.file)) item.altKept = true; });
   return { files: next, path: first?.path || null, results };
 }
 
@@ -1517,6 +1542,8 @@ async function editElements({ user, siteId, pageId, ops = [], texts = [], links 
   if (!ops.length && !texts.length && !links.length) throw new ValidationError('There is nothing to save.');
   const { site, page } = await getPage(user, siteId, pageId);
   const others = await TemplatePage.find({ siteId: site._id, _id: { $ne: page._id } }).select('name route componentPath').lean();
+  // One line per save, so a change that did not land can be traced afterwards (what was asked, never the content).
+  logger.info(`Visual edit on ${page.name} (site ${site._id}): ${texts.length} text(s), ${links.length} link(s), ops [${ops.map((op) => `${op?.op}${op?.attrs ? `(${Object.keys(op.attrs).join('+')})` : op?.styles ? `(${Object.keys(op.styles).join('+')})` : ''}@${op?.ref?.tag || '?'}:${op?.ref?.line || '?'}`).join(', ')}]`);
   return trackProjectEdit(site.projectId, async () => {
     await assertNoRunningJob(site._id, page._id);
     const compute = (files) => {

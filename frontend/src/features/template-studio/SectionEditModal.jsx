@@ -206,6 +206,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       }
       if (data.type === 'sec-op') {
         ackFrame();
+        seenOps.current.add(`${data.elementId}|${data.attr || data.property}|${data.next}`);
         // A group change names each element's place in the code itself: those elements were never selected one by one.
         if (data.ref) refs.current.set(data.elementId, rekey(data.ref));
         // At tablet or mobile size a drag or resize belongs to that screen size only: the frame moves it from the inline style to a media rule.
@@ -475,6 +476,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const post = (message) => toFrame(message);
   // Operation tracking. A change is only part of the draft once the preview has reported it back (sec-op), and a picture takes a moment to
   // load before it is applied. Save waits for every one of these to finish, so it can never run ahead of a change the owner already made.
+  const seenOps = useRef(new Set());   // the changes the preview has reported back: elementId|attribute|value
   const tracker = useRef(null);
   if (!tracker.current) tracker.current = createTracker({ extraBusy: () => useTemplateStudioStore.getState().uploads.some((item) => item.pageId === useTemplateStudioStore.getState().activePageId && (item.status === 'queued' || item.status === 'uploading')) });
   const applied = (message) => { tracker.current.expectFrame(); post(message); };   // posted to the preview; running until it reports the change back
@@ -798,6 +800,8 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     // The element is fixed NOW. The picture then takes a moment to load; whatever is selected meanwhile, this picture goes to this element.
     const target = selected;
     if (!target?.elementId) return;
+    // Only the picture itself can be replaced: a shade layer, a link or a card around it would get a stray src attribute and the real picture would not change.
+    if (target.tagName !== 'img') { flash('error', 'Select the picture itself (use "select inside" on the card), then replace it.'); return; }
     await trackAsync(async () => {
       const current = target.attributes?.src || '';
       const prefix = /^(.*\/api\/preview-assets\/[a-f0-9]+)\//i.exec(current)?.[1] || '';
@@ -806,7 +810,11 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       const shown = await shownLibraryImage(image, `${prefix}${path}`);
       swapPaths.current.set(shown, path);
       onAttr('src', shown, target.elementId);
-      // The picture's own description goes with it, so the alt text is never left describing the previous picture.
+      // The description follows only once the preview confirmed the picture: a description alone must never be saved without its picture.
+      const key = `${target.elementId}|src|${shown}`;
+      const started = Date.now();
+      while (!seenOps.current.has(key) && Date.now() - started < 3000) await new Promise((resolve) => setTimeout(resolve, 25));
+      if (!seenOps.current.has(key)) { flash('error', 'The picture could not be put into the page. Nothing was changed: select the picture and try again.'); return; }
       const alt = String(image.alt || image.name || '').trim();
       if (alt) onAttr('alt', alt, target.elementId);
     });
