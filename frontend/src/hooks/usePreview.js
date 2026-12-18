@@ -1,4 +1,5 @@
 import { useRef, useEffect, useState, useCallback, useMemo } from 'react';
+import { guardWindowMessages } from '../utils/frameSecurity';
 import { buildPreviewHTML } from '../utils/codeTransformer';
 import { useEditorStore } from '../store/editorStore';
 import { useProjectStore } from '../store/projectStore';
@@ -155,8 +156,7 @@ export function usePreview({ validation, files: currentFiles, previewKey = 0, pr
       }
     };
 
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
+    return guardWindowMessages(() => [iframeRef.current], handleMessage);
   }, [addConsoleOutput]);
 
   const isCurrent = preview && preview.validationKey === validationKey && (filesFingerprint === undefined || preview.fingerprint === filesFingerprint);

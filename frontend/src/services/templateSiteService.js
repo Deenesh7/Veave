@@ -26,6 +26,7 @@ export const templateSiteService = {
   reorderPages: (siteId, pageIds) => api.patch(`/template-sites/${siteId}/pages/reorder`, { pageIds }),
 
   listRevisions: (siteId, pageId) => api.get(`/template-sites/${siteId}/pages/${pageId}/revisions`),
+  restoreSectionRevision: (siteId, pageId, number, body) => api.post(`/template-sites/${siteId}/pages/${pageId}/revisions/${number}/restore-section`, body),
   restoreRevision: (siteId, pageId, number) => api.post(`/template-sites/${siteId}/pages/${pageId}/revisions/${number}/restore`),
 
   // Website versions (the whole site), history, comparison and branches.

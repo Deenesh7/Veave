@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useSmartBack } from '../../hooks/useSmartBack';
 import { usePreview } from '../../hooks/usePreview';
+import { guardWindowMessages, framesOfThisPage } from '../../utils/frameSecurity';
 import { useVisualEditorStore } from './visualEditorStore';
 import { EditorToolbar } from './EditorToolbar';
 import { PreviewCanvas } from './PreviewCanvas';
@@ -127,8 +128,7 @@ export function VisualEditor({ project, onBack }) {
         setIsBuilding(false);
       }
     };
-    window.addEventListener('message', handleWindowMessage);
-    return () => window.removeEventListener('message', handleWindowMessage);
+    return guardWindowMessages(framesOfThisPage, handleWindowMessage);
   }, []);
 
   // Compile preview HTML on initial load or files change

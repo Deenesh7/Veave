@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
+import { previewSandbox, relayExternalLinks } from '../../utils/frameSecurity';
 import {
   Monitor,
   Tablet,
@@ -39,6 +40,7 @@ export function ScreensMode({ previewHtml }) {
 
   const stageRef = useRef(null);
   const frameRefs = useRef({});
+  useEffect(() => relayExternalLinks(() => Object.values(frameRefs.current)), []); // links to other websites are opened by the studio
   const { width: stageWidth, height: stageHeight } = useElementSize(stageRef);
 
   const visible = DEVICES;
@@ -158,7 +160,7 @@ export function ScreensMode({ previewHtml }) {
                       srcDoc={previewHtml}
                       title={`${device.label} screen`}
                       onLoad={() => setLoaded((prev) => ({ ...prev, [device.id]: true }))}
-                      sandbox="allow-scripts allow-same-origin allow-modals allow-popups allow-popups-to-escape-sandbox allow-forms"
+                      sandbox={previewSandbox('')}
                       className="border-0 absolute top-0 left-0 origin-top-left bg-white"
                       style={{ width: device.width, height: device.height, transform: `scale(${scale})` }}
                     />

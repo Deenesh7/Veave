@@ -91,6 +91,8 @@ class ToolRegistry {
     }
     if (args === null || args === undefined) args = {};
     if (typeOf(args) !== 'object') return { ok: false, errors: ['The arguments must be a JSON object.'] };
+    // A tool may repair harmless slips (a string where a list is expected, text slightly over its limit) instead of failing the whole call.
+    if (typeof tool.normalize === 'function') { try { args = tool.normalize(args) || args; } catch { /* the plain check below reports it */ } }
     const errors = validateValue(args, { additionalProperties: false, ...tool.parameters, type: 'object' });
     return errors.length ? { ok: false, errors } : { ok: true, args };
   }

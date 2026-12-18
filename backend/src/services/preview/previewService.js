@@ -276,10 +276,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * One public asset of a project, found by the preview's capability token. Returns null only when the file really does not exist;
  * a storage hiccup is retried and then thrown (the route answers 503 so the browser can try again), never reported as "not found".
  */
-async function readPreviewAsset(token, assetPath) {
-  if (!/^[a-f0-9]{48}$/.test(String(token))) return null;
-  const clean = String(assetPath || '').replace(/^\/+/, '');
-  if (!clean || clean.split('/').some((part) => !part || part === '.' || part === '..') || /[\\\0]/.test(clean)) return null;
+async function readPreviewAsset(rawToken, assetPath) {
+  // A signed token that has not expired (or, while migrating, the bare stored token), and a plain relative path: nothing else gets this far.
+  const token = require('./previewAssetToken').resolve(rawToken);
+  const clean = require('./assetSecurity').safeAssetPath(assetPath);
+  if (!token || !clean) return null;
   const preview = await PrecompiledPreview.findOne({ token }).select('projectId assetPaths').lean();
   if (!preview) return null;
   // Only files under public/ are ever served. A file the compiled page did not list (added since, or named only in data) is still served
@@ -296,8 +297,16 @@ async function readPreviewAsset(token, assetPath) {
     }
   }
   const buffer = file.encoding === 'base64' ? Buffer.from(file.content || '', 'base64') : Buffer.from(file.content || '', 'utf8');
-  const extension = clean.split('.').pop().toLowerCase();
-  return { buffer, contentType: MIME[extension] || require('../storage/s3BlobStorage').contentTypeForPath(clean) };
+  const extension = clean.includes('.') ? clean.split('.').pop().toLowerCase() : '';
+  const security = require('./assetSecurity');
+  const declared = MIME[extension] || require('../storage/s3BlobStorage').contentTypeForPath(clean);
+  // An SVG is served as a copy with everything active taken out (and not at all when it cannot be read as one).
+  if (extension === 'svg') {
+    const safe = security.sanitizeSvg(buffer);
+    return safe ? { buffer: safe, contentType: 'image/svg+xml' } : null;
+  }
+  // The type is the one the bytes really have: a page or script named photo.png is never shown as a picture.
+  return { buffer, contentType: security.verifiedContentType(buffer, extension, declared) };
 }
 
 /** Compiles a template's own files (no project, nothing saved) for the New Site preview. */

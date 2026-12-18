@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { previewSandbox, relayExternalLinks } from '../../utils/frameSecurity';
 import { useProjectStore } from '../../store/projectStore';
 import { useEditorStore } from '../../store/editorStore';
 import { usePreview } from '../../hooks/usePreview';
@@ -19,6 +20,7 @@ export function PreviewPanel() {
     [files]
   );
 
+  useEffect(() => relayExternalLinks(() => [iframeRef.current]), [iframeRef]); // links to other websites are opened by the studio
   useEffect(() => {
     let cancelled = false;
     setIsBuilding(true);
@@ -65,7 +67,7 @@ export function PreviewPanel() {
           src={previewUrl || undefined}
           srcDoc={previewUrl ? undefined : previewHtml}
           title="Live Preview"
-          sandbox={`allow-scripts allow-modals allow-popups allow-forms${previewUrl ? ' allow-same-origin' : ''}`}
+          sandbox={previewSandbox(previewUrl)}
           className="w-full h-full bg-white rounded-lg shadow-2xl border border-zinc-200 absolute inset-0"
         />
         

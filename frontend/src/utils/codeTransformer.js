@@ -1775,7 +1775,9 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
           var external = new URL(href, window.location.href);
           if (external.origin !== window.location.origin && !e.defaultPrevented && !e.ctrlKey && !e.metaKey) {
             e.preventDefault();
-            window.open(external.href, '_blank', 'noopener');
+            // Inside the studio the frame has no permission to open windows: the studio is asked to open the address.
+            if (window.parent && window.parent !== window) window.parent.postMessage({ type: 'studio-open-external', url: external.href }, '*');
+            else window.open(external.href, '_blank', 'noopener');
           }
         } catch (err) {}
         return;

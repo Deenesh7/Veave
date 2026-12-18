@@ -9,7 +9,7 @@ const TemplateSite = require('../../models/TemplateSite');
 const store = require('./siteFileStore');
 const { ownerRequest } = require('./instructionText');
 const { getPage, idOf } = require('./templateSiteService');
-const { assertNoRunningJob, bumpSite, undoFiles } = require('./templatePageService');
+const { assertNoRunningJob, bumpSite, undoFiles, extractSections } = require('./templatePageService');
 const { NotFoundError, ConflictError } = require('../../utils/errors');
 
 // Routing and navigation are managed by the page operations, not by restoring one page's history.
@@ -88,4 +88,55 @@ async function restoreRevision({ user, siteId, pageId, number }) {
   }
 }
 
-module.exports = { listRevisions, recordPageRevision, restoreRevision, NOT_RESTORED };
+/** The text of one inline <section> block, with where it sits in the source; refuses what cannot be cut out whole. */
+function inlineSection(source, pick) {
+  const list = extractSections(source, { withRanges: true });
+  const item = pick(list);
+  if (!item) return null;
+  if (item.kind !== 'section' || item.end == null || !/<\/(?:section|Section)>\s*$/.test(source.slice(item.index, item.end))) return { unsupported: true, item };
+  return { item, start: item.index, end: item.end };
+}
+
+/**
+ * Puts ONE section of a page back as it was at an earlier revision (`which` 'after': the section as that revision left it; 'before':
+ * as it was just before that revision changed it). The rest of the page stays as it is now. Saved as a new revision, so nothing is lost.
+ */
+async function restoreSectionRevision({ user, siteId, pageId, number, which = 'after', sectionId, sectionName = '' }) {
+  if (!sectionId || typeof sectionId !== 'string') throw new ConflictError('Choose the section to restore.');
+  const { site, page } = await getPage(user, siteId, pageId);
+  await assertNoRunningJob(site._id, page._id);
+  const revision = await TemplateRevision.findOne({ siteId: site._id, pageId: page._id, number: Number(number) });
+  if (!revision) throw new NotFoundError('Revision');
+  const oldFile = (which === 'before' ? revision.before : revision.files).find((file) => file.path === page.componentPath && !file.deleted && file.content);
+  if (!oldFile) throw new ConflictError('That version did not record this page, so the section cannot be brought back from it.');
+
+  const { files: current, projectRevision } = await store.readSite(site);
+  const currentFile = current.find((file) => file.path === page.componentPath);
+  if (!currentFile || typeof currentFile.content !== 'string') throw new ConflictError('The page file could not be read.');
+  const nowList = extractSections(currentFile.content, { withRanges: true });
+  const now = nowList.find((entry) => entry.id === sectionId);
+  if (!now) throw new ConflictError('That section is no longer on the page. Refresh and try again.');
+  const nowBlock = inlineSection(currentFile.content, (list) => list.find((entry) => entry.id === sectionId));
+  const oldList = extractSections(oldFile.content, { withRanges: true });
+  const wanted = String(sectionName || now.name).trim().toLowerCase();
+  const oldBlock = inlineSection(oldFile.content, (list) => list.find((entry) => entry.id === sectionId) || list.find((entry) => entry.name.toLowerCase() === wanted) || (list.length === nowList.length ? list[now.order] : null));
+  if (!oldBlock) throw new ConflictError('This section was not on the page in that version.');
+  if (oldBlock.unsupported || nowBlock.unsupported) throw new ConflictError('This section is built from its own component file or contains other sections, so it cannot be brought back on its own. Restore the whole page instead.');
+
+  const text = `${currentFile.content.slice(0, nowBlock.start)}${oldFile.content.slice(oldBlock.start, oldBlock.end)}${currentFile.content.slice(nowBlock.end)}`;
+  if (text === currentFile.content) return { unchanged: true, page, revision };
+  const next = current.map((file) => (file.path === currentFile.path ? { ...file, content: text } : file));
+  const { changed, previous } = store.diffFiles(current, next);
+  store.assertNoNewProblems(current, next);
+  const written = await store.writeSite(site, next, projectRevision);
+  const label = `${which === 'before' ? 'before' : 'after'} change ${revision.number}`;
+  try {
+    const recorded = await recordPageRevision({ site, page, userId: idOf(user), kind: 'restore', instruction: `In the section "${String(now.name).replace(/"/g, "'")}": Restored the section to how it was ${label}`, changed, previous, restoredFrom: revision.number });
+    return { unchanged: false, page: await TemplatePage.findById(page._id), revision: recorded.revision };
+  } catch (error) {
+    await undoFiles(site, { before: current, written });
+    throw error;
+  }
+}
+
+module.exports = { listRevisions, recordPageRevision, restoreRevision, restoreSectionRevision, NOT_RESTORED };

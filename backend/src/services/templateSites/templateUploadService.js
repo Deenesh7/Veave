@@ -33,6 +33,7 @@ async function dimensions(buffer) {
 }
 
 const toPublic = (projectPath) => `/${String(projectPath).slice('public/'.length)}`;
+const MAX_PIXELS = Number.parseInt(process.env.TEMPLATE_UPLOAD_MAX_PIXELS, 10) || 100 * 1000 * 1000;
 const cleanName = (value) => String(value || 'photo').replace(/[\\/]/g, '').trim().slice(0, 120) || 'photo';
 
 /** Checks the bytes of one picture and returns what they are. Throws a ValidationError a person can act on. */
@@ -43,6 +44,8 @@ async function inspectImage(buffer) {
   if (!sniffed || !ALLOWED.has(sniffed.mime)) throw new ValidationError('Upload a PNG, JPEG, WebP, GIF or AVIF picture.');
   const size = await dimensions(buffer);
   if (!size || Math.min(size.width, size.height) < MIN_SIDE) throw new ValidationError('The picture could not be read, or it is too small.');
+  // A small file can unpack into a huge picture (a decompression bomb): the number of pixels is limited before anything decodes it again.
+  if (size.width * size.height > MAX_PIXELS) throw new ValidationError('The picture has too many pixels. Resize it to under 100 megapixels and upload it again.');
   // The header and the decoder must agree: a HEIC photo, a video or a renamed file that only starts like an AVIF is refused here.
   const decoded = { 'image/png': 'png', 'image/jpeg': 'jpeg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'heif' }[sniffed.mime];
   if (size.format !== decoded || (sniffed.mime === 'image/avif' && size.compression && size.compression !== 'av1')) throw new ValidationError('The file is not a valid picture of the type it claims to be.');

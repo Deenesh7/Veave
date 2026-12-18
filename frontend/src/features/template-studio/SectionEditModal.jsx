@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Info, Trash2, History, MessageSquare, SlidersHorizontal, Sparkles, ImagePlus, ImageOff, Film, Layers, Undo2, Redo2, Type } from 'lucide-react';
+import { X, Info, Trash2, History, MessageSquare, SlidersHorizontal, Sparkles, ImagePlus, ImageOff, Film, Layers, ArrowUp, Undo2, Redo2, Type } from 'lucide-react';
 import { useTemplateStudioStore, MEDIA_TYPES } from '../../store/templateStudioStore';
 import { templateSiteService, serverReason, apiMessage } from '../../services/templateSiteService';
 import { PrimaryButton, GhostButton, Spinner, ConfirmModal, ink, muted, line } from './ui';
@@ -15,9 +15,11 @@ import TextToolbar, { ImageToolbar } from './TextToolbar';
 import { GridGuide, GridMenu, DEFAULT_GRID, snapOf } from './SectionGuides';
 
 const isTextElement = (element) => Boolean(element.leafText) || ['p', 'span', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'a', 'button', 'label', 'li'].includes(element.tagName);
-import { pagePhotos, matchSection, parseYouTubeUrl, cleanSource, pageAnchorLine, PENDING_FILE, applyPendingOp, movePending, codePathOfImage } from './panelLogic';
+import { imageFilesOf, pagePhotos, matchSection, parseYouTubeUrl, cleanSource, pageAnchorLine, PENDING_FILE, applyPendingOp, movePending, codePathOfImage } from './panelLogic';
 import { useImageSrc } from './imageUtils';
 import { YOUTUBE_STILL_SCRIPT } from './previewScripts';
+import { frameShimScript, throughShim, openFrameChannel } from '../../utils/frameSecurity';
+import { SECTION_EDITOR_MESSAGES } from './frameMessages';
 import ImageChangeModal, { pathInCode } from './ImageChangeModal';
 
 const MAX_TEXT = 4000;
@@ -30,9 +32,9 @@ const pad = (n) => String(n).padStart(2, '0');
 
 // The page of the popup: the real styles of the website and only this section, with its text editable in place.
 function buildDocument(payload, { youtube = false } = {}) {
-  return `<!doctype html><html class="${esc(payload.htmlClass)}"><head><meta charset="utf-8">${payload.head}
+  return `<!doctype html><html class="${esc(payload.htmlClass)}"><head><meta charset="utf-8"><script>(${frameShimScript.toString()})();</script>${payload.head}
 <style>html,body{margin:0;background:transparent;overflow-x:hidden;max-width:100%}#studio-edit-root{max-width:100%}#studio-edit-root :is([class*="min-h-screen"],[class*="h-screen"],[class*="min-h-[100"],[class*="h-[100"],[style*="vh"]){min-height:0!important;height:auto!important}#studio-edit-root img,#studio-edit-root video,#studio-edit-root svg,#studio-edit-root canvas,#studio-edit-root iframe,#studio-edit-root table{max-width:100%}#studio-edit-root :is([class*="overflow-x-auto"],[class*="overflow-x-scroll"],[class*="overflow-auto"],[class*="snap-x"],[style*="overflow-x: auto"],[style*="overflow-x: scroll"],[style*="overflow: auto"],[style*="overflow: scroll"]){overflow-x:visible!important;flex-wrap:wrap!important;max-width:100%}#studio-edit-root :is([class*="snap-x"],[class*="overflow-x-"])>*{scroll-snap-align:none;min-width:0;max-width:100%}[data-studio-edit]{min-width:1ch}[data-studio-hidden]{opacity:.3!important;outline:1px dashed #A4493A}[data-studio-edit]:focus{outline:2px solid #2F7BFF;background:rgba(47,123,255,.08)}[style*="opacity: 0"]:not([data-veave-bg] *){opacity:1!important}${youtube ? 'iframe[src*="youtube"]{display:none!important}' : ''}</style></head>
-<body class="${esc(payload.bodyClass)}"><div id="studio-edit-root">${payload.html}</div><script>(${sectionLayoutScript.toString()})();</script><script>(${sectionEditScript.toString()})();</script><script>(${sectionVisualScript.toString()})();</script><script>(${sectionResizeScript.toString()})();</script>${youtube ? '' : YOUTUBE_STILL_SCRIPT}</body></html>`;
+<body class="${esc(payload.bodyClass)}"><div id="studio-edit-root">${payload.html}</div><script>(${throughShim(sectionLayoutScript.toString())})();</script><script>(${throughShim(sectionEditScript.toString())})();</script><script>(${throughShim(sectionVisualScript.toString())})();</script><script>(${throughShim(sectionResizeScript.toString())})();</script>${youtube ? '' : YOUTUBE_STILL_SCRIPT}</body></html>`;
 }
 
 /**
@@ -74,7 +76,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const [guideBox, setGuideBox] = useState(null);
   const [dragging, setDragging] = useState(false);   // something is being dragged or resized in the frame: the grid shows only then   // the section's content area in the frame's coordinates (from the frame)
   const gridRef = useRef(grid);
-  useEffect(() => { gridRef.current = grid; frame.current?.contentWindow?.postMessage({ type: 'sec-snap', snap: snapOf(grid) }, '*'); }, [grid]);
+  useEffect(() => { gridRef.current = grid; toFrame({ type: 'sec-snap', snap: snapOf(grid) }); }, [grid]);
   const [saving, setSaving] = useState(false);
   const [problems, setProblems] = useState([]);
   const [height, setHeight] = useState(160);
@@ -95,6 +97,10 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const [groupCount, setGroupCount] = useState(0);
   const [ready, setReady] = useState(false);
   const frame = useRef(null);
+  const channel = useRef(null);        // the private MessageChannel to the section frame (see utils/frameSecurity.js)
+  const frameMessage = useRef(null);   // what is done with a message the frame sent through it
+  // Towards the frame: only through the channel (never window.postMessage with '*').
+  const toFrame = (message) => channel.current?.send(message);
   const flashRef = useRef(null);
   const fileInput = useRef(null);
   const chosenPhotos = pagePhotos((activePageId && selection[activePageId]) || {}, images).ids.map((id) => images.find((image) => image.id === id));
@@ -168,9 +174,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const doc = useMemo(() => buildDocument(current, { youtube: Boolean(savedYoutubeId) }), [current, savedYoutubeId]);
 
   useEffect(() => {
-    const onMessage = (event) => {
-      if (!frame.current || event.source !== frame.current.contentWindow) return;
-      const data = event.data || {};
+    const onMessage = (data) => {
       if (data.type === 'sec-edit-change') setEdits(Array.isArray(data.edits) ? data.edits.map((item) => ({ id: Number.isInteger(item.id) ? item.id : undefined, old: String(item.old || ''), next: String(item.next || ''), source: cleanSource(item.source) })) : []);
       if (data.type === 'sec-selection') {
         if (data.none) { setLinkSel(null); if (linkOpen.current) flashRef.current?.('error', 'Select some text first, then add the link.'); }
@@ -181,7 +185,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       if (data.type === 'sec-dragging') setDragging(Boolean(data.on));
       if (data.type === 'studio-insert-moved' && data.pendId && data.ref) setInserts((list) => movePending(list, data.pendId, data.ref, data.placement));
       if (data.type === 'sec-edit-height') setHeight(Math.max(120, Math.min(Number(data.height) || 160, 4000)));
-      if (data.type === 'sec-edit-ready') { setReady(true); frame.current?.contentWindow?.postMessage({ type: 'sec-snap', snap: snapOf(gridRef.current) }, '*'); setTimeout(() => frame.current?.contentWindow?.postMessage({ type: 'describe-section-root' }, '*'), 60); }
+      if (data.type === 'sec-edit-ready') { setReady(true); toFrame({ type: 'sec-snap', snap: snapOf(gridRef.current) }); setTimeout(() => toFrame({ type: 'describe-section-root' }), 60); }
       if (data.type === 'section-root' && data.element) { refs.current.set(data.element.elementId, data.element.ref); setSectionRoot(data.element); }
       if (data.type === 'visual-element-selected' && data.element) { refs.current.set(data.element.elementId, data.element.ref); useVisualEditorStore.setState({ selectedElement: data.element }); keyActions.current.afterSelect?.(data.element); }
       if (data.type === 'clear-inspect-selection') useVisualEditorStore.setState({ selectedElement: null });
@@ -203,7 +207,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
         if (data.ref) refs.current.set(data.elementId, data.ref);
         // At tablet or mobile size a drag or resize belongs to that screen size only: the frame moves it from the inline style to a media rule.
         const bp = data.kind === 'style' ? (data.bp || (deviceRef.current !== 'desktop' ? deviceRef.current : null)) : null;
-        if (bp && !data.bp) frame.current?.contentWindow?.postMessage({ type: 'move-to-bp', elementId: data.elementId, property: data.property, prev: data.prev, next: data.next, bp }, '*');
+        if (bp && !data.bp) toFrame({ type: 'move-to-bp', elementId: data.elementId, property: data.property, prev: data.prev, next: data.next, bp });
         setLog(({ items, at, savedAt }) => {
           const base = items.slice(0, at);
           const name = data.property || data.attr;
@@ -217,8 +221,8 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       }
       if (data.type === 'studio-image-edit') setImageEdit({ placeholder: Boolean(data.placeholder), src: String(data.src || ''), alt: String(data.alt || ''), width: Number(data.width) || 0, height: Number(data.height) || 0 });
     };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
+    frameMessage.current = onMessage;
+    return () => { frameMessage.current = null; channel.current?.close(); channel.current = null; };
   }, []);
 
   // While the popup is open, the same section is the only one that stays clear in the page behind it.
@@ -470,7 +474,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
 
   const commitSavedEdits = (items) => {
     if (!items.length) return;
-    frame.current?.contentWindow?.postMessage({ type: 'sec-edit-committed', saved: items.map((item) => ({ id: item.id, old: item.old, next: item.next })) }, '*');
+    toFrame({ type: 'sec-edit-committed', saved: items.map((item) => ({ id: item.id, old: item.old, next: item.next })) });
     useTemplateStudioStore.setState((state) => ({ previewKey: state.previewKey + 1 }));
     useTemplateStudioStore.getState().loadRevisions?.(activePageId);
   };
@@ -501,7 +505,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     }
   };
 
-  const post = (message) => frame.current?.contentWindow?.postMessage(message, '*');
+  const post = (message) => toFrame(message);
   const onStyle = (property, value, bpOverride) => post({ type: 'apply-visual-style', property, value, breakpoint: bpOverride || (device !== 'desktop' ? device : undefined) });
   const onText = (text) => post({ type: 'apply-visual-text', text });
   const onAttr = (attr, value) => { useVisualEditorStore.getState().updateElementAttribute(attr, value); post({ type: 'apply-visual-attribute', attr, value }); };
@@ -896,7 +900,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const fitScale = fit;
   // The white page fills the whole height of the window area; the section itself keeps its own height at the top.
   const frameHeight = room > 0 ? Math.max(height, Math.floor(room / fitScale)) : height;
-  useEffect(() => { if (ready) frame.current?.contentWindow?.postMessage({ type: 'sec-fill', height: frameHeight }, '*'); }, [ready, frameHeight, doc]);
+  useEffect(() => { if (ready) toFrame({ type: 'sec-fill', height: frameHeight }); }, [ready, frameHeight, doc]);
   // The side panel opens only with its button: opening it on a click would narrow the canvas, the section would reflow under the
   // pointer, and the next drag would grab a different element than the one that was clicked.
   const saveState = saving || working || applying || refreshing ? 'saving' : problems.length ? 'failed' : (elementOps.length || changed.length || links.length || bgPending !== null || prompt.trim() || chosenPhotos.length ? 'unsaved' : 'saved');
@@ -1016,7 +1020,13 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
                 <span className={`text-[11px] ${muted}`}>Shift-click adds more</span>
               </div>
             ) : null}
-            <textarea ref={promptBox} value={prompt} onChange={(event) => changePrompt(event.target.value)} onPaste={(event) => { const pasted = event.clipboardData?.getData('text') || ''; if (youtubeIn(pasted)) { event.preventDefault(); changePrompt(`${prompt}${prompt && !/\s$/.test(prompt) ? ' ' : ''}${pasted}`); } }} maxLength={TYPED_MAX} rows={4} disabled={saving || applying || running} aria-label="AI instruction for this section" placeholder="Describe what you want to change in this section..."
+            <textarea ref={promptBox} value={prompt} onChange={(event) => changePrompt(event.target.value)} onPaste={(event) => {
+              const files = imageFilesOf(event.clipboardData?.files, { video: true });
+              if (files.length) { event.preventDefault(); uploadFiles(files); return; }
+              const pasted = event.clipboardData?.getData('text') || '';
+              const address = pasted.trim();
+              if (/^(data:image\/|https?:\/\/\S+\.(png|jpe?g|webp|gif|avif)(\?\S*)?$|https?:\/\/(www\.)?google\.[a-z.]+\/imgres\?\S+$|https?:\/\/encrypted-tbn\d\.gstatic\.com\/\S+$)/i.test(address) && !/\s/.test(address)) { event.preventDefault(); store.addPhotoFromUrl(address, { place: false }); return; }
+              if (youtubeIn(pasted)) { event.preventDefault(); changePrompt(`${prompt}${prompt && !/\s$/.test(prompt) ? ' ' : ''}${pasted}`); } }} maxLength={TYPED_MAX} rows={4} disabled={saving || applying || running} aria-label="AI instruction for this section" placeholder="Describe what you want to change in this section..."
               className={`block min-h-[110px] w-full resize-none overflow-y-auto border-0 bg-transparent px-3.5 py-3 text-sm leading-relaxed ${ink} placeholder:text-[#A59E90] focus:outline-none focus:ring-0`} />
             <div className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t ${line} bg-[#FBF9F4] px-2.5 py-2`}>
               <button type="button" disabled={saving || applying || running} onClick={() => setPrompt('Remove this section completely from the page, including anything that only it used and any link or button that points to it. Do not change any other section.')} className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-medium text-[#A4493A] transition-colors hover:bg-[#F6E6E2] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4493A] disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" aria-hidden="true" />Remove section</button>
@@ -1026,10 +1036,11 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
                 <input ref={fileInput} type="file" multiple accept={MEDIA_TYPES.join(',')} className="hidden" aria-label="Choose photos or videos for this section" onChange={(event) => { uploadFiles(event.target.files); event.target.value = ''; }} />
                 <button type="button" disabled={saving || applying || running} onClick={() => fileInput.current?.click()} aria-label="Add a photo" title="Add a photo to this section" className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#E2DCCF] bg-white text-[#5C564B] transition-colors hover:bg-[#EFEBE1] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5E7B5F] disabled:opacity-50"><ImagePlus className="h-4 w-4" /></button>
                 <VoiceInputButton disabled={saving || applying || running} onText={(text) => setPrompt((value) => `${value}${value && !/\s$/.test(value) ? ' ' : ''}${text}`.slice(0, TYPED_MAX))} />
+                <button type="button" disabled={!canSave || !(prompt.trim() || chosenPhotos.length)} onClick={() => save()} aria-label="Send to the AI" title="Send to the AI" className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#2B2823] text-white transition-colors hover:bg-black focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5E7B5F] disabled:bg-[#D9D4C7] disabled:text-white/80">{saving || applying ? <Spinner className="h-3.5 w-3.5" /> : <ArrowUp className="h-4 w-4" />}</button>
               </span>
             </div>
       </div>
-      <p className={`flex items-start gap-1.5 text-[11px] leading-[1.45] ${muted}`}><Info className="mt-px h-3 w-3 shrink-0" aria-hidden="true" /><span>{applying ? 'Updating this section. This window stays open until it is done.' : running ? 'A page is being generated. Wait for it to finish.' : 'An AI instruction is applied after your manual changes and changes only this section. Press Save in the toolbar to run it.'}</span></p>
+      <p className={`flex items-start gap-1.5 text-[11px] leading-[1.45] ${muted}`}><Info className="mt-px h-3 w-3 shrink-0" aria-hidden="true" /><span>{applying ? 'Updating this section. This window stays open until it is done.' : running ? 'A page is being generated. Wait for it to finish.' : 'An AI instruction is applied after your manual changes and changes only this section. Press the send button to run it.'}</span></p>
     </div>
   );
 
@@ -1040,6 +1051,34 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const sameName = (name) => [title, payload.name].some((value) => value && String(value).trim().toLowerCase() === String(name || '').trim().toLowerCase());
   const versionEntries = (pageRevisions || []).filter((revision) => revision.section && (revision.section.name ? sameName(revision.section.name) : match && revision.section.number === match.number));
   const versionsLoaded = !revisionsLoading;
+  const [restoringKey, setRestoringKey] = useState(null);
+  const hasPending = changed.length > 0 || elementOps.length > 0 || links.length > 0 || bgPending !== null;
+  // Brings this ONE section back as it was at an earlier version; the rest of the page is not touched, and the restore is saved as a new version.
+  const restoreSectionVersion = async (entry, which) => {
+    if (restoringKey || !sectionId || !activeSiteId || !activePageId) return;
+    const key = `${entry.number}:${which}`;
+    setRestoringKey(key);
+    setProblems([]);
+    try {
+      const res = await templateSiteService.restoreSectionRevision(activeSiteId, activePageId, entry.number, { which, sectionId, sectionName: title });
+      if (res?.data?.unchanged) { flash('info', 'The section already looks like that version.'); return; }
+      revisionRef.current = null;
+      startKey.current = useTemplateStudioStore.getState().previewKey;
+      useTemplateStudioStore.setState((state) => ({ previewKey: state.previewKey + 1 }));
+      useTemplateStudioStore.getState().loadRevisions?.(activePageId);
+      setRefreshing(true);
+      setReloading((n) => n + 1);
+      setUpdated(true);
+      flash('success', 'The section was brought back. Your newer versions are kept in the list.');
+    } catch (error) {
+      setProblems([{ text: 'Restore this version', ...reason(error, 'The section could not be brought back. Nothing was changed.') }]);
+    } finally { setRestoringKey(null); }
+  };
+  const restoreButton = (entry, which, label) => (
+    <button type="button" disabled={Boolean(restoringKey) || saving || applying || running || refreshing || hasPending} onClick={() => restoreSectionVersion(entry, which)} title={hasPending ? 'Save or discard your changes in this section first' : 'Bring this section back to this version'} className="mt-1.5 inline-flex h-7 items-center gap-1 rounded-md border border-[#CFC8B6] bg-white px-2 text-[11px] font-medium text-[#2B2823] transition-colors hover:bg-[#EFEBE1] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5E7B5F] disabled:opacity-50">
+      {restoringKey === `${entry.number}:${which}` ? <Spinner className="h-3 w-3" /> : <Undo2 className="h-3 w-3" aria-hidden="true" />}{label}
+    </button>
+  );
   const aiPanel = (
     <div className="flex h-full min-h-0 flex-col">
       <div role="tablist" aria-label="AI" className="flex shrink-0 gap-5 border-b border-[#E2DCCF] px-4">
@@ -1058,8 +1097,16 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
               <li key={entry.number} className={`border-b ${line} px-4 py-2.5`}>
                 <span className="flex items-center gap-1.5"><span className={`line-clamp-2 text-xs font-medium ${ink}`}>{entry.instruction || `Change ${entry.number}`}</span>{entry.current ? <span className="shrink-0 rounded bg-[#5E7B5F] px-1.5 py-0.5 text-[9px] font-medium text-white">Current</span> : null}</span>
                 <span className={`mt-0.5 block text-[11px] ${muted}`}>{entry.createdAt ? new Date(entry.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : ''}</span>
+                {entry.current ? null : restoreButton(entry, 'after', 'Go back to this version')}
               </li>
             ))}
+            {versionEntries.length && versionEntries[versionEntries.length - 1].kind !== 'restore' ? (
+              <li className={`border-b ${line} px-4 py-2.5`}>
+                <span className={`text-xs font-medium ${ink}`}>Before the first change</span>
+                <span className={`mt-0.5 block text-[11px] ${muted}`}>How this section looked before the AI changed it.</span>
+                {restoreButton(versionEntries[versionEntries.length - 1], 'before', 'Go back to the original')}
+              </li>
+            ) : null}
           </ul>
         )}
       </div>
@@ -1110,7 +1157,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
             <button type="button" onClick={() => setInsertPicker(true)} disabled={busyAny} title="Add a picture next to the selected element, or inside the selected container" className={`inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium ${ink} hover:bg-[#EAE5D9] disabled:opacity-40`}><ImagePlus className="h-4 w-4" />Image</button>
           </div>
           {applying ? <GhostButton onClick={cancelJob} disabled={job?.status === 'committing'}>Stop</GhostButton> : <GhostButton onClick={requestClose} disabled={saving || working}>{updated && saveState === 'saved' ? 'Close' : 'Cancel'}</GhostButton>}
-          <PrimaryButton onClick={() => (canSave ? save() : onClose())} disabled={saving || applying || running || working || refreshing || busy.regenerate || uploading}>{saving ? <Spinner /> : prompt.trim() || chosenPhotos.length ? <Sparkles className="h-4 w-4" /> : null}{prompt.trim() || chosenPhotos.length ? (changed.length || elementOps.length ? 'Save and apply AI' : 'Apply with AI') : 'Save'}</PrimaryButton>
+          <PrimaryButton onClick={() => (canSave ? save() : onClose())} disabled={saving || applying || running || working || refreshing || busy.regenerate || uploading}>{saving ? <Spinner /> : null}Save</PrimaryButton>
           <button type="button" onClick={() => setShowPanel((open) => !open)} aria-label="Toggle the side panel" aria-pressed={showPanel} title="Show or hide the side panel" className={`rounded-md border ${line} p-2 ${showPanel ? 'bg-[#EAE5D9]' : 'bg-white'} ${ink} hover:bg-[#EAE5D9]`}><SlidersHorizontal className="h-4 w-4" /></button>
         </div>
 
@@ -1126,7 +1173,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
                     style={{ position: 'absolute', top: '50%', left: '50%', width: 'max(100cqw, 177.78cqh)', height: 'max(100cqh, 56.25cqw)', maxWidth: 'none', transform: 'translate(-50%, -50%)', border: 0, pointerEvents: 'none' }} />
                 </div>
               ) : null}
-              <iframe ref={frame} title={`Section ${title}`} srcDoc={doc} allow="autoplay; encrypted-media" sandbox="allow-scripts" scrolling="no" style={{ height: frameHeight }} className={`relative block w-full border-0 ${youtubeId ? 'bg-transparent' : 'bg-white'} transition-opacity ${applying || refreshing ? 'opacity-40 blur-[5px]' : ''}`} />
+              <iframe ref={frame} title={`Section ${title}`} srcDoc={doc} allow="autoplay; encrypted-media" sandbox="allow-scripts" scrolling="no" onLoad={() => { channel.current?.close(); channel.current = openFrameChannel(frame.current, { schemas: SECTION_EDITOR_MESSAGES, onMessage: (message) => frameMessage.current?.(message) }); }} style={{ height: frameHeight }} className={`relative block w-full border-0 ${youtubeId ? 'bg-transparent' : 'bg-white'} transition-opacity ${applying || refreshing ? 'opacity-40 blur-[5px]' : ''}`} />
               <GridGuide box={guideBox} grid={grid} active={dragging} />
               {selected?.rect && !applying && !refreshing ? (
                 isTextElement(selected) ? (
@@ -1199,7 +1246,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
               ))}
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 {problems.some((item) => item.id !== undefined) ? (
-                  <button type="button" onClick={() => { frame.current?.contentWindow?.postMessage({ type: 'sec-edit-revert', ids: problems.map((item) => item.id).filter((id) => id !== undefined) }, '*'); setProblems([]); }} className="rounded border border-[#E2DCCF] bg-white px-2 py-0.5 text-[11px] font-medium text-[#2B2823] hover:bg-[#EFEBE1]">Revert failed text</button>
+                  <button type="button" onClick={() => { toFrame({ type: 'sec-edit-revert', ids: problems.map((item) => item.id).filter((id) => id !== undefined) }); setProblems([]); }} className="rounded border border-[#E2DCCF] bg-white px-2 py-0.5 text-[11px] font-medium text-[#2B2823] hover:bg-[#EFEBE1]">Revert failed text</button>
                 ) : null}
                 <span className="text-[11px]">Or describe those changes in the instruction below for AI.</span>
               </div>

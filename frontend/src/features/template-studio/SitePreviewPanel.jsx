@@ -7,6 +7,8 @@ import { useTemplateStudioStore, readUi, writeUi } from '../../store/templateStu
 import { templateSiteService, apiMessage } from '../../services/templateSiteService';
 import { ASSET_BASE_PLACEHOLDER } from '../../services/previewService';
 import ThemePanel from './ThemePanel';
+import { guardWindowMessages } from '../../utils/frameSecurity';
+import { SITE_PREVIEW_MESSAGES } from './frameMessages';
 import { THEME_LISTENER, TEXT_EDIT_SCRIPT, FOCUS_SCRIPT, IMAGE_BUTTONS_ALWAYS_SCRIPT, YOUTUBE_LIVE_SCRIPT } from './previewScripts';
 import ImageChangeModal, { pathInCode } from './ImageChangeModal';
 import { cleanSource, resolveBusySections } from './panelLogic';
@@ -46,6 +48,7 @@ export default function SitePreviewPanel({ className = '' }) {
   const sectionEditRef = useRef(null);
   sectionEditRef.current = sectionEdit;
   const scrollRef = useRef(0); // where the visitor was in the page, kept across reloads (a saved change reloads the preview)
+  const openedAt = useRef(0); // when the last link to another website was opened (they are limited to a few a second)
   const focusRef = useRef([]);
   const busyRef = useRef([]); // the section the AI is writing right now (blurred in the page)
   const startRouteRef = useRef({ key: null, route: '/' });
@@ -216,6 +219,17 @@ export default function SitePreviewPanel({ className = '' }) {
   useEffect(() => {
     const onMessage = (event) => {
       if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
+      // A link to another website: the frame may not open windows itself (no popup permission), so it asks, and only an ordinary web
+      // address is opened, in a new tab that has no access to the studio, at most a few times a second.
+      if (event.data?.type === 'studio-open-external') {
+        const now = Date.now();
+        if (now - (openedAt.current || 0) < 400) return;
+        try {
+          const url = new URL(String(event.data.url || ''));
+          if (/^https?:$/.test(url.protocol) && !url.username && !url.password && url.href.length <= 2048) { openedAt.current = now; window.open(url.href, '_blank', 'noopener,noreferrer'); }
+        } catch { /* not an address */ }
+        return;
+      }
       if (event.data?.type === 'studio-yt-layers') {
         const items = (Array.isArray(event.data.items) ? event.data.items : []).filter((item) => /^[A-Za-z0-9_-]{11}$/.test(String(item?.id))).map((item) => ({ id: String(item.id), x: Number(item.x) || 0, y: Number(item.y) || 0, w: Math.max(0, Number(item.w) || 0), h: Math.max(0, Number(item.h) || 0) }));
         setYtLayers({ items, bg: String(event.data.bg || '#fff').slice(0, 60) });
@@ -266,8 +280,8 @@ export default function SitePreviewPanel({ className = '' }) {
         if (target) selectPage(target.id);
       }
     };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
+    // The site is untrusted code: only these messages, of this shape, from this frame, at a bounded rate.
+    return guardWindowMessages(() => [iframeRef.current], onMessage, { schemas: SITE_PREVIEW_MESSAGES });
   }, [selectPage, showRoute, sendTextMode, revisionPreview, pageForRoute]);
 
   // YouTube backgrounds are played here, behind the (see-through) preview frame; the frame tells where each one is.
@@ -382,7 +396,7 @@ export default function SitePreviewPanel({ className = '' }) {
             ))}
             <iframe
               key={frameKey} ref={iframeRef} title={`${site.name} website preview`} srcDoc={html}
-              allow="autoplay; encrypted-media" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
+              allow="autoplay; encrypted-media" sandbox="allow-scripts allow-forms"
               onLoad={() => { [300, 1200, 3000].forEach((ms) => setTimeout(() => window.dispatchEvent(new CustomEvent('studio-request-texts')), ms)); settleRef.current = Date.now() + 2500; frameRouteRef.current = null; showRoute(routeRef.current); sendTextMode(); setTimeout(sendFocus, 400); setTimeout(() => { try { iframeRef.current?.contentWindow?.postMessage({ type: 'studio-busy-sections', sections: busyRef.current }, '*'); } catch { /* the frame may be reloading */ } }, 450); try { const savedY = scrollRef.current || Number(readUi().scroll?.[`${useTemplateStudioStore.getState().activeSiteId}:${routeRef.current}`]) || 0; if (savedY > 0) iframeRef.current?.contentWindow?.postMessage({ type: 'studio-restore-scroll', y: savedY }, '*'); } catch { /* the frame may be reloading */ } useTemplateStudioStore.getState().setSelectedText(null); if (cssRef.current) pushCss(cssRef.current); }} className={`relative z-[1] h-full w-full border-0 bg-transparent transition-[filter,opacity] duration-300 ${blurPage ? 'pointer-events-none select-none opacity-60 blur-[6px]' : ''}`}
             />
           </div>

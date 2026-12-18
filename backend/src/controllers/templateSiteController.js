@@ -196,6 +196,11 @@ exports.restoreRevision = wrap(async (req, res) => {
   send(res, { unchanged: result.unchanged, page: page(result.page) });
 });
 
+exports.restoreSectionRevision = wrap(async (req, res) => {
+  const result = await revisionService.restoreSectionRevision({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, number: req.params.number, which: req.body?.which === 'before' ? 'before' : 'after', sectionId: req.body?.sectionId, sectionName: req.body?.sectionName });
+  send(res, { unchanged: result.unchanged, page: page(result.page) });
+});
+
 exports.generateSite = wrap(async (req, res) => {
   const doc = await jobs.startCustomize({ user: req.user, siteId: req.params.siteId, brief: req.body?.brief, photos: req.body?.photos, idempotencyKey: req.body?.idempotencyKey });
   send(res, { job: job(doc) }, 202);
@@ -277,7 +282,7 @@ exports.chooseEnhancement = wrap(async (req, res) => {
 
 exports.imageFile = wrap(async (req, res) => {
   const file = await assets.readAssetFile(req.user, req.params.siteId, req.params.imageId, { version: req.query.version === 'enhanced' ? 'enhanced' : 'original' });
-  res.set({ 'Content-Type': file.mime, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
+  res.set({ ...require('../services/preview/assetSecurity').assetHeaders(file.mime), 'Cache-Control': 'private, max-age=3600' });
   res.send(file.buffer);
 });
 
@@ -330,7 +335,7 @@ exports.previewRevision = wrap(async (req, res) => {
   if (!files.length) throw new NotFoundError('Revision files');
   const result = await preview.compileWithOverrides(owner.projectId, files);
   if (!result) throw new NotFoundError('Preview');
-  send(res, { preview: { html: result.html, token: result.token, route: doc.route, number: revision.number } });
+  send(res, { preview: { html: result.html, token: require('../services/preview/previewAssetToken').issue(result.token), route: doc.route, number: revision.number } });
 });
 
 exports.regeneratePage = wrap(async (req, res) => {
@@ -397,8 +402,8 @@ async function previewFor(req, res, pageId = null) {
   const base = { status: doc.status, sourceHash: documentHash, compiledAt: doc.compiledAt, error: doc.error || null, siteRevision: owner.revision, route: selected?.route || '/', pages: pages.map((item) => ({ id: String(item._id), name: item.name, route: item.route })) };
   if (doc.status !== 'ready') return send(res, { preview: base });
   const clientHash = String(req.query.hash || '');
-  if (clientHash && clientHash === documentHash) return send(res, { preview: { ...base, token: doc.token, unchanged: true } });
-  return send(res, { preview: { ...base, token: doc.token, html: await preview.htmlOf(doc), bytes: doc.bytes } });
+  if (clientHash && clientHash === documentHash) return send(res, { preview: { ...base, token: require('../services/preview/previewAssetToken').issue(doc.token), unchanged: true } });
+  return send(res, { preview: { ...base, token: require('../services/preview/previewAssetToken').issue(doc.token), html: await preview.htmlOf(doc), bytes: doc.bytes } });
 }
 
 exports.getSitePreview = wrap((req, res) => previewFor(req, res));
@@ -437,7 +442,7 @@ exports.previewVersion = wrap(async (req, res) => {
   const refs = await versionService.snapshotFiles(version);
   const files = [...(await hydrateFiles(refs.filter((file) => file.encoding !== 'base64'))), ...refs.filter((file) => file.encoding === 'base64')];
   const result = await preview.compileFilesPreview(owner.projectId, files);
-  send(res, { preview: { html: result.html, token: result.token, route: '/', number: version.number, name: version.name } });
+  send(res, { preview: { html: result.html, token: require('../services/preview/previewAssetToken').issue(result.token), route: '/', number: version.number, name: version.name } });
 });
 
 exports.compareVersions = wrap(async (req, res) => {

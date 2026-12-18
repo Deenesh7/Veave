@@ -52,7 +52,8 @@ function freeFixes(files, baseline, scope, page) {
   }
 }
 
-const signatureOf = (item) => require('../ai/validationGate').diagnosticSignature([item]);
+// The built file name carries a hash that changes with every build: it is not part of what identifies an error.
+const signatureOf = (item) => require('../ai/validationGate').diagnosticSignature([{ ...item, path: String(item.path || '').replace(/assets\/[\w.-]+\.js/g, 'assets/bundle.js'), message: String(item.message || '').replace(/assets\/[\w.-]+\.js(:\d+)*/g, 'assets/bundle.js').replace(/:\d+:\d+/g, '') }]);
 const summarize = (diagnostics = []) => diagnostics.slice(0, 2).map((item) => `${item.path || ''}${item.line ? `:${item.line}` : ''} ${String(item.message || '').replace(/\s+/g, ' ').slice(0, 140)}`.trim()).join(' | ') || 'unknown error';
 
 // The build errors of a site as it was before a change, by source hash (the same site is not built again for every try of a job).
@@ -252,7 +253,15 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   // The owner ticked sections: whatever the words say, the change is made in those sections. It is never a rewrite of the whole page
   // (that would demand new wording in the sections that must stay as they are) and never a change of the whole website.
   const ticked = isTicked(text);
-  if (policy && ticked) policy = { ...policy, rewrite: false, refinement: false, maxKeep: undefined, siteWide: false };
+  // `transform` (replaces_existing_content) must be cleared too: it makes the writer rewrite EVERY section and the validator reject any
+  // heading of the old website that survives, which contradicts "change only the ticked sections" (INTENT_NOT_MET on every try).
+  if (policy && ticked) policy = { ...policy, rewrite: false, refinement: false, maxKeep: undefined, siteWide: false, transform: false, wholeFile: false };
+  // The reading may call "put Saveetha's achievements in this section" a rewrite of the entire page; the plan the writer is given must say
+  // what the owner ticked: only those sections change, the rest of the page is kept.
+  if (ticked && intentResult?.intent && (intentResult.intent.scope === 'entire_page' || intentResult.intent.replaces_existing_content || intentResult.intent.intent === 'full_rewrite')) {
+    intentResult.intent = { ...intentResult.intent, intent: 'content_replacement', scope: 'section', replaces_existing_content: false, rewrite_required: false, preserve_existing_content: true };
+    logger.info(`Intent for the ${page.name} page: sections were ticked, so the reading is narrowed to those sections (content replacement, scope section).`);
+  }
   const question = intentResult && !nlu ? require('../ai/intentUnderstandingService').clarificationFor(intentResult, { attachments: attachments.length, selectedSections: ticked ? 1 : 0 }) : '';
   if (question) throw new PageGenerationError(`${question} Say it in one sentence (for example what the page or website should be about); nothing was changed.`, { code: 'NEEDS_CLARIFICATION' });
   if (policy?.revert) throw new PageGenerationError('This asks to undo an earlier change. Restore the earlier version from the version history instead; nothing was changed.', { code: 'UNDO_USES_VERSIONS' });
@@ -514,6 +523,23 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
       changedPaths = store.diffFiles(baseline, working).changed.map((item) => item.path);
       logger.info(`The ${page.name} page: ${neutral.count} picture reference(s) that do not belong to this page were replaced by the photo placeholder.`);
     }
+    // Sections the owner did not tick that the writer changed anyway are put back as they were (by code, not another model try).
+    const tickedNumbers = validation.selectedSectionNumbers(text);
+    if (tickedNumbers.length && changedPaths.includes(page.componentPath)) {
+      const restoredSource = validation.restoreUntouchedSections({ baselineSource: textOfFile(baseline.find((file) => file.path === page.componentPath) || {}), candidateSource: textOfFile(working.find((file) => file.path === page.componentPath) || {}), numbers: tickedNumbers, page });
+      if (restoredSource) {
+        working = working.map((file) => (file.path === page.componentPath ? { ...file, content: restoredSource } : file));
+        changedPaths = store.diffFiles(baseline, working).changed.map((item) => item.path);
+        logger.info(`The ${page.name} page: sections that were not ticked had been changed by the writer; they were put back exactly as they were.`);
+      }
+    }
+    // A link inside a link fails the browser test: the inner one becomes a plain span.
+    const unnested = require('./templateNestedLinks').unnestLinksInFiles(working, changedPaths, baseline);
+    if (unnested.count) {
+      working = unnested.files;
+      changedPaths = store.diffFiles(baseline, working).changed.map((item) => item.path);
+      logger.info(`The ${page.name} page: ${unnested.count} link(s) inside another link were turned into plain text: ${(require('./templateNestedLinks').unnestLinksInFiles.samples || []).splice(0).join(' || ')}`);
+    }
     candidate = working;
     problems = checkCandidate({ baseline, candidate, scope, page, pages, template, changedPaths, attachments, instruction: text, siteWide, rewrite: siteContext?.mode === 'website', policy, originalFiles: originals })
       .concat(validation.imageProblems(failed, (entity?.assets || []).filter((asset) => !working.some((file) => textOfFile(file).includes(asset.url)))))
@@ -666,6 +692,11 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
     const gateRepair = async (current, diagnostics) => {
       // A test that fails on its own selector (it matches several elements) is not fixed by rewriting the page.
       if (validation.strictModeProblem(diagnostics) && validation.behaviourFailureOnly(diagnostics)) return [];
+      // A link inside a link that the website already had is not caused by this change; rewriting other sections to fix it would break the "only what was ticked changes" rule.
+      // The model is only asked about the other problems; if there are none left the gate ends and the "already there before" rule decides.
+      const nesting = (item) => /validateDOMNesting/.test(String(item.message || ''));
+      if (diagnostics.length && diagnostics.every(nesting)) return [];
+      if (diagnostics.some(nesting)) diagnostics = diagnostics.filter((item) => !nesting(item));
       onState('repairing', 'Fixing a build or browser error');
       const gateScope = validation.pageScope({ files: current, page, pages, template, siteWide, task, graph: dependencyGraph, includeSharedContent: Boolean(policy?.rewrite), sectionNames: validation.namedSections(text), sectionPhrases });
       // Like the incremental editor's code repair: an answer that cannot be applied (a patch that does not match, a malformed answer) is
@@ -772,9 +803,12 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
         try {
           const before = await baselineFailures(baseline, { buildGate, routes, signal });
           const known = new Set(before.map(signatureOf));
-          const latest = diagnosticsOf(gateError);
+          // The build sandbox blocks every outside address: an embed (a map, a video) that the website already had before the change is not a new problem.
+          const embeddedBefore = (item) => ['external-blocked', 'network'].includes(item.category) && /^https?:/.test(String(item.path || '')) && typeof item.path === 'string' && baseline.some((file) => typeof file.content === 'string' && file.content.includes(item.path.split('?')[0]));
+          const latest = diagnosticsOf(gateError).filter((item) => !embeddedBefore(item));
           // An error in a file this change wrote, or on this page's own route, is never "already there": the change must fix it.
           const ours = (item) => changedPaths.includes(item.path) || item.path === page.route || item.path === sampleRoute(page);
+          logger.info(`The ${page.name} page: the site before the change had ${before.length} build error(s) [${before.map((item) => `${signatureOf(item)}`).join(' ## ').slice(0, 600)}]; now ${latest.length} [${latest.map((item) => `${signatureOf(item)} ours=${ours(item)}`).join(' ## ').slice(0, 600)}]`);
           if (before.length && latest.length && latest.every((item) => known.has(signatureOf(item)) && !ours(item))) {
             logger.warn(`The ${page.name} page is kept: every build error was already in the site before this change (${summarize(latest)}).`);
             notices.push(`The website already had a problem before this change, so the full build check could not pass: ${summarize(latest)}. This change did not add any new problem.`);

@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
+import { previewSandbox, relayExternalLinks } from '../../utils/frameSecurity';
 import { 
   X, 
   RotateCw, 
@@ -35,6 +36,8 @@ export function PreviewPanel({
     }
   }, [isOpen, refreshKey]);
 
+  const frameRef = useRef(null);
+  React.useEffect(() => relayExternalLinks(() => [frameRef.current]), []); // links to other websites are opened by the studio
   const previewHtml = useMemo(() => {
     if (!files || files.length === 0) return '';
     return buildPreviewHTML(files);
@@ -124,9 +127,10 @@ export function PreviewPanel({
           <iframe
             key={refreshKey}
             title="Sandbox Runtime Preview"
+            ref={frameRef}
             srcDoc={previewHtml}
             className="w-full h-full border-none bg-white"
-            sandbox="allow-scripts allow-same-origin allow-modals allow-forms"
+            sandbox={previewSandbox('')}
           />
 
           <CanvasLoadingOverlay

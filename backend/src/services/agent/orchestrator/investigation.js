@@ -73,6 +73,20 @@ function registerPlanTool(registry, { code, scope, state }) {
       },
       required: ['summary', 'scope', 'files_to_change', 'steps']
     },
+    normalize(args) {
+      const properties = this.parameters.properties;
+      const out = { ...args };
+      for (const [key, schema] of Object.entries(properties)) {
+        let value = out[key];
+        if (value === undefined || value === null) continue;
+        if (schema.type === 'array') {
+          if (typeof value === 'string') value = value.split(/\r?\n|;\s+/).map((item) => item.replace(/^\s*(?:\d+[.)]|[-*•])\s*/, '').trim()).filter(Boolean);
+          if (Array.isArray(value)) value = value.slice(0, schema.maxItems || value.length).map((item) => (typeof item === 'string' && schema.items?.maxLength ? item.slice(0, schema.items.maxLength) : item));
+        } else if (schema.type === 'string' && typeof value === 'string' && schema.maxLength) value = value.slice(0, schema.maxLength);
+        out[key] = value;
+      }
+      return out;
+    },
     handler(plan) {
       const unread = plan.files_to_change.filter((path) => code.byPath.has(path) && !code.read.has(path));
       const missing = plan.files_to_change.filter((path) => !code.byPath.has(path) && !(plan.new_files || []).includes(path));

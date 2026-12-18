@@ -97,6 +97,7 @@ sites.get('/:siteId/images/:imageId/versions', controller.assetVersions);
 sites.get('/:siteId/pages/:pageId/revisions', controller.listRevisions);
 sites.get('/:siteId/pages/:pageId/revisions/:number', controller.getRevision);
 sites.post('/:siteId/pages/:pageId/revisions/:number/restore', controller.restoreRevision);
+sites.post('/:siteId/pages/:pageId/revisions/:number/restore-section', controller.restoreSectionRevision);
 
 sites.get('/:siteId/pages/:pageId/revisions/:number/preview', controller.previewRevision);
 

@@ -1,5 +1,7 @@
 import { useProjectStore } from '../../store/projectStore';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { previewSandbox, relayExternalLinks, guardWindowMessages } from '../../utils/frameSecurity';
+import { CODE_PREVIEW_MESSAGES } from '../template-studio/frameMessages';
 import { usePreview, quickFingerprint } from '../../hooks/usePreview';
 import CanvasLoadingOverlay from '../../components/common/CanvasLoadingOverlay';
 import { VIEWPORT_SIZES } from '../../utils/constants';
@@ -75,6 +77,7 @@ export function StudioLivePreview({
   }, [filesFingerprint, previewKey, buildPreview]);
 
   const currentRouteRef = useRef('/');
+  useEffect(() => relayExternalLinks(() => [iframeRef.current]), []); // links to other websites are opened by the studio (the frame has no permission to open windows)
   currentRouteRef.current = currentRoute;
 
   // Reset route history only for a brand new preview. Rebuilds (for example while the site is still being created)
@@ -128,8 +131,7 @@ export function StudioLivePreview({
       }
     };
 
-    window.addEventListener('message', handleWindowMessage);
-    return () => window.removeEventListener('message', handleWindowMessage);
+    return guardWindowMessages(() => [iframeRef.current], handleWindowMessage, { schemas: CODE_PREVIEW_MESSAGES });
   }, [onTextUpdate, iframeRef, inspectionEnabled]);
 
   const syncInspectionMode = useCallback(() => {
@@ -280,7 +282,7 @@ export function StudioLivePreview({
             srcDoc={previewUrl ? undefined : previewHtml}
             title="Veave AI Live Preview"
             onLoad={syncInspectionMode}
-            sandbox={`allow-scripts allow-modals allow-popups allow-popups-to-escape-sandbox allow-forms${previewUrl ? ' allow-same-origin' : ''}`}
+            sandbox={previewSandbox(previewUrl)}
             className="w-full h-full bg-white border-0 absolute inset-0"
           />
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { previewSandbox, relayExternalLinks, guardWindowMessages } from '../../utils/frameSecurity';
 import { useVisualEditorStore } from './visualEditorStore';
 import { ElementOverlay } from './ElementOverlay';
 import { CanvasLoadingOverlay } from '../../components/common/CanvasLoadingOverlay';
@@ -11,6 +12,7 @@ export function WebsiteFrame({
 }) {
   const iframeRef = useRef(null);
   const containerRef = useRef(null);
+  useEffect(() => relayExternalLinks(() => [iframeRef.current]), []); // links to other websites are opened by the studio
 
   const { 
     activeMode, 
@@ -111,8 +113,7 @@ export function WebsiteFrame({
       }
     };
 
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
+    return guardWindowMessages(() => [iframeRef.current], handleMessage);
   }, [isVisualEdit, setSelectedElement, setHoveredElement, setLayersTree, updateElementText, notifyIframe, onTextEdited]);
 
   // Expose iframeRef to parent via onIframeReady
@@ -135,7 +136,7 @@ export function WebsiteFrame({
           setTimeout(notifyIframe, 500);
         }}
         title="Visual Editor Live Preview"
-        sandbox="allow-scripts allow-modals allow-popups allow-forms"
+        sandbox={previewSandbox('')}
         className="w-full h-full bg-white border-0 absolute inset-0 z-10"
       />
 

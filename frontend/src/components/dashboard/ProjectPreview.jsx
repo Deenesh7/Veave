@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { previewSandbox } from '../../utils/frameSecurity';
 import { buildPreviewHTML } from '../../utils/codeTransformer';
 
 export default function ProjectPreview({ project }) {
@@ -22,7 +23,7 @@ export default function ProjectPreview({ project }) {
         src={previewUrl || undefined}
         srcDoc={previewUrl ? undefined : previewHtml}
         title={`${project?.name || 'Project'} preview`}
-        sandbox={`allow-scripts allow-forms${previewUrl ? ' allow-same-origin' : ''}`}
+        sandbox={previewSandbox(previewUrl, { modals: false })}
         tabIndex={-1}
         className="border-0 origin-top-left pointer-events-none"
         style={{ width: '400%', height: '400%', transform: 'scale(0.25)' }}

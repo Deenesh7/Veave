@@ -398,6 +398,37 @@ function selectedSectionNumbers(instruction) {
 }
 
 /**
+ * Self-healing for a ticked-section edit: a section the owner did not tick that the writer changed anyway (a link pattern copied into
+ * the section next door) is put back exactly as it was, by code. Only when the page has the same sections in the same order, and only
+ * kept when no untouched section differs afterwards. Returns the new source, or null when nothing was restored or it cannot be done safely.
+ */
+function restoreUntouchedSections({ baselineSource, candidateSource, numbers, page }) {
+  if (!numbers.length || !baselineSource || !candidateSource) return null;
+  if (!untouchedSectionProblem({ baselineSource, candidateSource, numbers, page })) return null;
+  const pageService = require('./templatePageService');
+  const before = pageService.sectionBlocks(baselineSource);
+  const after = pageService.sectionBlocks(candidateSource);
+  const why = (reason) => { try { require('../../utils/logger').info(`Restoring the sections that were not ticked was not possible: ${reason}`); } catch { /* optional */ } return null; };
+  if (!before.length || before.length !== after.length) return why(`the page has ${before.length} section block(s) before and ${after.length} now`);
+  const squash = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+  const edits = [];
+  let cursor = 0;
+  for (let i = 0; i < after.length; i += 1) {
+    const start = candidateSource.indexOf(after[i].source, cursor);
+    if (start < 0) return why(`block ${i + 1} was not found again`);
+    cursor = start + after[i].source.length;
+    if (before[i].numbers.some((n) => numbers.includes(n)) || squash(before[i].source) === squash(after[i].source)) continue;
+    if (squash(before[i].name) !== squash(after[i].name) && !after[i].source.trim()) return null;
+    edits.push({ start, end: cursor, text: before[i].source });
+  }
+  if (!edits.length) return null;
+  let restored = candidateSource;
+  for (const edit of edits.reverse()) restored = restored.slice(0, edit.start) + edit.text + restored.slice(edit.end);
+  const still = untouchedSectionProblem({ baselineSource, candidateSource: restored, numbers, page });
+  return still ? why(`${still.message}`) : restored;
+}
+
+/**
  * The sections the owner did NOT tick must be exactly as they were. Returns a problem for the ones that changed, or null.
  * Only checked when the page has recognisable sections (the same ones the panel lists).
  */
@@ -422,6 +453,15 @@ function untouchedSectionProblem({ baselineSource, candidateSource, numbers, pag
   };
   const changed = blocks.filter((block, index) => !block.numbers.some((n) => numbers.includes(n)) && !sameAsBefore(block, index));
   if (!changed.length) return null;
+  try {
+    // Where the first changed section stopped matching, so a failed job can be explained from the log.
+    const block = changed[0];
+    const source = squash(block.source);
+    let low = 0; let high = source.length;
+    while (low < high) { const mid = Math.ceil((low + high) / 2); if (after.includes(source.slice(0, mid))) low = mid; else high = mid - 1; }
+    const anchor = after.indexOf(source.slice(0, Math.max(1, Math.min(low, 40))));
+    require('../../utils/logger').info(`Section ${block.number} "${block.name}" no longer matches the original from character ${low}: was "${source.slice(Math.max(0, low - 60), low + 160)}" ; now "${after.slice(Math.max(0, anchor + low - 60), anchor + low + 160)}"`);
+  } catch { /* the log is optional */ }
   const names = changed.slice(0, 6).map((block) => `${String(block.number).padStart(2, '0')} "${block.name}"`).join(', ');
   return issue('preserve', `Section${changed.length > 1 ? 's' : ''} ${names} ${changed.length > 1 ? 'were' : 'was'} changed, but the owner selected only section${numbers.length > 1 ? 's' : ''} ${numbers.map((n) => String(n).padStart(2, '0')).join(', ')}.`, { path: page.componentPath, route: page.route, cause: 'Sections that were not ticked must stay exactly as they are.', action: `Start again from the ORIGINAL page code. Change ONLY section${numbers.length > 1 ? 's' : ''} ${numbers.map((n) => String(n).padStart(2, '0')).join(', ')}; copy every other section character for character (same JSX, same text, same images).` });
 }
@@ -876,4 +916,4 @@ function finalSiteChecks(files, pages) {
   return found;
 }
 
-module.exports = { AUTO_PLACE, wantsMissingDocument, wantsSharedParts, appConnectionProblems, internalLinks, genericWords, isTickedEdit, wantsRemoval, finalSiteChecks, pageScope, taskFileClasses, wantsSiteWide, ownerWords, filterOperations, checkCandidate, wantsAiAnswers, selectedSectionNumbers, untouchedSectionProblem, isPictureOnlyEdit, keepRatioFor, imageProblems, runBuildGate, pageWords, routeMatches, videoUseProblem, namedSections, behaviourFailureOnly, strictModeProblem, relaxSelectors, ownedWordSet, keptShareOwned, visibleWording, wordingOf, issue, sha, MIN_PAGE_WORDS, affectedRoutes, gateScope };
+module.exports = { AUTO_PLACE, restoreUntouchedSections, untouchedSectionProblem, wantsMissingDocument, wantsSharedParts, appConnectionProblems, internalLinks, genericWords, isTickedEdit, wantsRemoval, finalSiteChecks, pageScope, taskFileClasses, wantsSiteWide, ownerWords, filterOperations, checkCandidate, wantsAiAnswers, selectedSectionNumbers, untouchedSectionProblem, isPictureOnlyEdit, keepRatioFor, imageProblems, runBuildGate, pageWords, routeMatches, videoUseProblem, namedSections, behaviourFailureOnly, strictModeProblem, relaxSelectors, ownedWordSet, keptShareOwned, visibleWording, wordingOf, issue, sha, MIN_PAGE_WORDS, affectedRoutes, gateScope };

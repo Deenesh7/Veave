@@ -65,7 +65,7 @@ export default function MySitesPanel({ className = '', embedded = false, onSelec
                       <span className="min-w-0">
                         <span className={`flex items-center gap-1.5 font-serif text-sm ${ink}`}>
                           <span className="truncate">{site.name}</span>
-                          {site.published ? <span role="img" aria-label="Published" title="Published" className="h-2 w-2 shrink-0 rounded-full bg-green-500" /> : null}
+                          {site.published ? <span role="img" aria-label="Published" title="Published" className="relative inline-flex h-2 w-2 shrink-0"><span className="absolute inline-flex h-full w-full rounded-full bg-green-500 opacity-75 animate-ping" /><span className="relative inline-flex h-2 w-2 rounded-full bg-green-500" /></span> : null}
                         </span>
                         <span className={`block truncate text-[11px] ${muted}`}>{site.branchOf ? `Branch of ${site.branchOf.mainName}` : (site.category || 'Website')} · {site.pageCount ?? 0} pages</span>
                       </span>

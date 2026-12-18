@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Project = require('../models/Project');
 const preview = require('../services/preview/previewService');
+const assetToken = require('../services/preview/previewAssetToken');
 const { NotFoundError } = require('../utils/errors');
 
 // Same visibility rule as opening a project: owner, collaborator with any access level, or a legacy ownerless project.
@@ -20,11 +21,11 @@ exports.getPrecompiledPreview = async (req, res, next) => {
     const doc = await preview.ensurePrecompiled(req.params.id);
     if (!doc) throw new NotFoundError('Project');
     const clientHash = String(req.query.hash || '');
-    const base = { status: doc.status, token: doc.status === 'ready' ? doc.token : null, sourceHash: doc.sourceHash, assetReport: doc.assetReport || null, compiledAt: doc.compiledAt, compileMs: doc.compileMs, error: doc.error || null };
+    const base = { status: doc.status, token: doc.status === 'ready' ? assetToken.issue(doc.token) : null, sourceHash: doc.sourceHash, assetReport: doc.assetReport || null, compiledAt: doc.compiledAt, compileMs: doc.compileMs, error: doc.error || null };
     if (doc.status !== 'ready' || (clientHash && clientHash !== doc.sourceHash)) {
       return res.json({ success: true, data: { ...base, match: false } });
     }
-    return res.json({ success: true, data: { ...base, match: true, token: doc.token, html: await preview.htmlOf(doc), bytes: doc.bytes } });
+    return res.json({ success: true, data: { ...base, match: true, token: assetToken.issue(doc.token), html: await preview.htmlOf(doc), bytes: doc.bytes } });
   } catch (error) {
     next(error);
   }
@@ -36,15 +37,11 @@ exports.getPreviewAsset = async (req, res, next) => {
     const asset = await preview.readPreviewAsset(req.params.token, req.params[0]);
     if (!asset) return res.status(404).type('text/plain').send('Not found');
     res.set({
-      'Content-Type': asset.contentType,
-      // The token is stable across saves, so allow only a short cache; an ETag makes revalidation cheap.
+      // Opened on its own, an asset (an SVG, a page called a picture) cannot run anything on the app's origin: see assetHeaders.
+      ...require('../services/preview/assetSecurity').assetHeaders(asset.contentType, { crossOrigin: true }),
+      // The token expires, so a copy of a URL does not live for ever; the cache stays within one short window either way.
       'Cache-Control': 'public, max-age=300',
-      ETag: `"${require('node:crypto').createHash('sha1').update(asset.buffer).digest('hex')}"`,
-      'Access-Control-Allow-Origin': '*',
-      'Cross-Origin-Resource-Policy': 'cross-origin',
-      'X-Content-Type-Options': 'nosniff',
-      // If an asset (e.g. an SVG) is ever opened directly, it must not be able to run script on the app's origin.
-      'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+      ETag: `"${require('node:crypto').createHash('sha1').update(asset.buffer).digest('hex')}"`
     });
     if (req.headers['if-none-match'] === res.get('ETag')) return res.status(304).end();
     // Browsers play a video by asking for pieces of it (Range); Safari will not play one that cannot be served in pieces.

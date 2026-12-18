@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { UploadCloud, Check, ImageOff, Film, Link2, Youtube, X, Sparkles, ArrowUp, Trash2 } from 'lucide-react';
+import { UploadCloud, Globe, Check, ImageOff, Film, Link2, Youtube, X, Sparkles, ArrowUp, Trash2 } from 'lucide-react';
 import { useTemplateStudioStore, MEDIA_TYPES } from '../../store/templateStudioStore';
 import { templateSiteService, apiMessage } from '../../services/templateSiteService';
 import { Modal, ConfirmModal, PrimaryButton, GhostButton, Spinner, Skeleton, ink, muted, line } from './ui';
@@ -191,6 +191,39 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
       setUploading(false);
     }
   };
+
+  // A picture address (copied from Google Images, for example) is fetched into the library and selected.
+  const [address, setAddress] = useState('');
+  const [fetching, setFetching] = useState(false);
+  const addAddress = async (value) => {
+    const url = String(value || '').trim();
+    if (busy || fetching || !/^(https?:\/\/|data:image\/)\S+$/i.test(url)) return;
+    setError(null); setFetching(true);
+    try {
+      const res = await templateSiteService.uploadPhotoFromUrl(siteId, url, { pageId: activePageId });
+      if (!alive.current) return;
+      choose(res.data.photo.id);
+      setAddress('');
+      await loadImages();
+    } catch (failure) {
+      if (alive.current) setError(apiMessage(failure, 'That picture could not be added.'));
+    } finally {
+      if (alive.current) setFetching(false);
+    }
+  };
+  const browseGoogle = () => window.open(`https://www.google.com/search?tbm=isch&q=${encodeURIComponent('photos')}`, '_blank', 'noopener');
+  // Anything pasted while this window is open: a copied picture, or a copied picture address.
+  useEffect(() => {
+    const onPaste = (event) => {
+      if (event.defaultPrevented || /^(TEXTAREA)$/.test(event.target?.tagName) || event.target?.isContentEditable || event.target?.id === 'bg-youtube-url') return;
+      const files = Array.from(event.clipboardData?.files || []).filter((file) => /^image\//i.test(file.type));
+      if (files.length) { event.preventDefault(); upload(files); return; }
+      const text = (event.clipboardData?.getData('text/plain') || '').trim();
+      if (/^(https?:\/\/|data:image\/)\S+$/i.test(text) && !parseYouTubeUrl(text).ok) { event.preventDefault(); addAddress(text); }
+    };
+    document.addEventListener('paste', onPaste);
+    return () => document.removeEventListener('paste', onPaste);
+  });
 
   // The switch really sends the chosen picture(s) to the image model right away; the result comes back into this box.
   const chosenList = (many ? chosenIds : [chosenId]).map((id) => library.find((image) => image.id === id)).filter((image) => image && image.kind !== 'video');
@@ -427,6 +460,11 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
             </p>
             <p className={`mt-0.5 text-[11px] ${muted}`}>{videoOk ? 'PNG, JPEG, WebP, GIF, AVIF (8 MB) · MP4, MOV or WebM video (25 MB)' : 'PNG, JPEG, WebP, GIF, AVIF · up to 8 MB. For a video, use Background in the section edit (pen icon).'}</p>
             <input ref={input} type="file" multiple accept={videoOk ? MEDIA_TYPES.join(',') : 'image/png,image/jpeg,image/webp,image/gif,image/avif'} className="hidden" onChange={(event) => { upload(event.target.files); event.target.value = ''; }} />
+            <div className="mt-2 flex items-center gap-1.5">
+              <button type="button" disabled={busy} onClick={browseGoogle} className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#CFC8B6] bg-white px-2 py-1 text-[11px] font-medium hover:bg-[#EFEBE1] disabled:opacity-60"><Globe className="h-3 w-3" aria-hidden="true" />Browse Google Images</button>
+              <input value={address} disabled={busy || fetching} onChange={(event) => setAddress(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addAddress(address); } }} onPaste={(event) => { const text = event.clipboardData?.getData('text/plain') || ''; if (/^(https?:\/\/|data:image\/)\S+$/i.test(text.trim())) { event.preventDefault(); event.stopPropagation(); addAddress(text); } }} placeholder="Paste a picture address" aria-label="Picture address" className={`min-w-0 flex-1 rounded-md border border-[#E2DCCF] bg-white px-2 py-1 text-xs ${ink} placeholder:text-[#A59E90] focus:border-[#5E7B5F] focus:outline-none focus:ring-1 focus:ring-[#5E7B5F]`} />
+              {fetching ? <Spinner className="h-3.5 w-3.5 text-[#5E7B5F]" /> : null}
+            </div>
           </div>
           {background || chosenIsVideo ? null : (
             <div className={`rounded-md border px-3 py-2 transition-colors ${enhance ? 'border-[#5E7B5F] bg-[#E8F0E8]' : `${line} bg-white`}`}>

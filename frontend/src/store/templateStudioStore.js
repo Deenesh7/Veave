@@ -1394,7 +1394,7 @@ export const useTemplateStudioStore = create((set, get) => ({
   },
 
   /** A picture from a web address (copied from Google Images, for example): stored on the server and attached to the open page. */
-  addPhotoFromUrl: async (url) => {
+  addPhotoFromUrl: async (url, { place = true } = {}) => {
     const siteId = get().activeSiteId;
     const pageId = get().activePageId;
     if (!siteId) return false;
@@ -1404,7 +1404,7 @@ export const useTemplateStudioStore = create((set, get) => ({
       set((state) => ({ images: state.images.some((image) => image.id === photo.id) ? state.images.map((image) => (image.id === photo.id ? { ...image, ...photo } : image)) : [photo, ...state.images] }));
       if (pageId) get().toggleImage(photo.id, true, pageId);
       if (photo.reused) get().flash('info', 'That picture is already in the library.');
-      else if (get().autoPlace && pageId) await get().placePhotoWithAI(photo.id);
+      else if (place && get().autoPlace && pageId) await get().placePhotoWithAI(photo.id);
       else get().flash('info', 'Picture saved and added to this page.');
       return true;
     } catch (error) { get().flash('error', apiMessage(error, 'That picture could not be added.')); return false; }
