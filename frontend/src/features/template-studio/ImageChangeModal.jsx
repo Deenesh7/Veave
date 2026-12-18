@@ -376,8 +376,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
       if (target.ref && activePageId && !everywhere) {
         // The element that was clicked is replaced, found by its place in the code: pictures that are not written as a plain address (a
         // background, a <picture>, a field of a list item) work the same, and another place using the same picture is left alone.
-        const imageId = picked?.version === 'enhanced' && picked.enhancement?.enhancedId ? picked.enhancement.enhancedId : chosenId;
-        try { await templateSiteService.replacePicture(siteId, activePageId, { ref: target.ref, imageId, kind: target.kind || 'auto', ...(sharedOk ? { acceptShared: true } : {}) }); }
+        try { await templateSiteService.replacePicture(siteId, activePageId, { ref: target.ref, imageId: chosenId, version: picked?.version === 'enhanced' ? 'enhanced' : 'original', kind: target.kind || 'auto', ...(sharedOk ? { acceptShared: true } : {}) }); }
         catch (failure) {
           const code = failure?.response?.data?.error?.code;
           if (code === 'SHARED_COMPONENT' || code === 'SHARED_TEMPLATE') { setApplying(false); setSharedAsk(apiMessage(failure, 'This picture is part of something used in several places.')); return; }

@@ -30,10 +30,26 @@ function withPlaces(ref) {
  * @param {string} [p.kind]     'img' | 'background' | 'auto' (an <img> is a picture, anything else is drawn as a background)
  * @param {string} [p.alt]      a new alt text (never written unless asked)
  */
-async function replacePicture({ user, siteId, pageId, ref, imageId, kind = 'auto', alt = null, acceptShared = false, scope }) {
+/** The library picture to use: the owner's picture, or (version 'enhanced') its AI-enhanced copy, which is a separate stored file. */
+async function pictureAsset(site, imageId, version) {
+  let asset;
+  try { asset = await assets.findAsset(site, imageId); }
+  catch (error) {
+    // An enhanced copy named by its own id.
+    asset = await TemplateAsset.findOne({ _id: imageId, siteId: site._id, source: 'enhanced' }).catch(() => null);
+    if (!asset) throw error;
+    return asset;
+  }
+  if (version !== 'enhanced' || asset.source === 'enhanced') return asset;
+  const twin = asset.enhancement?.enhancedAssetId ? await TemplateAsset.findOne({ _id: asset.enhancement.enhancedAssetId, siteId: site._id, source: 'enhanced' }) : null;
+  if (!twin) throw new ValidationError('The enhanced picture is not ready yet. Wait for the enhancement to finish, or use the original.');
+  return twin;
+}
+
+async function replacePicture({ user, siteId, pageId, ref, imageId, version = 'original', kind = 'auto', alt = null, acceptShared = false, scope }) {
   if (!ref || typeof ref !== 'object' || !ref.file || !ref.line) throw new ValidationError('That picture could not be identified in the page.');
   const { site } = await getPage(user, siteId, pageId);
-  const asset = await assets.findAsset(site, imageId);
+  const asset = await pictureAsset(site, imageId, version === 'enhanced' ? 'enhanced' : 'original');
   if (asset.deletedAt) throw new ValidationError('This picture was removed from the library. Choose or upload another one.');
   if ((asset.kind || 'image') !== 'image') throw new ValidationError('Choose a picture, not a video.');
   const to = uploads.toPublic(asset.projectPath);
@@ -48,4 +64,4 @@ async function replacePicture({ user, siteId, pageId, ref, imageId, kind = 'auto
   return { photo: uploads.present(await TemplateAsset.findById(asset._id).lean()), as, changed: done.changed !== false, results: done.results || [] };
 }
 
-module.exports = { replacePicture, withPlaces };
+module.exports = { replacePicture, withPlaces, pictureAsset };

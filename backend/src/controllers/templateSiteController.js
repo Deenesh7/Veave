@@ -258,7 +258,7 @@ exports.uploadPhotoFromDrive = wrap(async (req, res) => {
 
 // One picture of the page, found by the element that was clicked (not by its address): only that picture changes.
 exports.replacePicture = wrap(async (req, res) => {
-  const result = await require('../services/templateSites/templatePictureReplace').replacePicture({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, ref: req.body?.ref, imageId: req.body?.imageId, kind: req.body?.kind, alt: req.body?.alt, acceptShared: req.body?.acceptShared === true, scope: req.body?.scope });
+  const result = await require('../services/templateSites/templatePictureReplace').replacePicture({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, ref: req.body?.ref, imageId: req.body?.imageId, version: req.body?.version, kind: req.body?.kind, alt: req.body?.alt, acceptShared: req.body?.acceptShared === true, scope: req.body?.scope });
   send(res, result);
 });
 
