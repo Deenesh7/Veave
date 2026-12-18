@@ -1271,7 +1271,7 @@ function applyElementOps(files, page, ops, { otherPages = [], acceptShared = fal
   const linkList = [];
   const linkNodes = [];
 
-  ops.forEach((op) => {
+  const applyOne = (op) => {
     if (!op || typeof op !== 'object') throw new ValidationError('That change is not valid.');
     const ref = cleanRef(op.ref);
     const scope = resolver.cleanScope(op.scope ?? requestScope);
@@ -1312,7 +1312,12 @@ function applyElementOps(files, page, ops, { otherPages = [], acceptShared = fal
       return;
     }
     if (op.op === 'style' || op.op === 'attr') {
-      const key = `${hit.path}:${hit.node.start}`;
+      // One plan per element in the code. A value that lives in a list item's data record belongs to THAT item: the same <img> of a list
+      // is drawn from many records, so each item gets its own plan. (One plan per node folded three pictures of three items into one:
+      // the last value was written to the first item, and the other two were lost.)
+      const perItem = resolved.target.change === 'data' && scope !== 'all-instances';
+      const itemSuffix = perItem ? `|${ref.identity?.itemKey ?? ''}|${ref.identity?.itemIndex ?? ''}|${ref.repeatIndex ?? ''}|${ref.copyIndex ?? ''}` : '';
+      const key = `${hit.path}:${hit.node.start}${itemSuffix}`;
       const plan = plans.get(key) || { ...hit, ref, scope, styles: {}, attrs: {}, clear: new Set() };
       if (op.op === 'style') {
         const entries = Object.entries(op.styles && typeof op.styles === 'object' ? op.styles : {});
@@ -1383,6 +1388,13 @@ function applyElementOps(files, page, ops, { otherPages = [], acceptShared = fal
     }
     structurals.push({ op: moved, info });
     results.push({ op: op.op, file: info.kind === 'record' ? info.list.path : info.hit.path, line: info.ref.line, record: info.kind === 'record', via: info.via, scope, change: resolved.target.change, target: where });
+  };
+  // A change that cannot be placed names itself (which kind, on which element), so the editor can say which one failed and keep it.
+  ops.forEach((op, opIndex) => {
+    try { applyOne(op); } catch (error) {
+      if (error && typeof error === 'object' && !error.details?.item) error.details = { ...(error.details || {}), item: { kind: 'op', op: op?.op || null, index: opIndex, tag: op?.ref?.tag || null, line: op?.ref?.line || null } };
+      throw error;
+    }
   });
 
   const edits = new Map();

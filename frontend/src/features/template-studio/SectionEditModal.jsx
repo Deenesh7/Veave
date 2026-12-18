@@ -16,6 +16,7 @@ import { GridGuide, GridMenu, DEFAULT_GRID, snapOf } from './SectionGuides';
 
 const isTextElement = (element) => Boolean(element.leafText) || ['p', 'span', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'a', 'button', 'label', 'li'].includes(element.tagName);
 import { noteRename, rekey, sequenceSources } from './identityAliases';
+import { foldDraft, appendChange, createTracker } from './draftOps';
 import { imageFilesOf, pagePhotos, matchSection, parseYouTubeUrl, cleanSource, pageAnchorLine, PENDING_FILE, applyPendingOp, movePending, codePathOfImage } from './panelLogic';
 import { useImageSrc } from './imageUtils';
 import { YOUTUBE_STILL_SCRIPT } from './previewScripts';
@@ -204,21 +205,13 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
         return;
       }
       if (data.type === 'sec-op') {
+        ackFrame();
         // A group change names each element's place in the code itself: those elements were never selected one by one.
         if (data.ref) refs.current.set(data.elementId, rekey(data.ref));
         // At tablet or mobile size a drag or resize belongs to that screen size only: the frame moves it from the inline style to a media rule.
         const bp = data.kind === 'style' ? (data.bp || (deviceRef.current !== 'desktop' ? deviceRef.current : null)) : null;
         if (bp && !data.bp) toFrame({ type: 'move-to-bp', elementId: data.elementId, property: data.property, prev: data.prev, next: data.next, bp });
-        setLog(({ items, at, savedAt }) => {
-          const base = items.slice(0, at);
-          const name = data.property || data.attr;
-          const key = `${data.elementId}|${data.kind}|${name}|${bp || ''}`;
-          const last = base[base.length - 1];
-          const now = Date.now();
-          if (last && last.key === key && !data.drag && !last.group && now - last.time < 1200) { base[base.length - 1] = { ...last, next: data.next, time: now }; return { items: base, at: base.length, savedAt: Math.min(savedAt, base.length - 1) }; }
-          const next = [...base, { key, kind: data.kind, elementId: data.elementId, name, prev: data.prev, next: data.next, time: now, group: data.drag || null, bp }];
-          return { items: next, at: next.length, savedAt: Math.min(savedAt, base.length) };
-        });
+        setLog((current) => appendChange(current, data, { bp }));
       }
       if (data.type === 'studio-image-edit') setImageEdit({ placeholder: Boolean(data.placeholder), src: String(data.src || ''), alt: String(data.alt || ''), width: Number(data.width) || 0, height: Number(data.height) || 0 });
     };
@@ -420,44 +413,12 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
 
   const changed = edits.filter((item) => item.next !== item.old);
   // The style and attribute changes made in this window, folded into what the website source needs: one entry per element.
-  const elementOps = useMemo(() => {
-    // One entry per element and property: the value it has now compared with the value that is already in the source.
-    const props = new Map();
-    log.items.forEach((item, index) => {
-      const key = `${item.elementId}|${item.kind}|${item.name}|${item.bp || ''}`;
-      // A screen-size override may already exist in the source (the frame cannot know it), so its starting value is "unknown", never "empty".
-      const entry = props.get(key) || { elementId: item.elementId, kind: item.kind, name: item.name, bp: item.bp || null, original: item.bp && item.bp !== 'base' ? undefined : (item.prev ?? ''), saved: null, now: null };
-      if (index < log.savedAt) entry.saved = item.next;
-      if (index < log.at) entry.now = item.next;
-      props.set(key, entry);
-    });
-    const perElement = new Map();
-    props.forEach((entry) => {
-      const saved = entry.saved ?? entry.original;
-      const now = entry.now ?? entry.original;
-      if (saved === now) return;
-      const slot = `${entry.elementId}|${entry.bp || ''}`;
-      const bucket = perElement.get(slot) || { elementId: entry.elementId, bp: entry.bp, styles: {}, attrs: {} };
-      (entry.kind === 'style' ? bucket.styles : bucket.attrs)[entry.name] = now === '' || now === undefined ? null : (entry.kind !== 'style' && entry.name === 'src' ? (swapPaths.current.get(now) || pathInCode(now)) : now);
-      perElement.set(slot, bucket);
-    });
-    const ops = [];
-    perElement.forEach((bucket) => {
-      const ref = refs.current.get(bucket.elementId);
-      if (!ref) return;
-      if (Object.keys(bucket.styles).length) ops.push({ op: 'style', ref, styles: bucket.styles, ...(bucket.bp === 'base' ? { managed: true, breakpoint: 'desktop' } : bucket.bp ? { breakpoint: bucket.bp } : {}) });
-      if (Object.keys(bucket.attrs).length) ops.push({ op: 'attr', ref, attrs: bucket.attrs });
-    });
-    elementLinks.forEach((item) => ops.push({ op: 'link', ref: item.ref, url: item.url, newTab: item.newTab }));
-    queuedMoves.forEach((item) => ops.push({ op: item.op, ref: item.ref, anchor: item.anchor, placement: item.placement, ...(item.op === 'moveTo' ? { container: item.container } : {}) }));
-    // Deleted elements go last, the later ones of a repeated list first, so each one still points at the right item.
-    [...deletes].sort((x, y) => (y.ref.repeatIndex ?? 0) - (x.ref.repeatIndex ?? 0)).forEach((item) => ops.push({ op: 'delete', ref: item.ref }));
-    // Added texts and pictures are written last, in the order they were added.
-    inserts.forEach((item) => ops.push({ op: 'insert', ref: item.ref, kind: item.kind, text: item.text, src: item.src, alt: item.alt, placement: item.placement, compact: item.compact, style: item.style && Object.keys(item.style).length ? item.style : undefined }));
-    return ops;
-  }, [log, deletes, inserts, queuedMoves, elementLinks]);
+  const elementOps = useMemo(() => foldDraft({ log, refs: refs.current, toCode: (value) => swapPaths.current.get(value) || pathInCode(value), elementLinks, queuedMoves, deletes, inserts }), [log, deletes, inserts, queuedMoves, elementLinks]);
+  // What the save reads: always the newest of everything (the click handler's own copy can be one render behind a change that just arrived).
+  const latest = useRef({});
+  latest.current = { changed, links, elementOps, deletes, inserts, queuedMoves, elementLinks, log };
   const busyAny = saving || applying || running || working || refreshing;
-  const canSave = !saving && !applying && !running && !working && !refreshing && !busy.regenerate && !uploading && (changed.length > 0 || elementOps.length > 0 || links.length > 0 || bgPending !== null || prompt.trim().length > 0 || chosenPhotos.length > 0);
+  const canSave = !saving && !applying && !running && !working && !refreshing && !busy.regenerate && (changed.length > 0 || elementOps.length > 0 || links.length > 0 || bgPending !== null || prompt.trim().length > 0 || chosenPhotos.length > 0);
 
   const formatProblemError = (error) => {
     const errData = error?.response?.data?.error;
@@ -512,9 +473,19 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   };
 
   const post = (message) => toFrame(message);
-  const onStyle = (property, value, bpOverride) => post({ type: 'apply-visual-style', property, value, breakpoint: bpOverride || (device !== 'desktop' ? device : undefined) });
-  const onText = (text) => post({ type: 'apply-visual-text', text });
-  const onAttr = (attr, value) => { useVisualEditorStore.getState().updateElementAttribute(attr, value); post({ type: 'apply-visual-attribute', attr, value }); };
+  // Operation tracking. A change is only part of the draft once the preview has reported it back (sec-op), and a picture takes a moment to
+  // load before it is applied. Save waits for every one of these to finish, so it can never run ahead of a change the owner already made.
+  const tracker = useRef(null);
+  if (!tracker.current) tracker.current = createTracker({ extraBusy: () => useTemplateStudioStore.getState().uploads.some((item) => item.pageId === useTemplateStudioStore.getState().activePageId && (item.status === 'queued' || item.status === 'uploading')) });
+  const applied = (message) => { tracker.current.expectFrame(); post(message); };   // posted to the preview; running until it reports the change back
+  const ackFrame = () => tracker.current.ack();
+  const trackAsync = (task) => tracker.current.trackAsync(task);
+  const pendingOps = () => tracker.current.pending();
+  const settle = () => tracker.current.settle();
+  const onStyle = (property, value, bpOverride, elementId) => applied({ type: 'apply-visual-style', property, value, breakpoint: bpOverride || (device !== 'desktop' ? device : undefined), ...(elementId ? { elementId } : {}) });
+  const onText = (text, elementId) => applied({ type: 'apply-visual-text', text, ...(elementId ? { elementId } : {}) });
+  // `elementId` names the element the change is for: the preview applies it to THAT element, not to whatever is selected by the time it arrives.
+  const onAttr = (attr, value, elementId) => { useVisualEditorStore.getState().updateElementAttribute(attr, value); applied({ type: 'apply-visual-attribute', attr, value, ...(elementId ? { elementId } : {}) }); };
   const onSelect = (message) => post(message);
   // Words highlighted in a text being typed can be turned into a link (the link is written into the page's code with Save).
   const linkAddress = (raw) => {
@@ -692,21 +663,32 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     let saved = [];
     let shared = null;
     let opsSaved = 0;
+    // 1. Everything the owner started has to be finished and in the draft first (pictures being applied, changes on their way, uploads).
+    await settle();
+    // 2. The whole draft as it is NOW (never the copy the click handler happened to hold).
+    const draft = latest.current;
     const scope = isGlobal || acceptShared === 'items' ? 'all-instances' : 'single-instance';
     const shareOk = acceptShared === true || isGlobal;
-    const texts = sequenceSources(changed.map((item) => ({ id: item.id, oldText: item.old, newText: item.next, ...(item.source ? { source: rekey(item.source) } : {}) })));
-    const linkItems = links.map((link) => ({ text: changed.find((item) => item.id === link.id)?.next ?? link.old, part: link.part, partIndex: link.partIndex || 0, url: link.remove ? '' : link.url, newTab: Boolean(link.newTab), ...(link.source ? { source: link.source } : {}) }));
-    const ops = withOps ? [...elementOps, ...extra] : [];
+    const texts = sequenceSources(draft.changed.map((item) => ({ id: item.id, oldText: item.old, newText: item.next, ...(item.source ? { source: rekey(item.source) } : {}) })));
+    const linkItems = draft.links.map((link) => ({ text: draft.changed.find((item) => item.id === link.id)?.next ?? link.old, part: link.part, partIndex: link.partIndex || 0, url: link.remove ? '' : link.url, newTab: Boolean(link.newTab), ...(link.source ? { source: link.source } : {}) }));
+    const ops = withOps ? [...draft.elementOps, ...extra] : [];
+    // A change that cannot be tied to its place in the code blocks the save and says so: it is never left out quietly.
+    if (withOps && draft.elementOps.unplaced?.length) failed.push({ text: 'A change in the preview', reason: `${draft.elementOps.unplaced.length === 1 ? 'One change' : `${draft.elementOps.unplaced.length} changes`} (${draft.elementOps.unplaced.map((item) => item.what).filter(Boolean).slice(0, 3).join('; ') || 'style'}) could not be tied to its place in the website's code, so nothing was saved. Your changes are all still here. Undo that change, or reopen the section, then save again.` });
+    if (failed.length) return { saved, failed, opsSaved, shared };
     if (texts.length || ops.length || linkItems.length) {
       try {
         const res = await templateSiteService.editElements(activeSiteId, activePageId, { texts, ops, links: linkItems, acceptShared: shareOk, scope, ...(revisionRef.current !== null ? { expectedSourceRevision: revisionRef.current } : {}) });
         if (!res?.data?.success || res.data.verified === false || (res.data.changed === false && (ops.length || linkItems.length))) throw new Error('The server did not confirm that this change was saved.');
         if (res.data.sourceRevision !== undefined) revisionRef.current = res.data.sourceRevision;
-        saved = changed;
+        saved = draft.changed;
         opsSaved = ops.length + linkItems.length;
-        const upTo = log.at;
-        setLog((current) => ({ ...current, savedAt: Math.min(upTo, current.items.length) }));
-        setDeletes([]); setInserts([]); setQueuedMoves([]); setMoves({ past: [], future: [] }); setLinks([]); setElementLinks([]);
+        // Only what was in this request is marked saved. Whatever was changed while it was on its way stays in the draft.
+        const upTo = draft.log.at;
+        setLog((current) => ({ ...current, savedAt: Math.max(current.savedAt, Math.min(upTo, current.items.length)) }));
+        const gone = (list, sent) => list.filter((item) => !sent.includes(item));
+        setDeletes((list) => gone(list, draft.deletes)); setInserts((list) => list.filter((item) => !draft.inserts.some((sent) => sent.id === item.id))); setQueuedMoves((list) => gone(list, draft.queuedMoves));
+        setLinks((list) => gone(list, draft.links)); setElementLinks((list) => gone(list, draft.elementLinks));
+        setMoves({ past: [], future: [] });
         commitSavedEdits(saved);
         useTemplateStudioStore.setState((state) => ({ previewKey: state.previewKey + 1 }));
         useTemplateStudioStore.getState().loadRevisions?.(activePageId);
@@ -716,6 +698,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
         if (!shared) {
           const item = error?.response?.data?.error?.details?.item;
           if (item?.kind === 'text') failed.push({ id: item.id, text: item.text, next: item.next, ...formatProblemError(error) });
+          else if (item?.kind === 'op') failed.push({ text: `Change ${item.index + 1} of ${ops.length} (${item.op}${item.tag ? ` on <${item.tag}>` : ''})`, ...formatProblemError(error), conflict: error?.response?.status === 409 && error?.response?.data?.error?.code === 'STALE_REVISION' });
           else failed.push({ text: item?.kind === 'link' ? 'Link' : 'Your changes', ...reason(error, 'The changes could not be saved. Nothing was changed; they are all still here, so you can try again.'), conflict: error?.response?.status === 409 && error?.response?.data?.error?.code === 'STALE_REVISION' });
         }
       }
@@ -812,17 +795,21 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     } catch { return fallback; /* the library file could not be read: the website's own address is used */ }
   };
   const swapTo = async (image) => {
-    if (!selected || busyAny) return;
-    const current = selected.attributes?.src || '';
-    const prefix = /^(.*\/api\/preview-assets\/[a-f0-9]+)\//i.exec(current)?.[1] || '';
-    // A library picture's path already starts with a slash ("/assets/images/x.png"): exactly one slash goes in front, never "//".
-    const path = codePathOfImage(image);
-    const shown = await shownLibraryImage(image, `${prefix}${path}`);
-    swapPaths.current.set(shown, path);
-    onAttr('src', shown);
-    // The picture's own description goes with it, so the alt text is never left describing the previous picture.
-    const alt = String(image.alt || image.name || '').trim();
-    if (alt) onAttr('alt', alt);
+    // The element is fixed NOW. The picture then takes a moment to load; whatever is selected meanwhile, this picture goes to this element.
+    const target = selected;
+    if (!target?.elementId) return;
+    await trackAsync(async () => {
+      const current = target.attributes?.src || '';
+      const prefix = /^(.*\/api\/preview-assets\/[a-f0-9]+)\//i.exec(current)?.[1] || '';
+      // A library picture's path already starts with a slash ("/assets/images/x.png"): exactly one slash goes in front, never "//".
+      const path = codePathOfImage(image);
+      const shown = await shownLibraryImage(image, `${prefix}${path}`);
+      swapPaths.current.set(shown, path);
+      onAttr('src', shown, target.elementId);
+      // The picture's own description goes with it, so the alt text is never left describing the previous picture.
+      const alt = String(image.alt || image.name || '').trim();
+      if (alt) onAttr('alt', alt, target.elementId);
+    });
   };
   const actions = {
     onSelectParent: () => onSelect({ type: 'select-parent-element' }),
@@ -915,7 +902,8 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const manualSummary = () => {
     const where = (ref) => `<${ref?.tag || 'element'}>${ref?.line ? ` at line ${ref.line}` : ''}`;
     const lines = [];
-    elementOps.forEach((op) => {
+    const draft = latest.current;
+    draft.elementOps.forEach((op) => {
       if (op.op === 'style') lines.push(`${where(op.ref)} style ${Object.entries(op.styles || {}).map(([name, value]) => `${name}: ${value === null ? '(removed)' : value}`).join('; ')}${op.breakpoint ? ` (${op.breakpoint})` : ''}`);
       else if (op.op === 'attr') lines.push(`${where(op.ref)} ${Object.entries(op.attrs || {}).map(([name, value]) => `${name}=${value === null ? '(removed)' : String(value).slice(0, 80)}`).join(', ')}`);
       else if (op.op === 'link') lines.push(`${where(op.ref)} ${op.url ? `linked to ${op.url}` : 'link removed'}`);
@@ -923,16 +911,18 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       else if (op.op === 'insert') lines.push(`a new ${op.kind || 'element'} added ${op.placement || 'after'} ${where(op.ref)}`);
       else if (['reorder', 'moveTo', 'move', 'duplicate'].includes(op.op)) lines.push(`${where(op.ref)} ${op.op === 'duplicate' ? 'copied' : 'moved'}`);
     });
-    links.forEach((link) => lines.push(`the words "${(link.part || link.old || '').slice(0, 40)}" ${link.remove ? 'unlinked' : `linked to ${link.url}`}`));
+    draft.links.forEach((link) => lines.push(`the words "${(link.part || link.old || '').slice(0, 40)}" ${link.remove ? 'unlinked' : `linked to ${link.url}`}`));
     if (bgPending !== null) lines.push(bgPending.length ? `the section background set (${bgPending.length} item${bgPending.length === 1 ? '' : 's'})` : 'the section background removed');
     return lines.length ? `${lines.slice(0, 14).map((line) => `- ${line}`).join('\n')}${lines.length > 14 ? `\n- …and ${lines.length - 14} more` : ''}` : '';
   };
 
   const save = async (acceptShared = false) => {
-    if (!canSave) return;
-    const handMade = manualSummary();
+    // Pressing Save right after a change still saves it: the change may be a moment from reaching the draft, so Save waits for it.
+    if (!canSave && !pendingOps()) return;
     setSaving(true);
     setProblems([]);
+    await settle();
+    const handMade = manualSummary();
     const { saved, failed, opsSaved, shared } = await persistManual({ acceptShared });
     if (shared) { setSaving(false); setSharedAsk({ files: shared, retry: () => save(retryFlag(shared)) }); return; }
     let started = true;
@@ -1163,7 +1153,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
             <button type="button" onClick={() => setInsertPicker(true)} disabled={busyAny} title="Add a picture next to the selected element, or inside the selected container" className={`inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium ${ink} hover:bg-[#EAE5D9] disabled:opacity-40`}><ImagePlus className="h-4 w-4" />Image</button>
           </div>
           {applying ? <GhostButton onClick={cancelJob} disabled={job?.status === 'committing'}>Stop</GhostButton> : <GhostButton onClick={requestClose} disabled={saving || working}>{updated && saveState === 'saved' ? 'Close' : 'Cancel'}</GhostButton>}
-          <PrimaryButton onClick={() => (canSave ? save() : onClose())} disabled={saving || applying || running || working || refreshing || busy.regenerate || uploading}>{saving ? <Spinner /> : null}Save</PrimaryButton>
+          <PrimaryButton onClick={() => (canSave || pendingOps() ? save() : onClose())} disabled={saving || applying || running || working || refreshing || busy.regenerate}>{saving ? <Spinner /> : null}Save</PrimaryButton>
           <button type="button" onClick={() => setShowPanel((open) => !open)} aria-label="Toggle the side panel" aria-pressed={showPanel} title="Show or hide the side panel" className={`rounded-md border ${line} p-2 ${showPanel ? 'bg-[#EAE5D9]' : 'bg-white'} ${ink} hover:bg-[#EAE5D9]`}><SlidersHorizontal className="h-4 w-4" /></button>
         </div>
 
