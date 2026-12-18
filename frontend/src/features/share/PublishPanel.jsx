@@ -182,10 +182,12 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
       {/* Status */}
       <div className="rounded-xl border border-[#DDE2E5] bg-white p-3.5 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className={`w-3 h-3 rounded-full shrink-0 ${
+          <div className={`relative w-3 h-3 rounded-full shrink-0 ${
             isPublishing ? 'bg-amber-500 ring-4 ring-amber-100 animate-pulse'
-              : reachable ? 'bg-emerald-500 ring-4 ring-emerald-100' : waitingForDomain || unreachable ? 'bg-amber-400 ring-4 ring-amber-100' : 'bg-zinc-300'
-          }`} />
+              : reachable ? 'bg-emerald-500' : waitingForDomain || unreachable ? 'bg-amber-400 ring-4 ring-amber-100' : 'bg-zinc-300'
+          }`}>
+            {reachable && !isPublishing ? <span className="absolute inset-0 rounded-full bg-emerald-500 opacity-75 animate-ping" /> : null}
+          </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-xs font-semibold text-[#111827]">Publishing Status:</span>
@@ -195,6 +197,12 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
                   : waitingForDomain || unreachable ? 'bg-amber-50 text-amber-700 border border-amber-200'
                   : 'bg-zinc-100 text-zinc-600 border border-zinc-200'
               }`}>
+                {reachable && !isPublishing && !loading ? (
+                  <span className="relative mr-1.5 inline-flex h-2 w-2 align-middle">
+                    <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-500 opacity-75 animate-ping" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                  </span>
+                ) : null}
                 {loading ? 'Checking...' : isPublishing ? 'Publishing' : reachable ? 'Published' : waitingForDomain ? 'Waiting for your domain' : unreachable ? 'Built, not reachable yet' : 'Not Published'}
               </span>
             </div>
@@ -278,8 +286,8 @@ export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = fals
         </div>
       )}
 
-      {/* Live URL (an address that does not open is not shown at all) */}
-      {isLive && liveUrl && deployment?.publicCheck?.ok !== false && (
+      {/* Live URL (an address that does not open is not shown at all, and none is shown while a deployment is still running) */}
+      {!isPublishing && isLive && liveUrl && deployment?.publicCheck?.ok !== false && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
           <label className="block text-[11px] font-mono font-bold uppercase text-emerald-700/70 mb-1.5">Live URL</label>
           <div className="flex items-center justify-between gap-2 bg-white rounded-lg border border-emerald-200 px-3 py-2">
