@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Globe, UploadCloud, Check, X, RotateCcw, AlertCircle, ImageOff, Sparkles, SplitSquareHorizontal, MapPin, ChevronDown, Film } from 'lucide-react';
 import { useTemplateStudioStore, MEDIA_TYPES, DOCUMENT_TYPES, MAX_ATTACH } from '../../store/templateStudioStore';
 import { ConfirmModal, Spinner, Skeleton, IconButton, inputClass, ink, muted, line } from './ui';
-import { pagePhotos, imageFilesOf, isRetryable } from './panelLogic';
+import { pagePhotos, imageFilesOf, isRetryable, studioMayTakePaste } from './panelLogic';
 import { useImageSrc, formatBytes, dimensionsOf } from './imageUtils';
 import ImageViewer from './ImageViewer';
 import Dropdown from './Dropdown';
@@ -166,7 +166,7 @@ export default function ImageLibrary({ disabled = false }) {
   // A picture copied in another tab (Google Images: "Copy image") is pasted anywhere in the studio; a copied picture address works too.
   useEffect(() => {
     const onPaste = (event) => {
-      if (disabled || event.defaultPrevented || /^(INPUT|TEXTAREA)$/.test(event.target?.tagName) || event.target?.isContentEditable) return;
+      if (disabled || !studioMayTakePaste(event)) return;
       const files = imageFilesOf(event.clipboardData?.files, { video: true });
       if (files.length) { event.preventDefault(); uploadFiles(files, { autoPlace: true }); return; }
       const text = event.clipboardData?.getData('text/plain') || '';

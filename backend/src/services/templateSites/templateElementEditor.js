@@ -593,6 +593,14 @@ function attributeEdits(ctx, plan, params) {
     if (!ATTRIBUTES.has(name)) throw new ValidationError(`The attribute “${String(name).slice(0, 40)}” cannot be changed here.`);
     const attr = opening.attributes.find((item) => item.type === 'JSXAttribute' && item.name.name === name);
     const remove = raw === null || raw === '';
+    // A picture inside <picture>: its <source> variants would still win over the new <img src>, so they name the new picture too.
+    if (name === 'src' && !remove && jsxName(opening.name) === 'img') {
+      const picture = [...(plan.parents || [])].reverse().find((parent) => parent.type === 'JSXElement' && jsxName(parent.openingElement.name) === 'picture');
+      (picture?.children || []).filter((child) => child.type === 'JSXElement' && jsxName(child.openingElement.name) === 'source').forEach((source) => {
+        const set = source.openingElement.attributes.find((item) => item.type === 'JSXAttribute' && (item.name.name === 'srcSet' || item.name.name === 'srcset'));
+        if (set?.value && isLiteralValue(set.value)) edits.push({ start: set.value.start, end: set.value.end, text: attributeValue(raw) });
+      });
+    }
     if (attr) {
       const value = attr.value;
       if (!isLiteralValue(value)) {

@@ -130,6 +130,10 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
   const youtube = parseYouTubeUrl(ytUrl);
   const fromPath = pathInCode(target.src);
   const library = (images || []).filter((image) => (videoOk || image.kind !== 'video') && !image.deletedAt);
+  const [libraryQuery, setLibraryQuery] = useState('');
+  const [unusedOnly, setUnusedOnly] = useState(false);
+  const needle = libraryQuery.trim().toLowerCase();
+  const visible = library.filter((image) => (!needle || [image.name, image.alt, image.caption, ...(image.tags || [])].some((text) => String(text || '').toLowerCase().includes(needle))) && (!unusedOnly || !(image.usedOn || []).length));
   const isChosen = (id) => (many ? chosenIds.includes(id) : chosenId === id);
   const choose = (id) => { if (many) setChosenIds((list) => (list.includes(id) ? list.filter((item) => item !== id) : [...list, id])); else setChosenId(id); };
   const chosen = library.find((image) => image.id === chosenId) || null;
@@ -196,6 +200,8 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
   // A picture address (copied from Google Images, for example) is fetched into the library and selected.
   const [address, setAddress] = useState('');
   const [fetching, setFetching] = useState(false);
+  const [sharedAsk, setSharedAsk] = useState(null);     // the picture belongs to something used in several places: ask before changing all of them
+  const [globalOffer, setGlobalOffer] = useState(false); // the element could not be replaced: offer the explicit "everywhere this picture is used"
   const [candidates, setCandidates] = useState([]);   // pictures found on a web page the owner pasted instead of a picture address
   const [imported, setImported] = useState(null);     // the picture just fetched from an address, shown before it is confirmed
   const looksLikeAddress = (text) => /^(https?:\/\/|data:image\/|\/\/)\S+$/i.test(text);
@@ -315,7 +321,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
     await putBehindSection(media);
   };
 
-  const apply = async () => {
+  const apply = async ({ everywhere = false, sharedOk = false } = {}) => {
     if (background) {
       const picked = chosenIds.map((id) => library.find((image) => image.id === id)).filter(Boolean).map((image) => ({ ...image, overlay }));
       if (!picked.length || busy) return;
@@ -367,9 +373,21 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
     }
     setError(null); setApplying(true);
     try {
-      await templateSiteService.swapImage(siteId, fromPath, chosenId);
-      // The website uses the enhanced version of the chosen picture (the original stays in the library).
-      if (picked?.version === 'enhanced') await templateSiteService.chooseEnhancement(siteId, chosenId, 'enhanced');
+      if (target.ref && activePageId && !everywhere) {
+        // The element that was clicked is replaced, found by its place in the code: pictures that are not written as a plain address (a
+        // background, a <picture>, a field of a list item) work the same, and another place using the same picture is left alone.
+        const imageId = picked?.version === 'enhanced' && picked.enhancement?.enhancedId ? picked.enhancement.enhancedId : chosenId;
+        try { await templateSiteService.replacePicture(siteId, activePageId, { ref: target.ref, imageId, kind: target.kind || 'auto', ...(sharedOk ? { acceptShared: true } : {}) }); }
+        catch (failure) {
+          const code = failure?.response?.data?.error?.code;
+          if (code === 'SHARED_COMPONENT' || code === 'SHARED_TEMPLATE') { setApplying(false); setSharedAsk(apiMessage(failure, 'This picture is part of something used in several places.')); return; }
+          setApplying(false); setError(`${apiMessage(failure, 'The picture could not be changed.')}`); setGlobalOffer(true); return;
+        }
+      } else {
+        await templateSiteService.swapImage(siteId, fromPath, chosenId);
+        // The website uses the enhanced version of the chosen picture (the original stays in the library).
+        if (picked?.version === 'enhanced') await templateSiteService.chooseEnhancement(siteId, chosenId, 'enhanced');
+      }
       useTemplateStudioStore.setState((state) => ({ previewKey: state.previewKey + 1 }));
       loadImages();
       flash('success', 'The picture was changed.');
@@ -511,13 +529,16 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
           {background ? promptBar : null}
           <div>
             <p className={`mb-1 text-[11px] font-medium uppercase tracking-wide ${muted}`}>{many ? 'Or choose from your library (pick one or several)' : 'Or choose from your library'}</p>
-            {!imagesLoaded ? <Skeleton className="h-16 w-full" /> : library.length ? (
+            {!imagesLoaded ? <Skeleton className="h-16 w-full" /> : library.length ? (<>
+              <div className="mb-1.5 flex items-center gap-2"><input type="search" value={libraryQuery} onChange={(event) => setLibraryQuery(event.target.value)} placeholder="Search your pictures" aria-label="Search the library" className="min-w-0 flex-1 rounded-md border border-[#E2DCCF] bg-white px-2 py-1 text-xs focus:border-[#5E7B5F] focus:outline-none" /><label className={`flex shrink-0 items-center gap-1 text-[11px] ${muted}`}><input type="checkbox" checked={unusedOnly} onChange={(event) => setUnusedOnly(event.target.checked)} className="accent-[#5E7B5F]" />Not used yet</label></div>
+              {!visible.length ? <p className={`text-xs ${muted}`}>No picture matches.</p> : null}
               <div className="grid max-h-56 grid-cols-4 gap-2 overflow-y-auto pr-1 sm:grid-cols-5">
-                {library.map((image) => (
+                {visible.map((image) => (
                   <div key={image.id} className="group relative">
                     <button type="button" disabled={busy} onClick={() => choose(image.id)} aria-pressed={isChosen(image.id)} title={image.name}
                       className={`relative block aspect-square w-full overflow-hidden rounded border-2 ${isChosen(image.id) ? 'border-[#5E7B5F]' : 'border-transparent hover:border-[#B9B2A2]'}`}>
                       <Thumb siteId={siteId} image={image} />
+                      {(image.usedOn || []).length ? <span className="absolute bottom-1 left-1 rounded bg-black/60 px-1 text-[9px] text-white" title="Used on this website">in use</span> : null}
                       {isChosen(image.id) ? <span className="absolute left-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-[#5E7B5F] text-white"><Check className="h-3 w-3" /></span> : null}
                     </button>
                     <button type="button" disabled={busy} aria-label={`Delete ${image.name} from the library`} title="Delete from the library" onClick={() => setDeleting(image)}
@@ -525,11 +546,12 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
                   </div>
                 ))}
               </div>
-            ) : <p className={`text-xs ${muted}`}>No pictures yet. Upload one above.</p>}
+            </>) : <p className={`text-xs ${muted}`}>No pictures yet. Upload one above.</p>}
           </div>
           <p className={`text-[11px] ${muted}`}>{background ? 'The files are saved to your site\'s storage and placed behind this section right away, with no AI. With several, each one fades into the next.' : chosenIsVideo ? (onVideo ? 'The video is saved to your site\'s storage. It plays behind this section when you press Apply background. The picture itself stays as it is.' : 'The video is saved to your site\'s storage and the AI plays it behind this section (about 2 minutes). The picture itself stays as it is.') : 'The new picture is saved to your site\'s storage and replaces this one everywhere it is used on the website.'}</p>
           {background && chosenIds.length ? overlayPicker : null}
           {error ? <p role="alert" className="text-xs text-[#A4493A]">{error}</p> : null}
+          {globalOffer && !busy ? <p className={`text-[11px] ${muted}`}>Only this one picture was tried. <button type="button" className="font-medium text-[#5E7B5F] underline underline-offset-2" onClick={() => { setGlobalOffer(false); apply({ everywhere: true }); }}>Replace it everywhere this picture is used</button> (every place that shows the same picture changes).</p> : null}
           {candidates.length ? (
             <div className="flex flex-wrap gap-2">
               {candidates.map((url) => (
@@ -546,6 +568,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
           </>)}
         </div>
       </div>
+      <ConfirmModal open={Boolean(sharedAsk)} zClass="z-[100]" title="Change it everywhere it is used?" confirmLabel="Change everywhere" message={`${sharedAsk || ''} Changing it changes every place that uses it.`} onClose={() => setSharedAsk(null)} onConfirm={() => { setSharedAsk(null); apply({ sharedOk: true }); }} />
       <ConfirmModal open={Boolean(deleting)} danger busy={deleteBusy} zClass="z-[100]" title={deleting?.kind === 'video' ? 'Delete this video?' : 'Delete this picture?'} confirmLabel="Delete"
         message={deleting ? <>“{deleting.name}” will be removed from your library. Pages that already show it keep it until you change them. This cannot be undone.</> : ''}
         onClose={() => { if (!deleteBusy) setDeleting(null); }}

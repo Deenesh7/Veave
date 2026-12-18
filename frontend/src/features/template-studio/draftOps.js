@@ -27,7 +27,12 @@ export function foldDraft({ log, refs, toCode = (value) => value, elementLinks =
     if (saved === now) return;
     const slot = `${entry.elementId}|${entry.bp || ''}`;
     const bucket = perElement.get(slot) || { elementId: entry.elementId, bp: entry.bp, styles: {}, attrs: {} };
-    (entry.kind === 'style' ? bucket.styles : bucket.attrs)[entry.name] = now === '' || now === undefined ? null : (entry.kind !== 'style' && entry.name === 'src' ? toCode(now) : now);
+    const value = now === '' || now === undefined ? null
+      : entry.kind !== 'style' && (entry.name === 'src' || entry.name === 'srcset' || entry.name === 'srcSet') ? toCode(now)
+        // A background picture: the address inside url(...) is the one the preview shows; the code names the library file.
+        : entry.kind === 'style' && entry.name === 'backgroundImage' ? String(now).replace(/url\(\s*(["']?)([^"')]+)\1\s*\)/g, (all, quote, address) => `url("${toCode(address)}")`)
+          : now;
+    (entry.kind === 'style' ? bucket.styles : bucket.attrs)[entry.kind !== 'style' && entry.name === 'srcset' ? 'srcSet' : entry.name] = value;
     perElement.set(slot, bucket);
   });
   const ops = [];

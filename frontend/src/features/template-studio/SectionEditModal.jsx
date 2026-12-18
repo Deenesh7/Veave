@@ -796,12 +796,15 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       return await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsDataURL(res.data); });
     } catch { return fallback; /* the library file could not be read: the website's own address is used */ }
   };
+  // ONE way to replace any picture of the section: an <img> (and the <source> variants of a <picture>) gets a new src, an element drawn with
+  // a CSS background gets a new background-image. Both go through the same draft, Save and history as every other change.
   const swapTo = async (image) => {
     // The element is fixed NOW. The picture then takes a moment to load; whatever is selected meanwhile, this picture goes to this element.
     const target = selected;
     if (!target?.elementId) return;
-    // Only the picture itself can be replaced: a shade layer, a link or a card around it would get a stray src attribute and the real picture would not change.
-    if (target.tagName !== 'img') { flash('error', 'Select the picture itself (use "select inside" on the card), then replace it.'); return; }
+    const isBackground = target.tagName !== 'img' && Boolean(target.hasBackground);
+    // Only a picture can be replaced: a shade layer, a link or a card around it would get a stray attribute and the real picture would not change.
+    if (target.tagName !== 'img' && !isBackground) { flash('error', 'Select the picture itself (use "select inside" on the card), then replace it.'); return; }
     await trackAsync(async () => {
       const current = target.attributes?.src || '';
       const prefix = /^(.*\/api\/preview-assets\/[a-f0-9]+)\//i.exec(current)?.[1] || '';
@@ -809,6 +812,14 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       const path = codePathOfImage(image);
       const shown = await shownLibraryImage(image, `${prefix}${path}`);
       swapPaths.current.set(shown, path);
+      if (isBackground) {
+        onStyle('backgroundImage', `url("${shown}")`, undefined, target.elementId);
+        const key = `${target.elementId}|backgroundImage|url("${shown}")`;
+        const started = Date.now();
+        while (!seenOps.current.has(key) && Date.now() - started < 3000) await new Promise((resolve) => setTimeout(resolve, 25));
+        if (!seenOps.current.has(key)) flash('error', 'The background picture could not be put into the page. Nothing was changed: select it and try again.');
+        return;
+      }
       onAttr('src', shown, target.elementId);
       // The description follows only once the preview confirmed the picture: a description alone must never be saved without its picture.
       const key = `${target.elementId}|src|${shown}`;
@@ -1184,7 +1195,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
                   <div className="pointer-events-none absolute z-20" style={{ top: selected.rect.top >= 60 ? selected.rect.top - 56 : selected.rect.top + selected.rect.height + 14, left: Math.max(4, Math.min(selected.rect.left, 400)) }}>
                     <div className="pointer-events-auto"><TextToolbar element={selected} onStyle={onStyle} onDelete={actions.onDelete} canDelete={Boolean(caps?.canDelete) && !capsLoading} disabled={busyAny} linkPart={linkSel?.part || ''} linkHref={linkSel?.inLink ? linkSel.href : null} linkNewTab={Boolean(linkSel?.newTab)} linkReady={Boolean(linkSel)} onLinkOpen={onLinkOpen} onLink={applyTextLink} /></div>
                   </div>
-                ) : selected.tagName === 'img' ? (
+                ) : (selected.tagName === 'img' || selected.hasBackground) ? (
                   <div className="pointer-events-none absolute z-20" style={{ top: selected.rect.top >= 60 ? selected.rect.top - 56 : selected.rect.top + 14, left: Math.max(4, selected.rect.left) }}>
                     <div className="pointer-events-auto"><ImageToolbar element={selected} onElementLink={onElementLink} onStyle={onStyle} onSwap={swapTo} onReplace={() => setSwapPicker(true)} onDelete={actions.onDelete} canDelete={Boolean(caps?.canDelete) && !capsLoading} disabled={busyAny} /></div>
                   </div>

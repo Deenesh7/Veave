@@ -756,6 +756,19 @@ export function sectionVisualScript() {
     }
     return null;
   }
+  // A picture drawn as a CSS background: the address inside url(...) of the element's own background-image (gradients do not count).
+  function bgUrlOf(el) { try { var m = /url\(\s*["']?([^"')]+)["']?\s*\)/.exec(getComputedStyle(el).backgroundImage || ''); return m && !/^data:image\/svg/.test(m[1]) ? m[1] : ''; } catch (err) { return ''; } }
+  function isPicture(el) { return !!el && (el.tagName === 'IMG' || !!bgUrlOf(el)); }
+  // A shade or gradient laid over a picture (an empty, absolutely placed box) takes the click away from it: the picture beneath is what was meant.
+  function isOverlay(el) {
+    if (!el || el.tagName === 'IMG' || (el.textContent || '').trim() || el.querySelector('img,video,svg,input,button,a,picture')) return false;
+    var cs = getComputedStyle(el); return (cs.position === 'absolute' || cs.position === 'fixed') && !bgUrlOf(el);
+  }
+  function pictureBeneath(x, y) {
+    var stack = document.elementsFromPoint(x, y);
+    for (var i = 0; i < stack.length; i += 1) { var n = stack[i]; if (n.closest && n.closest('[data-studio-ui]')) continue; var c = pick(n); if (c && isPicture(c)) return c; }
+    return null;
+  }
   function chain(el) { var out = []; for (var n = el; n && n !== root; n = n.parentElement) { if (srcOf(n)) out.unshift(n); } return out; }
   function vid(el) { if (!el.getAttribute('data-studio-vid')) el.setAttribute('data-studio-vid', 'v' + (++nextId)); return el.getAttribute('data-studio-vid'); }
   function byVid(id) { return id ? root.querySelector('[data-studio-vid="' + id + '"]') : null; }
@@ -835,9 +848,9 @@ export function sectionVisualScript() {
       additive: !!window.__studioAdd, tagName: tag, text: norm(el.textContent).slice(0, 600), className: cls, id: el.id || '', elementId: vid(el),
       selector: tag + (el.id ? '#' + el.id : (cls ? '.' + cls.split(' ')[0] : '')), elementPath: path,
       size: { width: Math.round(r.width), height: Math.round(r.height) }, rect: r,
-      isImage: tag === 'img' || !!(img && tag === 'img'), isLink: (!!anchor && !el.hasAttribute('data-studio-link-removed')) || el.hasAttribute('data-studio-link'), leafText: leaf && !!norm(el.textContent),
+      isImage: tag === 'img' || !!(img && tag === 'img'), hasBackground: tag !== 'img' && !!bgUrlOf(el), backgroundUrl: tag !== 'img' ? bgUrlOf(el) : '', inPicture: !!(el.closest && el.closest('picture')), isLink: (!!anchor && !el.hasAttribute('data-studio-link-removed')) || el.hasAttribute('data-studio-link'), leafText: leaf && !!norm(el.textContent),
       childCount: el.children.length, childList: kids.slice(0, 16).map(function (c, i) { return { index: Array.prototype.indexOf.call(el.children, c), tag: c.tagName.toLowerCase(), label: norm(c.textContent).slice(0, 24) }; }),
-      attributes: { src: (el.getAttribute('src') || (img && img.getAttribute('src')) || ''), alt: (el.getAttribute('alt') || ''), href: el.hasAttribute('data-studio-link-removed') ? '' : el.getAttribute('data-studio-link') || (anchor && anchor.getAttribute('href')) || '', linkNewTab: el.hasAttribute('data-studio-link') ? el.getAttribute('data-studio-link-tab') === '1' : !!anchor && anchor.getAttribute('target') === '_blank', placeholder: el.getAttribute('placeholder') || '', title: el.getAttribute('title') || '' },
+      attributes: { src: (el.getAttribute('src') || (img && img.getAttribute('src')) || (tag !== 'img' ? bgUrlOf(el) : '') || ''), alt: (el.getAttribute('alt') || ''), href: el.hasAttribute('data-studio-link-removed') ? '' : el.getAttribute('data-studio-link') || (anchor && anchor.getAttribute('href')) || '', linkNewTab: el.hasAttribute('data-studio-link') ? el.getAttribute('data-studio-link-tab') === '1' : !!anchor && anchor.getAttribute('target') === '_blank', placeholder: el.getAttribute('placeholder') || '', title: el.getAttribute('title') || '' },
       imageInfo: img ? { width: img.naturalWidth || 0, height: img.naturalHeight || 0, renderedWidth: Math.round(img.getBoundingClientRect().width), renderedHeight: Math.round(img.getBoundingClientRect().height) } : undefined,
       sourceFile: s.file, sourceLine: s.line, sourceColumn: s.column, sourceExact: true, sourceComponent: '<' + tag + ' />',
       ref: refOf(el),
@@ -950,7 +963,12 @@ export function sectionVisualScript() {
   function setAttr(el, name, value, silent) {
     var prev = el.getAttribute(name);
     if (value === null || value === undefined || value === '') el.removeAttribute(name); else el.setAttribute(name, String(value));
-    if (name === 'src' && el.tagName === 'IMG') { el.removeAttribute('srcset'); }
+    if (name === 'src' && el.tagName === 'IMG') {
+      el.removeAttribute('srcset');
+      // Inside <picture> the <source> variants would still win: they show (and are saved as) the new picture too.
+      var pic = el.closest ? el.closest('picture') : null;
+      if (pic && value) Array.prototype.forEach.call(pic.querySelectorAll('source'), function (src) { src.setAttribute('srcset', String(value)); if (!silent && srcOf(src)) window.parent.postMessage({ type: 'sec-op', kind: 'attr', elementId: vid(src), ref: refOf(src), attr: 'srcset', prev: '', next: String(value) }, '*'); });
+    }
     if (!silent) window.parent.postMessage({ type: 'sec-op', kind: 'attr', elementId: vid(el), ref: srcOf(el) ? refOf(el) : undefined, attr: name, prev: prev === null ? '' : prev, next: value === undefined || value === null ? '' : String(value) }, '*');
   }
 
@@ -1497,6 +1515,7 @@ export function sectionVisualScript() {
     if (typing) typing.blur();
     var grip = t && t.closest ? t.closest('#studio-vsel') : null;
     var hit = pick(t);
+    if (hit && !grip && isOverlay(hit)) { var beneath = pictureBeneath(e.clientX, e.clientY); if (beneath) hit = beneath; }
     var el = grip && sel ? sel : hit;
     if (el && e.altKey && !grip) { var up = chain(el); if (up.length > 1) el = up[up.length - 2]; }
     // What is pressed is what moves: a text or picture inside a box moves on its own. The box itself is moved by its own empty area or

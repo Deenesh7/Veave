@@ -377,3 +377,19 @@ export const movePending = (inserts, pendId, ref, placement) => inserts.map((ite
  * browser as another website's address.
  */
 export const codePathOfImage = (image) => `/${String(image?.path || '').replace(/^\/+/, '').replace(/^public\//, '').replace(/^\/+/, '')}`;
+
+
+/**
+ * Whether the studio's own page-wide paste handler (a picture or a picture address pasted anywhere in the studio is added to the page)
+ * may act on this paste. It must not while a window is open: that window (Replace this picture, a link box, the AI box) owns what is
+ * pasted. Before, pasting into the Replace window also added the picture to the page behind it and had the AI place it there, and the
+ * window itself never received it.
+ */
+export function studioMayTakePaste(event, doc = typeof document !== 'undefined' ? document : null) {
+  if (!event || event.defaultPrevented) return false;
+  const target = event.target;
+  if (/^(INPUT|TEXTAREA)$/.test(target?.tagName || '') || target?.isContentEditable) return false;
+  if (target?.closest && target.closest('[role="dialog"]')) return false;
+  if (doc?.querySelector && doc.querySelector('[role="dialog"][aria-modal="true"]')) return false;
+  return true;
+}

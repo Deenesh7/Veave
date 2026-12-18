@@ -101,6 +101,7 @@ sites.post('/:siteId/pages/:pageId/revisions/:number/restore-section', controlle
 
 sites.get('/:siteId/pages/:pageId/revisions/:number/preview', controller.previewRevision);
 
+sites.post('/:siteId/pages/:pageId/replace-picture', controller.replacePicture);
 sites.post('/:siteId/uploads', uploadLimiter, singleMedia, controller.uploadPhoto);
 sites.post('/:siteId/uploads/from-url', uploadLimiter, controller.uploadPhotoFromUrl);
 sites.post('/:siteId/uploads/from-drive', uploadLimiter, controller.uploadPhotoFromDrive);

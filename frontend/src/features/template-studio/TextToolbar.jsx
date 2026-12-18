@@ -90,6 +90,7 @@ export function ImageToolbar({ element, onStyle, onSwap, onReplace = null, onDel
   useEffect(() => { if (!imagesLoaded) useTemplateStudioStore.getState().loadImages(); }, [imagesLoaded]);
   const library = (images || []).filter((image) => image.kind !== 'video' && !image.deletedAt);
   const currentPath = pathInCode(element.attributes?.src);
+  const background = element.tagName !== 'img' && Boolean(element.hasBackground);   // a picture drawn as a CSS background: fit is background-size
   const { updateElementStyle } = useVisualEditorStore();
   const styles = element.computedStyles || {};
   const set = (prop, value) => { updateElementStyle(prop, value); onStyle(prop, value); };
@@ -101,7 +102,7 @@ export function ImageToolbar({ element, onStyle, onSwap, onReplace = null, onDel
       <button type="button" disabled={disabled} aria-expanded={onReplace ? undefined : picking} onClick={() => (onReplace ? onReplace() : setPicking((open) => !open))} className={`inline-flex h-8 items-center gap-2 rounded-md px-2.5 text-sm hover:bg-white/10 disabled:opacity-40 ${picking ? 'bg-white !text-zinc-900 hover:!bg-white' : 'text-zinc-100'}`}><ImagePlus className="h-4 w-4" />Replace</button>
       <span className="mx-1 h-5 w-px bg-white/15" />
       {[['contain', 'Fit', Minimize2], ['cover', 'Fill', Maximize2]].map(([mode, label, Icon]) => (
-        <button key={mode} type="button" disabled={disabled} onClick={() => set('objectFit', mode)} aria-pressed={(styles.objectFit || 'fill') === mode} className={`inline-flex h-8 items-center gap-2 rounded-md px-2.5 text-sm text-zinc-100 hover:bg-white/10 disabled:opacity-40 ${(styles.objectFit || 'fill') === mode ? 'bg-white/15' : ''}`}><Icon className="h-4 w-4" />{label}</button>
+        <button key={mode} type="button" disabled={disabled} onClick={() => set(background ? 'backgroundSize' : 'objectFit', mode === 'contain' ? 'contain' : 'cover')} aria-pressed={(background ? (styles.backgroundSize || 'auto') : (styles.objectFit || 'fill')) === mode} className={`inline-flex h-8 items-center gap-2 rounded-md px-2.5 text-sm text-zinc-100 hover:bg-white/10 disabled:opacity-40 ${(styles.objectFit || 'fill') === mode ? 'bg-white/15' : ''}`}><Icon className="h-4 w-4" />{label}</button>
       ))}
       <span className="mx-1 h-5 w-px bg-white/15" />
       <span className="px-1.5 text-sm text-zinc-400">Corners</span>

@@ -94,6 +94,8 @@ export const templateSiteService = {
     form.append('favicon', file);
     return api.post(`/template-sites/${siteId}/favicon/upload`, form, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 60000 });
   },
+  // One picture, found by the element that was clicked (only that picture changes).
+  replacePicture: (siteId, pageId, data) => api.post(`/template-sites/${siteId}/pages/${pageId}/replace-picture`, data, { timeout: 120000 }),
   swapImage: (siteId, fromPath, imageId) => api.post(`/template-sites/${siteId}/images/swap`, { fromPath, imageId }, { timeout: 60000 }),
   removePicture: (siteId, fromPath) => api.post(`/template-sites/${siteId}/images/remove`, { fromPath }, { timeout: 60000 }),
   replaceImage: (siteId, imageId, file, { onProgress } = {}) => {
