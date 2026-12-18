@@ -57,7 +57,7 @@ function PhotoChip({ siteId, image, disabled, onRemove }) {
 
 // The preview frame's messages are refused above 200000 characters (frameSecurity MAX_STRING), so the picture shown in the window
 // for a swap must stay under it or the swap is never confirmed. Only this on-screen copy is reduced; the saved file is untouched.
-const PREVIEW_DATA_LIMIT = 190000;
+const PREVIEW_DATA_LIMIT = 150000;
 async function shrinkForPreview(blob, full) {
   const bitmap = await createImageBitmap(blob);
   let scale = Math.min(1, 1200 / Math.max(bitmap.width, bitmap.height));
@@ -219,6 +219,9 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       if (data.type === 'sec-layout-problem' && data.text) flashRef.current?.('error', String(data.text).slice(0, 200));
       if (data.type === 'sec-key') keyActions.current[data.key]?.();
       if (data.type === 'sec-op' && data.ref?.file === PENDING_FILE) {
+        // The preview still reported it: a picture swapped on a not-yet-saved new picture must count as applied, or it is called a failure.
+        ackFrame();
+        seenOps.current.add(`${data.elementId}|${data.attr || data.property}|${data.next}`);
         // A text or picture added in this window and not saved yet: its size, place, picture and alt text are kept with it and written when it is.
         setInserts((list) => applyPendingOp(list, data, { desktop: deviceRef.current === 'desktop', toCode: (value) => swapPaths.current.get(value) || pathInCode(value) }));
         return;

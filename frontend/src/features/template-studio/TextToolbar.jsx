@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ImagePlus, Maximize2, Minimize2, Square, Circle, AlignCenter, AlignLeft, AlignRight, Bold, ChevronDown, Italic, Link2, Minus, PenLine, Plus, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, BringToFront, SendToBack, ImagePlus, Maximize2, Minimize2, Square, Circle, AlignCenter, AlignLeft, AlignRight, Bold, ChevronDown, Italic, Link2, Minus, PenLine, Plus, Trash2, X } from 'lucide-react';
 import { useTemplateStudioStore } from '../../store/templateStudioStore';
 import { Thumb, pathInCode } from './ImageChangeModal';
 import { LinkEditor, ElementLinkButton } from './LinkEditor';
@@ -94,6 +94,12 @@ export function ImageToolbar({ element, onStyle, onSwap, onReplace = null, onDel
   const { updateElementStyle } = useVisualEditorStore();
   const styles = element.computedStyles || {};
   const set = (prop, value) => { updateElementStyle(prop, value); onStyle(prop, value); };
+  // A static element ignores z-index, so it is made positioned (in place) first; forward/backward move one step from the current layer.
+  const depth = Number.isFinite(parseInt(styles.zIndex, 10)) ? parseInt(styles.zIndex, 10) : 0;
+  const layer = (value, absolute = false) => {
+    if (!styles.position || styles.position === 'static') set('position', 'relative');
+    set('zIndex', String(absolute ? value : Math.max(-1, Math.min(value, 50))));
+  };
   const radius = parseFloat(styles.borderTopLeftRadius || styles.borderRadius) || 0;
   const current = radius <= 0 ? '0px' : radius >= 999 || String(styles.borderRadius || '').includes('%') ? '9999px' : '12px';
   return (
@@ -110,6 +116,10 @@ export function ImageToolbar({ element, onStyle, onSwap, onReplace = null, onDel
         <button key={value} type="button" title={label} aria-label={label} aria-pressed={current === value} disabled={disabled} onClick={() => set('borderRadius', value)} className={`${btn} ${current === value ? 'bg-white/15' : ''}`}>
           {Icon ? <Icon className="h-4 w-4" /> : <span className="h-4 w-4 rounded-[5px] border-2 border-current" />}
         </button>
+      ))}
+      <span className="mx-1 h-5 w-px bg-white/15" />
+      {[['Send to back', SendToBack, () => layer(-1, true)], ['Move backward', ArrowDown, () => layer(depth - 1)], ['Move forward', ArrowUp, () => layer(depth + 1)], ['Bring to front', BringToFront, () => layer(20, true)]].map(([label, Icon, run]) => (
+        <button key={label} type="button" title={label} aria-label={label} disabled={disabled} onClick={run} className={btn}><Icon className="h-4 w-4" /></button>
       ))}
       <span className="mx-1 h-5 w-px bg-white/15" />
       <ElementLinkButton element={element} disabled={disabled} onElementLink={onElementLink} className={btn} activeClass={on} />

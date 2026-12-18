@@ -1596,7 +1596,10 @@ export function sectionVisualScript() {
       try { made.scrollIntoView({ block: 'nearest' }); } catch (err) { /* ignore */ }
       window.parent.postMessage({ type: 'sec-edit-height', height: Math.ceil(window.__secNatural ? window.__secNatural(root) : root.getBoundingClientRect().height) }, '*');
     }
-    else if (d.type === 'apply-visual-style' && el) { if (setStyle(el, d.property, d.value, d.silent, d.breakpoint)) { if (d.reset && (d.breakpoint === 'tablet' || d.breakpoint === 'mobile')) { bpRules[d.breakpoint][vid(el)][d.property] = 'unset'; paintBp(); } refresh(); } }
+    else if (d.type === 'apply-visual-style' && el) {
+      // Sent behind: the parent becomes its own stacking layer, so the picture goes behind its siblings but not behind the parent's own background.
+      if (d.property === 'zIndex' && Number(d.value) < 0 && el.parentElement && el.parentElement !== root && srcOf(el.parentElement) && window.getComputedStyle(el.parentElement).isolation !== 'isolate') setStyle(el.parentElement, 'isolation', 'isolate', d.silent);
+      if (setStyle(el, d.property, d.value, d.silent, d.breakpoint)) { if (d.reset && (d.breakpoint === 'tablet' || d.breakpoint === 'mobile')) { bpRules[d.breakpoint][vid(el)][d.property] = 'unset'; paintBp(); } refresh(); } }
     else if (d.type === 'move-to-bp' && el) {
       // A change made by dragging or resizing was written inline; at tablet or mobile size it belongs to that screen size only.
       if (d.prev === '' || d.prev === null || d.prev === undefined) el.style.removeProperty(kebab(d.property)); else el.style.setProperty(kebab(d.property), String(d.prev));
