@@ -28,7 +28,7 @@ async function isReady({ docker, image, key }) {
   if (!enabled() || !key) return false;
   const check = "const s=require('fs').statSync('/deps/.ready',{throwIfNoEntry:false});process.exit(s&&Date.now()-s.mtimeMs<" + TTL_MS + '?0:1)';
   try {
-    const outcome = await docker(['run', '--rm', '--network', 'none', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--memory=128m',
+    const outcome = await docker(['run', '--rm', '--pull=never', '--log-driver', 'none', '--pids-limit=32', '--network', 'none', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--memory=128m',
       '--mount', `type=volume,source=${volumeFor(key)},target=/deps,readonly`, '--entrypoint', 'node', image, '-e', check], { timeout: 20000 });
     return outcome.code === 0;
   } catch { return false; }
@@ -48,7 +48,7 @@ async function save({ docker, image, key, workspaceVolume, log = () => {} }) {
       const copy = "const fs=require('fs');fs.cpSync('/ws/node_modules','/deps/node_modules',{recursive:true,verbatimSymlinks:true});"
         + "if(fs.existsSync('/ws/package-lock.json'))fs.copyFileSync('/ws/package-lock.json','/deps/package-lock.json');"
         + "fs.writeFileSync('/deps/.ready',String(Date.now()))";
-      const outcome = await docker(['run', '--rm', '--user', 'root', '--network', 'none', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--memory=512m',
+      const outcome = await docker(['run', '--rm', '--pull=never', '--log-driver', 'none', '--pids-limit=64', '--user', 'root', '--network', 'none', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--memory=512m',
         '--mount', `type=volume,source=${workspaceVolume},target=/ws,readonly`, '--mount', `type=volume,source=${volume},target=/deps`,
         '--entrypoint', 'node', image, '-e', copy], { timeout: 120000 });
       if (outcome.code !== 0) { await docker(['volume', 'rm', '-f', volume], { timeout: 20000 }).catch(() => {}); log(`The package cache could not be saved: ${outcome.output.slice(0, 200)}`); return false; }

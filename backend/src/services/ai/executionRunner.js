@@ -5,6 +5,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { validateFilePaths } = require('./generationPipeline');
 const dependencyCache = require('./dependencyCache');
+const sandbox = require('./dockerSandbox');
 
 // The worker returns the built site inside its result line (base64), so the limit must exceed 1.4x the artifact limit.
 const OUTPUT_LIMIT = Number.parseInt(process.env.VEAVE_WORKER_OUTPUT_LIMIT_BYTES, 10) || 128 * 1024 * 1024;
@@ -12,43 +13,54 @@ const OUTPUT_LIMIT = Number.parseInt(process.env.VEAVE_WORKER_OUTPUT_LIMIT_BYTES
 function docker(args, { signal, onEvent, timeout = 30000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn('docker', args, { shell: false, windowsHide: true });
-    let output = '';
-    let pending = '';
+    // The lines that carry a result or an event are always kept; everything else (build output, a runaway log) only up to a few MB.
+    const collector = sandbox.createOutputCollector({
+      hardLimit: OUTPUT_LIMIT,
+      onLine: (line) => { if (line.startsWith('VEAVE_EVENT ')) { try { onEvent?.(JSON.parse(line.slice(12))); } catch { /* Final result is authoritative. */ } } }
+    });
     let failure;
-    const fail = (error) => { failure = error; child.kill(); };
+    // A container is stopped by name: killing the Docker CLI only asks the container to stop, and a program that ignores that would run on.
+    const named = args.includes('--name') ? args[args.indexOf('--name') + 1] : null;
+    const fail = (error) => {
+      failure = failure || error;
+      if (named) { try { spawn('docker', ['rm', '-f', named], { shell: false, windowsHide: true, stdio: 'ignore' }).on('error', () => {}); } catch { /* the cleanup at the end of the run removes it */ } }
+      child.kill('SIGKILL');
+    };
     const abort = () => fail(Object.assign(new Error('Validation cancelled'), { name: 'AbortError' }));
     const timer = setTimeout(() => fail(Object.assign(new Error(`Docker command timed out after ${timeout}ms`), { timedOut: true, timeoutMs: timeout })), timeout);
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
-    child.stdout.on('data', (chunk) => {
-      output += chunk.toString();
-      pending += chunk.toString();
-      if (output.length > OUTPUT_LIMIT) return fail(new Error('Worker output limit exceeded'));
-      let newline;
-      while ((newline = pending.indexOf('\n')) >= 0) {
-        const line = pending.slice(0, newline);
-        pending = pending.slice(newline + 1);
-        if (line.startsWith('VEAVE_EVENT ')) {
-          try { onEvent?.(JSON.parse(line.slice(12))); } catch { /* Final result is authoritative. */ }
-        }
-      }
-    });
-    child.stderr.on('data', (chunk) => {
-      output += chunk.toString();
-      if (output.length > OUTPUT_LIMIT) fail(new Error('Worker output limit exceeded'));
-    });
+    const take = (chunk) => { if (!collector.push(chunk)) fail(new Error('Worker output limit exceeded')); };
+    child.stdout.on('data', take);
+    child.stderr.on('data', take);
     child.on('error', (error) => { failure = error; });
     child.on('close', (code) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       if (failure) reject(failure);
-      else resolve({ code, output });
+      else resolve({ code, output: collector.text() });
     });
   });
 }
 
 // Installation is the only network-enabled phase. Disallow git/file/URL specs and
 // non-registry lockfile URLs so npm cannot fetch code from the host/private network.
+// npm runs the scripts of a package.json at install time and around `npm run`. Nothing may run at install (the install step has a
+// network and the registry's packages are not trusted), and the only commands that run are the ones the pipeline asks for (build, preview)
+// with nothing hooked in front of or behind them. The commands themselves must not fetch anything: the build has no network anyway, so
+// a script that tries is refused early with a reason instead of failing later.
+const INSTALL_HOOKS = new Set(['preinstall', 'install', 'postinstall', 'prepublish', 'prepublishOnly', 'prepare', 'preprepare', 'postprepare', 'prepack', 'postpack', 'dependencies']);
+const FETCHING = /\b(?:curl|wget|nc|ncat|netcat|ssh|scp|sftp|ftp|telnet|powershell|pwsh)\b|https?:\/\/|\bnpx\b|\bnpm\s+(?:i|install|add|exec|x|update|publish)\b|\b(?:pnpm|yarn|bun|corepack)\b|\|\s*(?:ba|z)?sh\b/i;
+function scriptsPolicy(pkg) {
+  if (pkg.scripts === undefined) return;
+  if (!pkg.scripts || typeof pkg.scripts !== 'object' || Array.isArray(pkg.scripts)) throw new Error('package.json "scripts" must be an object of commands.');
+  for (const [name, command] of Object.entries(pkg.scripts)) {
+    if (INSTALL_HOOKS.has(name)) throw new Error(`The "${name}" script runs automatically when packages are installed, which is not allowed. Remove it from package.json.`);
+    if (/^(?:pre|post)/.test(name) && Object.prototype.hasOwnProperty.call(pkg.scripts, name.replace(/^(?:pre|post)/, ''))) throw new Error(`The "${name}" script would run by itself around "${name.replace(/^(?:pre|post)/, '')}", which is not allowed. Put the commands in "${name.replace(/^(?:pre|post)/, '')}" itself.`);
+    if (typeof command !== 'string' || command.length > 2000 || FETCHING.test(command)) throw new Error(`The "${name}" script must be a plain build command that does not download anything (found: ${String(command).slice(0, 80)}).`);
+  }
+}
+
 function dependencyPolicy(files) {
   const pkg = JSON.parse(files.find((file) => file.path === 'package.json')?.content || '{}');
   const specs = { ...pkg.dependencies, ...pkg.devDependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies };
@@ -58,6 +70,7 @@ function dependencyPolicy(files) {
       throw new Error(`Dependency ${name} must use an explicit npm registry version/range, not a URL, git, file or tag spec.`);
     }
   }
+  scriptsPolicy(pkg);
   if (pkg.workspaces) throw new Error('Workspace dependencies require a dedicated runner; this runner supports a single npm project.');
   if (pkg.overrides || pkg.resolutions) throw new Error('Dependency overrides require a dedicated dependency policy.');
   for (const file of files.filter((item) => item.path === 'package-lock.json')) {
@@ -76,6 +89,14 @@ function dependencyPolicy(files) {
     };
     inspect(lock);
   }
+}
+
+// What an earlier run left behind (the server was stopped while it ran) is removed: when the first run starts, then once every half hour.
+let lastSweep = 0;
+function sweepOnce() {
+  if (Date.now() - lastSweep < 30 * 60 * 1000) return;
+  lastSweep = Date.now();
+  sandbox.sweepStale({ docker, log: () => {} }).catch(() => {});
 }
 
 function decodeVisualReference(value) {
@@ -100,6 +121,7 @@ async function executeProject(files, { signal, onEvent, visualReference, visualT
   try { dependencyPolicy(files); }
   catch (error) { return { ok: false, blocked: true, diagnostics: [{ category: 'dependency-policy', path: 'package.json', message: error.message }] }; }
   const image = process.env.VEAVE_RUNNER_IMAGE || 'veave-validator:1';
+  sweepOnce();
   let directory;
   let referenceDirectory;
   let resourcesCreated = false;
@@ -133,14 +155,15 @@ async function executeProject(files, { signal, onEvent, visualReference, visualT
       await fs.chmod(referenceDirectory, 0o755);
       await fs.writeFile(path.join(referenceDirectory, 'reference-image'), decoded.buffer, { mode: 0o444 });
     }
-    const created = await docker(['volume', 'create', volume], { signal });
+    const created = await docker(['volume', 'create', ...sandbox.volumeOptions({ runId: name }), volume], { signal });
     if (created.code !== 0) throw new Error(created.output);
     resourcesCreated = true;
     if (!reuseDeps) {
-    const net = await docker(['network', 'create', '--internal', network], { signal });
+    const net = await docker(['network', 'create', '--internal', '--label', `${sandbox.LABEL}=1`, '--label', `veave.run=${name}`, network], { signal });
     if (net.code !== 0) throw new Error(net.output);
-    const proxyStart = await docker(['run', '-d', '--rm', '--name', proxy, '--network', 'bridge', '--read-only',
-      '--cap-drop=ALL', '--security-opt=no-new-privileges', '--memory=64m', '--pids-limit=32',
+    // The proxy is the one container with a route out. It is as powerless as the others, and it only tunnels to the npm registry.
+    const proxyStart = await docker(['run', '-d', '--rm', '--name', proxy, '--network', 'bridge',
+      ...sandbox.hardenedFlags({ memory: '64m', cpus: '0.5', pids: 32, runId: name }),
       '--entrypoint', 'node', image, '/runner/registryProxy.cjs'], { signal });
     if (proxyStart.code !== 0) throw new Error(proxyStart.output);
     const connected = await docker(['network', 'connect', '--alias', 'registry-proxy', network, proxy], { signal });
@@ -149,10 +172,8 @@ async function executeProject(files, { signal, onEvent, visualReference, visualT
     let installed;
     for (const mode of ['install', pipelineMode]) {
       activeMode = mode;
-      const args = ['run', '--rm', '--name', name, '--init', '--read-only',
-        '--cap-drop=ALL', '--security-opt=no-new-privileges', '--memory=2g', '--cpus=2', '--pids-limit=256',
-        '--shm-size=256m', '--tmpfs', '/tmp:rw,nosuid,nodev,size=512m',
-        '--tmpfs', '/home/pwuser:rw,nosuid,nodev,size=64m,uid=1000,gid=1000',
+      const args = ['run', '--rm', '--name', name, '--init',
+        ...sandbox.hardenedFlags({ memory: '2g', cpus: '2', pids: 256, shm: '256m', runId: name, tmp: ['/tmp:rw,nosuid,nodev,size=512m', '/home/pwuser:rw,nosuid,nodev,size=64m,uid=1000,gid=1000'] }),
         '--mount', `type=volume,source=${volume},target=/workspace`,
         '--network', mode === 'install' && !reuseDeps ? network : 'none'];
       if (mode === 'install' && reuseDeps) args.push('--mount', `type=volume,source=${dependencyCache.volumeFor(depsKey)},target=/deps,readonly`, '-e', 'VEAVE_DEPS_REUSE=1');
@@ -186,6 +207,9 @@ async function executeProject(files, { signal, onEvent, visualReference, visualT
         throw new Error('Worker omitted a required validation stage.');
       }
       if (mode === 'install') {
+        // What the packages filled the workspace with is measured before anything else runs in it.
+        const size = await sandbox.workspaceWithinLimit({ docker, image, volume });
+        if (!size.ok) return { ok: false, blocked: true, diagnostics: [{ category: 'resource-limit', stage: 'install', path: 'package.json', message: `The installed packages take ${Math.round(size.bytes / 1048576)} MB, more than the ${size.limitMb} MB allowed. Remove dependencies that are not needed.` }] };
         installed = result;
         if (!reuseDeps && pipelineMode !== 'build') savingPackages = dependencyCache.save({ docker, image, key: depsKey, workspaceVolume: volume, log: (message) => onEvent?.({ type: 'cache', message }) });
       } else return { ...result, checks: [...installed.checks, ...result.checks] };
@@ -229,4 +253,4 @@ async function isDockerAvailable() {
   }
 }
 
-module.exports = { executeProject, dependencyPolicy, isDockerAvailable, decodeVisualReference };
+module.exports = { docker, executeProject, dependencyPolicy, scriptsPolicy, isDockerAvailable, decodeVisualReference };
