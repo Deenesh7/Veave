@@ -55,6 +55,25 @@ function PhotoChip({ siteId, image, disabled, onRemove }) {
   );
 }
 
+// The preview frame's messages are refused above 200000 characters (frameSecurity MAX_STRING), so the picture shown in the window
+// for a swap must stay under it or the swap is never confirmed. Only this on-screen copy is reduced; the saved file is untouched.
+const PREVIEW_DATA_LIMIT = 190000;
+async function shrinkForPreview(blob, full) {
+  const bitmap = await createImageBitmap(blob);
+  let scale = Math.min(1, 1200 / Math.max(bitmap.width, bitmap.height));
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const out = canvas.toDataURL('image/jpeg', 0.8);
+    if (out.length <= PREVIEW_DATA_LIMIT) { bitmap.close?.(); return out; }
+    scale *= 0.7;
+  }
+  bitmap.close?.();
+  return full;
+}
+
 export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const store = useTemplateStudioStore();
   useEffect(() => { flashRef.current = store.flash; });
@@ -793,7 +812,8 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const shownLibraryImage = async (image, fallback) => {
     try {
       const res = await templateSiteService.getImageFile(activeSiteId, image.id, { version: image.version === 'enhanced' ? 'enhanced' : 'original' });
-      return await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsDataURL(res.data); });
+      const full = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsDataURL(res.data); });
+      return full.length <= PREVIEW_DATA_LIMIT ? full : await shrinkForPreview(res.data, full);
     } catch { return fallback; /* the library file could not be read: the website's own address is used */ }
   };
   // ONE way to replace any picture of the section: an <img> (and the <source> variants of a <picture>) gets a new src, an element drawn with
