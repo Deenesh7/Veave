@@ -195,18 +195,30 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
   // A picture address (copied from Google Images, for example) is fetched into the library and selected.
   const [address, setAddress] = useState('');
   const [fetching, setFetching] = useState(false);
+  const [candidates, setCandidates] = useState([]);   // pictures found on a web page the owner pasted instead of a picture address
+  const [imported, setImported] = useState(null);     // the picture just fetched from an address, shown before it is confirmed
+  const looksLikeAddress = (text) => /^(https?:\/\/|data:image\/|\/\/)\S+$/i.test(text);
   const addAddress = async (value) => {
     const url = String(value || '').trim();
-    if (busy || fetching || !/^(https?:\/\/|data:image\/)\S+$/i.test(url)) return;
-    setError(null); setFetching(true);
+    if (busy || fetching) return;
+    if (!url) return;
+    if (!looksLikeAddress(url)) { setCandidates([]); setError('That is not a web address. Paste a link that starts with http:// or https://.'); return; }
+    setError(null); setCandidates([]); setFetching(true);
     try {
       const res = await templateSiteService.uploadPhotoFromUrl(siteId, url, { pageId: activePageId });
       if (!alive.current) return;
-      choose(res.data.photo.id);
+      const photo = res.data.photo;
+      choose(photo.id);
+      setImported(photo);
       setAddress('');
       await loadImages();
     } catch (failure) {
-      if (alive.current) setError(apiMessage(failure, 'That picture could not be added.'));
+      // The address stays in the box so it can be corrected; a web page may offer the pictures it contains.
+      if (alive.current) {
+        setImported(null);
+        setCandidates(failure?.response?.data?.error?.details?.candidates || []);
+        setError(apiMessage(failure, 'That picture could not be added.'));
+      }
     } finally {
       if (alive.current) setFetching(false);
     }
@@ -215,11 +227,11 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
   // Anything pasted while this window is open: a copied picture, or a copied picture address.
   useEffect(() => {
     const onPaste = (event) => {
-      if (event.defaultPrevented || /^(TEXTAREA)$/.test(event.target?.tagName) || event.target?.isContentEditable || event.target?.id === 'bg-youtube-url') return;
+      if (event.defaultPrevented || /^(TEXTAREA|INPUT)$/.test(event.target?.tagName) || event.target?.isContentEditable || event.target?.id === 'bg-youtube-url') return;
       const files = Array.from(event.clipboardData?.files || []).filter((file) => /^image\//i.test(file.type));
       if (files.length) { event.preventDefault(); upload(files); return; }
       const text = (event.clipboardData?.getData('text/plain') || '').trim();
-      if (/^(https?:\/\/|data:image\/)\S+$/i.test(text) && !parseYouTubeUrl(text).ok) { event.preventDefault(); addAddress(text); }
+      if (looksLikeAddress(text) && !parseYouTubeUrl(text).ok) { event.preventDefault(); setAddress(text); addAddress(text); }
     };
     document.addEventListener('paste', onPaste);
     return () => document.removeEventListener('paste', onPaste);
@@ -462,9 +474,17 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
             <input ref={input} type="file" multiple accept={videoOk ? MEDIA_TYPES.join(',') : 'image/png,image/jpeg,image/webp,image/gif,image/avif'} className="hidden" onChange={(event) => { upload(event.target.files); event.target.value = ''; }} />
             <div className="mt-2 flex items-center gap-1.5">
               <button type="button" disabled={busy} onClick={browseGoogle} className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#CFC8B6] bg-white px-2 py-1 text-[11px] font-medium hover:bg-[#EFEBE1] disabled:opacity-60"><Globe className="h-3 w-3" aria-hidden="true" />Browse Google Images</button>
-              <input value={address} disabled={busy || fetching} onChange={(event) => setAddress(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addAddress(address); } }} onPaste={(event) => { const text = event.clipboardData?.getData('text/plain') || ''; if (/^(https?:\/\/|data:image\/)\S+$/i.test(text.trim())) { event.preventDefault(); event.stopPropagation(); addAddress(text); } }} placeholder="Paste a picture address" aria-label="Picture address" className={`min-w-0 flex-1 rounded-md border border-[#E2DCCF] bg-white px-2 py-1 text-xs ${ink} placeholder:text-[#A59E90] focus:border-[#5E7B5F] focus:outline-none focus:ring-1 focus:ring-[#5E7B5F]`} />
+              <input type="text" inputMode="url" autoComplete="off" spellCheck={false} value={address} readOnly={busy || fetching} onChange={(event) => { setAddress(event.target.value); if (error) { setError(null); setCandidates([]); } }} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addAddress(address); } }} onPaste={(event) => { const text = (event.clipboardData?.getData('text/plain') || '').trim(); if (looksLikeAddress(text) && !parseYouTubeUrl(text).ok) setTimeout(() => addAddress(text), 0); }} placeholder="Paste a picture address" aria-label="Picture address" className={`min-w-0 flex-1 rounded-md border border-[#E2DCCF] bg-white px-2 py-1 text-xs ${ink} placeholder:text-[#A59E90] focus:border-[#5E7B5F] focus:outline-none focus:ring-1 focus:ring-[#5E7B5F]`} />
+              {address.trim() && !fetching ? <button type="button" onClick={() => addAddress(address)} className="shrink-0 rounded-md border border-[#CFC8B6] bg-white px-2 py-1 text-[11px] font-medium hover:bg-[#EFEBE1]">Add</button> : null}
               {fetching ? <Spinner className="h-3.5 w-3.5 text-[#5E7B5F]" /> : null}
             </div>
+            {fetching ? <p role="status" className={`mt-1.5 text-left text-[11px] ${muted}`}>Checking and importing the picture…</p> : null}
+            {imported && !fetching && chosenId === imported.id ? (
+              <div className="mt-2 flex items-center gap-2 rounded-md border border-[#CFC8B6] bg-[#F7F4EC] p-1.5 text-left">
+                <div className="h-12 w-12 shrink-0 overflow-hidden rounded"><Thumb siteId={siteId} image={imported} /></div>
+                <p className={`min-w-0 flex-1 text-[11px] ${ink}`}><span className="block truncate font-medium">{imported.name}</span>{imported.width ? `${imported.width} × ${imported.height}px · ` : ''}{imported.reused ? 'already in your library' : 'added to your library'}. Press “Use this image” to place it.</p>
+              </div>
+            ) : null}
           </div>
           {background || chosenIsVideo ? null : (
             <div className={`rounded-md border px-3 py-2 transition-colors ${enhance ? 'border-[#5E7B5F] bg-[#E8F0E8]' : `${line} bg-white`}`}>
@@ -504,9 +524,18 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
           <p className={`text-[11px] ${muted}`}>{background ? 'The files are saved to your site\'s storage and placed behind this section right away, with no AI. With several, each one fades into the next.' : chosenIsVideo ? (onVideo ? 'The video is saved to your site\'s storage. It plays behind this section when you press Apply background. The picture itself stays as it is.' : 'The video is saved to your site\'s storage and the AI plays it behind this section (about 2 minutes). The picture itself stays as it is.') : 'The new picture is saved to your site\'s storage and replaces this one everywhere it is used on the website.'}</p>
           {background && chosenIds.length ? overlayPicker : null}
           {error ? <p role="alert" className="text-xs text-[#A4493A]">{error}</p> : null}
+          {candidates.length ? (
+            <div className="flex flex-wrap gap-2">
+              {candidates.map((url) => (
+                <button key={url} type="button" disabled={busy || fetching} onClick={() => addAddress(url)} title={url} className="h-16 w-16 overflow-hidden rounded border-2 border-transparent bg-white hover:border-[#5E7B5F] disabled:opacity-60">
+                  <img src={url} alt="" referrerPolicy="no-referrer" loading="lazy" className="h-full w-full object-cover" onError={(event) => { event.currentTarget.parentElement.style.display = 'none'; }} />
+                </button>
+              ))}
+            </div>
+          ) : null}
           <div className="flex justify-end gap-2">
             <GhostButton disabled={busy && !(applying && enhance)} onClick={onClose}>Cancel</GhostButton>
-            <PrimaryButton disabled={(many ? !chosenIds.length : !chosenId) || busy} onClick={apply}>{applying ? <Spinner className="h-4 w-4" /> : null}{applying && enhance ? 'Enhancing…' : background ? (chosenIds.length > 1 ? `Use ${chosenIds.length} as background` : 'Use as background') : multiple ? (chosenIds.length > 1 ? `Add ${chosenIds.length} to this section` : 'Add to this section') : chosenIsVideo ? (onVideo ? 'Use as section background' : 'Play as section background') : 'Use this image'}</PrimaryButton>
+            <PrimaryButton disabled={(many ? !chosenIds.length : !chosenId) || busy || fetching} onClick={apply}>{applying ? <Spinner className="h-4 w-4" /> : null}{applying && enhance ? 'Enhancing…' : background ? (chosenIds.length > 1 ? `Use ${chosenIds.length} as background` : 'Use as background') : multiple ? (chosenIds.length > 1 ? `Add ${chosenIds.length} to this section` : 'Add to this section') : chosenIsVideo ? (onVideo ? 'Use as section background' : 'Play as section background') : 'Use this image'}</PrimaryButton>
           </div>
           </>)}
         </div>
