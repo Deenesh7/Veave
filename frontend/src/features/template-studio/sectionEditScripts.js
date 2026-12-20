@@ -1195,7 +1195,11 @@ export function sectionVisualScript() {
   function applyAbsolute(el, plan, start) {
     el.style.left = plan.left; el.style.top = plan.top; el.style.right = 'auto'; el.style.bottom = 'auto';
     var now = el.getBoundingClientRect();
-    if (Math.abs(now.width - start.width) > 0.5) el.style.width = Math.round(start.width) + 'px';
+    if (Math.abs(now.width - start.width) > 0.5) {
+      // Kept as a share of the box it is placed in (not pixels), so it still fits when the preview gets narrower or wider.
+      var host = el.offsetParent; var hw = host && host !== document.body && host !== document.documentElement ? L.paddingBox(host) : null;
+      el.style.width = hw && hw.right - hw.left > 20 ? Math.round(start.width / (hw.right - hw.left) * 10000) / 100 + '%' : Math.round(start.width) + 'px';
+    }
     if (Math.abs(now.height - start.height) > 0.5) el.style.height = Math.round(start.height) + 'px';
   }
   function moveGrid(e, gx, gy, s, note) {
