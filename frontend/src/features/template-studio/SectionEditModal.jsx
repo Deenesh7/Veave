@@ -89,6 +89,15 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const [prompt, setPrompt] = useState('');
   const [aiTargets, setAiTargets] = useState([]);
   const [showPanel, setShowPanel] = useState(false);
+  const [panelClosing, setPanelClosing] = useState(false);   // the drawer is sliding back in behind the editor
+  const closeTimer = useRef(null);
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
+  const closePanel = () => {
+    if (!showPanel || panelClosing) return;
+    setPanelClosing(true);
+    closeTimer.current = setTimeout(() => { setShowPanel(false); setPanelClosing(false); }, 600);
+  };
+  const togglePanel = () => { if (panelClosing) return; if (showPanel) closePanel(); else setShowPanel(true); };
   // The grid guide and snapping: editor-only settings, remembered between sessions. The guide is drawn by GridGuide over the preview.
   const GUIDES_KEY = 'veave_section_guides_v8';
   const [grid, setGridState] = useState(() => { try { return { ...DEFAULT_GRID, ...JSON.parse(localStorage.getItem(GUIDES_KEY) || '{}') }; } catch { return { ...DEFAULT_GRID }; } });
@@ -1196,7 +1205,9 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
 
   return createPortal(
     <div className="pointer-events-none fixed inset-0 z-[80] flex items-center justify-center bg-black/20 p-3 sm:p-8" role="dialog" aria-label={`Edit section ${title}`}>
-      <div className="pointer-events-auto flex h-full max-h-[90vh] w-full max-w-[1200px] flex-col overflow-hidden rounded-xl bg-[#FBF9F4] shadow-[0_28px_90px_rgba(0,0,0,0.38)] ring-1 ring-black/10">
+      <style>{'@keyframes studio-panel-in{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}@keyframes studio-drawer-out{from{opacity:.7;transform:translateX(-320px)}to{opacity:1;transform:none}}.studio-drawer{animation:studio-panel-in 180ms ease-out}.studio-drawer-close{animation:studio-panel-away 300ms ease-in forwards}@keyframes studio-panel-away{from{opacity:1;transform:none}to{opacity:0;transform:translateX(24px)}}@keyframes studio-drawer-back{from{opacity:1;transform:none}to{opacity:.7;transform:translateX(-320px)}}@media(min-width:768px){.studio-drawer{animation:studio-drawer-out 700ms cubic-bezier(.25,.1,.25,1)}.studio-drawer-close{animation:studio-drawer-back 600ms cubic-bezier(.25,.1,.25,1) forwards}}'}</style>
+      <div className={`pointer-events-none relative h-full max-h-[90vh] w-full transition-transform duration-700 ${showPanel && !panelClosing ? 'md:max-w-[min(940px,calc(100vw-420px))] md:-translate-x-[160px]' : 'max-w-[1200px]'}`}>
+      <div className="pointer-events-auto relative z-10 flex h-full w-full flex-col overflow-hidden rounded-xl bg-[#FBF9F4] shadow-[0_28px_90px_rgba(0,0,0,0.38)] ring-1 ring-black/10">
         <div className={`flex flex-nowrap items-center gap-2 border-b ${line} bg-white px-3 py-1.5 [&>*]:shrink-0`}>
           <div className="!shrink min-w-0 flex-1 basis-0">
             <h3 className={`truncate text-sm font-semibold ${ink}`}>{title}</h3>
@@ -1240,7 +1251,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
           </div>
           {applying ? <GhostButton onClick={cancelJob} disabled={job?.status === 'committing'}>Stop</GhostButton> : <GhostButton onClick={requestClose} disabled={saving || working}>{updated && saveState === 'saved' ? 'Close' : 'Cancel'}</GhostButton>}
           <PrimaryButton onClick={() => (canSave || pendingOps() ? save() : onClose())} disabled={saving || applying || running || working || refreshing || busy.regenerate}>{saving ? <Spinner /> : null}Save</PrimaryButton>
-          <button type="button" onClick={() => setShowPanel((open) => !open)} aria-label="Toggle the side panel" aria-pressed={showPanel} title="Show or hide the side panel" className={`rounded-md border ${line} p-2 ${showPanel ? 'bg-[#EAE5D9]' : 'bg-white'} ${ink} hover:bg-[#EAE5D9]`}><SlidersHorizontal className="h-4 w-4" /></button>
+          <button type="button" onClick={togglePanel} aria-label="Toggle the side panel" aria-pressed={showPanel && !panelClosing} title="Show or hide the side panel" className={`rounded-md border ${line} p-2 ${showPanel ? 'bg-[#EAE5D9]' : 'bg-white'} ${ink} hover:bg-[#EAE5D9]`}><SlidersHorizontal className="h-4 w-4" /></button>
         </div>
 
         <div className="relative flex min-h-0 flex-1 flex-col md:flex-row">
@@ -1286,12 +1297,6 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
           {updated && !applying ? <p role="status" className="mt-2 text-center text-xs font-medium text-[#3F5E41]">This section was updated and saved.</p> : null}
           <p className={`mt-3 text-center text-xs ${muted}`}>{!ready ? 'Loading the section…' : null}</p>
         </div>
-        {showPanel ? <aside aria-label="Element properties" className={`absolute bottom-3 right-3 top-3 z-20 w-[min(348px,calc(100%-24px))] md:relative md:inset-auto md:my-3 md:mr-3 md:w-[348px] md:shrink-0 overflow-hidden rounded-xl border ${line} bg-white shadow-[0_12px_40px_rgba(0,0,0,0.18)]`}>
-          <button type="button" onClick={() => setShowPanel(false)} aria-label="Close the side panel" className={`absolute right-2.5 top-2.5 z-30 rounded-md p-1.5 ${muted} hover:bg-[#EAE5D9]`}><X className="h-4 w-4" /></button>
-          <SectionInspector scope={editScope} onScope={(next) => { if (next === 'all') setScopeAsk({ pages: (caps?.instance?.shared?.pages || []).map((item) => item.name), component: caps?.instance?.shared?.component || '' }); else setEditScope('instance'); }} tab={tab} onTab={setTab} aiPanel={aiPanel} backgroundRow={bgRow} items={items} caps={caps} capsLoading={capsLoading} busy={busyAny} onStyle={onStyle} onText={onText} onAttr={onAttr} onSelect={onSelect}
-            onMove={actions.onMove} onDelete={actions.onDelete} onDuplicate={actions.onDuplicate} onReplaceImage={replaceImage}
-            alignment={{ onLayout: (message) => post({ type: 'sec-layout', ...message }), onDistribute: (axis) => post({ type: 'sec-distribute', axis }), grouped: groupCount, root: sectionRoot, device, overrides, onStyle, onRootStyle, onRootManaged, onReset: resetOverride, onResetAll: resetAllOverrides }} />
-        </aside> : null}
         </div>
 
         <div className={`space-y-3 border-t ${line} bg-white px-4 py-3`}>
@@ -1335,6 +1340,13 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
             </div>
           ) : null}
         </div>
+      </div>
+      {showPanel ? <aside aria-label="Element properties"  className={`${panelClosing ? 'studio-drawer-close' : 'studio-drawer'} pointer-events-auto absolute bottom-3 right-3 top-3 z-20 w-[min(348px,calc(100%-24px))] md:z-0 md:bottom-auto md:left-full md:right-auto md:ml-0 md:top-9 md:h-[calc(100%-72px)] md:w-[320px] overflow-hidden rounded-xl border ${line} bg-white shadow-[0_12px_40px_rgba(0,0,0,0.18)]`}>
+        <button type="button" onClick={closePanel} aria-label="Close the side panel" className={`absolute right-2.5 top-2.5 z-30 rounded-md p-1.5 ${muted} hover:bg-[#EAE5D9]`}><X className="h-4 w-4" /></button>
+        <SectionInspector scope={editScope} onScope={(next) => { if (next === 'all') setScopeAsk({ pages: (caps?.instance?.shared?.pages || []).map((item) => item.name), component: caps?.instance?.shared?.component || '' }); else setEditScope('instance'); }} tab={tab} onTab={setTab} aiPanel={aiPanel} backgroundRow={bgRow} items={items} caps={caps} capsLoading={capsLoading} busy={busyAny} onStyle={onStyle} onText={onText} onAttr={onAttr} onSelect={onSelect}
+          onMove={actions.onMove} onDelete={actions.onDelete} onDuplicate={actions.onDuplicate} onReplaceImage={replaceImage}
+          alignment={{ onLayout: (message) => post({ type: 'sec-layout', ...message }), onDistribute: (axis) => post({ type: 'sec-distribute', axis }), grouped: groupCount, root: sectionRoot, device, overrides, onStyle, onRootStyle, onRootManaged, onReset: resetOverride, onResetAll: resetAllOverrides }} />
+        </aside> : null}
       </div>
       <ConfirmModal open={Boolean(sharedAsk)} zClass="z-[90]" title={sharedAsk?.files?.[0]?.allItems ? 'This can only be done for all instances' : 'This changes the shared component'} confirmLabel={sharedAsk?.files?.[0]?.allItems ? 'Change all instances' : 'Change all instances'} danger
         message={sharedAsk ? (sharedAsk.files?.[0]?.allItems ? sharedAsk.files[0].message : `${(sharedAsk.files || []).map((item) => (item.usedBy?.length ? `${item.file} is also used by ${item.usedBy.join(', ')}` : `${item.file} is part of the site layout`)).join('. ')}. Changing it changes it in all of them, not only in this section.`) : ''}

@@ -60,6 +60,22 @@ async function adoptLegacyUploads(siteId) {
   }
 }
 
+/**
+ * A picture the AI put on the website (from the owner's Google Drive link, the web or the image model) is stored with the site's files like
+ * an upload. It is adopted into the library as soon as a page uses it, so it can be chosen again, replaced, enhanced or deleted from there.
+ */
+async function adoptUsedPictures(siteId, files) {
+  const candidates = await TemplateAsset.find({ siteId, source: 'generated', deletedAt: null, kind: { $ne: 'video' }, enhancedOf: null }).select('projectPath driveName').lean();
+  if (!candidates.length) return;
+  const code = files.map((file) => file.content).join('\n');
+  for (const asset of candidates) {
+    const publicPath = uploads.toPublic(asset.projectPath);
+    if (/placeholder-/.test(publicPath) || !code.includes(publicPath)) continue;
+    const name = String(asset.driveName || '').trim() || asset.projectPath.split('/').pop();
+    await TemplateAsset.updateOne({ _id: asset._id, source: 'generated' }, { $set: { source: 'upload', originalName: name.slice(0, 120) } });
+  }
+}
+
 /** An enhancement that has been running far too long (the server restarted, the call hung) is reported as failed so it can be retried. */
 const STALE_MS = 8 * 60 * 1000;
 async function reapStale(siteId) {
@@ -83,7 +99,9 @@ async function listAssets(user, siteId, { includeDeleted = false } = {}) {
   await adoptLegacyUploads(site._id);
   await reapStale(site._id);
   const filter = { siteId: site._id, source: 'upload', ...(includeDeleted ? {} : { deletedAt: null }) };
-  const [assets, pages, files] = await Promise.all([TemplateAsset.find(filter).sort({ createdAt: -1 }).lean(), TemplatePage.find({ siteId: site._id }).lean(), textFiles(site)]);
+  const files = await textFiles(site);
+  await adoptUsedPictures(site._id, files).catch(() => {});
+  const [assets, pages] = await Promise.all([TemplateAsset.find(filter).sort({ createdAt: -1 }).lean(), TemplatePage.find({ siteId: site._id }).lean()]);
   const enhanced = await enhancedFor(site._id, assets);
   const paths = assets.flatMap((asset) => [uploads.toPublic(asset.projectPath), ...(enhanced.get(String(asset._id)) ? [uploads.toPublic(enhanced.get(String(asset._id)).projectPath)] : [])]);
   const usage = usageOf(paths, files, pages);

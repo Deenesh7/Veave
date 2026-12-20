@@ -120,6 +120,32 @@ export default function ContentEditorPanel({ className = '' }) {
   const sections = Array.isArray(loaded) ? loaded : [];
   const [showAllSections, setShowAllSections] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
+  // A Google Drive link in the instruction: the server checks it before anything is generated (public links need no Google sign-in) and the
+  // page shows each link as a card: checking, the file or folder name, public or not, and a way to remove, replace or use it.
+  const [driveLinks, setDriveLinks] = useState(null);
+  const DRIVE_URL = /https?:\/\/(?:drive|docs)\.google\.com\/[^\s<>"')\]]+/gi;
+  const driveUrls = (instruction.match(DRIVE_URL) || []).map((url) => url.replace(/[.,;:!?]+$/, ''));
+  const driveLinkKey = driveUrls.join(' ');
+  // The Drive link stays in the saved prompt (the AI reads it there) but is not shown in the text box: it appears as the small "Google Drive connected" line instead.
+  const hideDrive = (text) => text.replace(/\n?https?:\/\/(?:drive|docs)\.google\.com\/[^\s<>"')\]]+/gi, '');
+  const typedInstruction = hideDrive(instruction);
+  const typeInstruction = (value) => {
+    const links = [...new Set([...driveUrls, ...(value.match(DRIVE_URL) || []).map((url) => url.replace(/[.,;:!?]+$/, ''))])];
+    const clean = hideDrive(value);
+    setDraft(page.id, links.length ? `${clean}${clean ? '\n' : ''}${links.join('\n')}` : clean);
+  };
+  useEffect(() => {
+    if (!driveLinkKey) { setDriveLinks(null); return undefined; }
+    let alive = true;
+    setDriveLinks(null);
+    const timer = setTimeout(() => {
+      templateSiteService.driveCheckLinks(driveLinkKey).then((response) => { if (alive) setDriveLinks(response.data?.links || []); }).catch(() => { if (alive) setDriveLinks([]); }); // a failed check says nothing
+    }, 700);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [driveLinkKey]);
+  const removeDriveUrl = (url) => { if (url) setDraft(page.id, instruction.replace(url, '').replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim()); };
+  const driveUrlOf = (link) => link.link || driveUrls.find((url) => link.id && url.includes(link.id)) || '';
+  const driveAsk = driveUrls.length > 0;
   const [linkForm, setLinkForm] = useState(null); // the address form of the + menu: { url, depth, documents }
   const [earlierDocs, setEarlierDocs] = useState(null); // documents added to this site before: null while loading
   const plusRef = useRef(null);
@@ -643,8 +669,32 @@ export default function ContentEditorPanel({ className = '' }) {
                     {checkedNumbers.length > 1 ? <button type="button" disabled={running} onClick={() => setChecked([])} className={`ml-auto text-[11px] font-medium underline underline-offset-2 ${muted}`}>Clear</button> : null}
                   </div>
                 ) : null}
-                <textarea id="page-instruction" aria-label="Instruction for this page" value={instruction} onChange={(event) => setDraft(page.id, event.target.value)} maxLength={TYPED_MAX} rows={4} disabled={running}
+                <textarea id="page-instruction" aria-label="Instruction for this page" value={typedInstruction} onChange={(event) => typeInstruction(event.target.value)} maxLength={TYPED_MAX} rows={4} disabled={running}
                   className={`block min-h-[6rem] w-full resize-none rounded-md border-0 bg-transparent px-3 py-2 text-sm leading-relaxed ${ink} placeholder:text-xs placeholder:text-[#A59E90] focus:outline-none focus:ring-0`} />
+                {driveAsk ? (
+                  <div className="mx-2 mb-2 space-y-1.5">
+                    {driveLinks === null ? (
+                      <div role="status" className={`flex items-center gap-2 rounded-md border ${line} bg-[#F7F3E8] px-2.5 py-2 text-[11px] ${muted}`}><Spinner className="h-3 w-3" />Checking the Google Drive link{driveUrls.length === 1 ? '' : 's'}…</div>
+                    ) : driveLinks.map((link) => {
+                      const url = driveUrlOf(link);
+                      return (
+                        <div key={`${link.id}-${url}`} role="status" className={`rounded-md border ${link.ok ? line : 'border-[#E6D3A8]'} ${link.ok ? 'bg-[#F7F3E8]' : 'bg-[#FBF1DC]'} px-2.5 py-2 text-[11px] ${ink}`}>
+                          <div className="flex items-start gap-2">
+                            <div className="min-w-0 flex-1">
+                              {link.ok ? (
+                                <p className="truncate font-medium text-[#3F6B43]">Google Drive connected{link.name ? <span className={`font-normal ${muted}`}> · {link.name}</span> : null}{link.role === 'unsupported' ? <span className="font-normal text-[#7A5A1E]"> · this kind of file cannot be used</span> : null}</p>
+                              ) : <p className="text-[#7A5A1E]">{link.message}</p>}
+                            </div>
+                            <button type="button" onClick={() => removeDriveUrl(url)} disabled={running} aria-label="Remove this Google Drive link" title="Remove this link" className={`shrink-0 rounded p-0.5 ${muted} hover:bg-[#EFEBE1]`}><X className="h-3 w-3" /></button>
+                          </div>
+                          {!link.ok ? <div className="mt-1.5 flex flex-wrap gap-2">
+                            {!link.ok && (link.code === 'NEEDS_ACCESS' || link.code === 'LINK_FORBIDDEN') ? <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('studio-drive-connect'))} className="rounded bg-[#5E7B5F] px-2 py-1 font-medium text-white hover:bg-[#4E6A50]">Connect Google Drive</button> : null}
+                          </div> : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
                 <div className="flex items-center justify-between gap-2 px-2 pb-2">
                   <input id="page-instruction-files" type="file" multiple accept={[...MEDIA_TYPES, ...DOCUMENT_TYPES].join(',')} className="hidden" aria-label="Choose photos, videos, PDFs or presentations" onChange={(event) => { store.uploadFiles(event.target.files); event.target.value = ''; setPlusOpen(false); }} />
                   <input id="page-instruction-docs" type="file" accept={DOCUMENT_TYPES.join(',')} className="hidden" aria-label="Choose a PDF, Word, Excel, PowerPoint or HTML file" onChange={(event) => { store.uploadFiles(event.target.files); event.target.value = ''; setPlusOpen(false); }} />
@@ -714,11 +764,13 @@ export default function ContentEditorPanel({ className = '' }) {
             </div>
           </form>
 
-          {job && mine && !running ? (
+          {job && mine && !running ? (() => {
+            const partial = job.status === 'completed' && Boolean(job.outcome) && job.outcome.state !== 'COMPLETED';
+            return (
             <div className="px-5 py-4" role="status" aria-live="polite">
-              <div className={`rounded-md border p-3 ${job.status === 'failed' ? 'border-[#E2DCCF] bg-[#FBF9F4]' : job.status === 'completed' ? 'border-[#B8CBB9] bg-[#E8F0E8]' : `${line} bg-white`}`}>
+              <div className={`rounded-md border p-3 ${job.status === 'failed' ? 'border-[#E2DCCF] bg-[#FBF9F4]' : job.status === 'completed' && partial ? 'border-[#E5D3A8] bg-[#FBF5E6]' : job.status === 'completed' ? 'border-[#B8CBB9] bg-[#E8F0E8]' : `${line} bg-white`}`}>
                 <div className="flex items-center justify-between gap-2">
-                  <p className={`text-sm font-medium ${ink}`}>{running ? (job.type === 'site-customize' ? (job.stepName || STEP[job.status]) : focusName && job.status === 'processing' ? `Updating the section “${focusName}”` : STEP[job.status] || job.stepName) : job.status === 'completed' ? (job.type === 'site-customize' ? 'The website was generated' : focusName ? 'The section was updated and saved' : 'The page was regenerated and saved') : job.status === 'cancelled' ? 'Cancelled. Nothing was changed.' : (FAILURE_TITLES[job.errorCode] || 'The page was not changed')}</p>
+                  <p className={`text-sm font-medium ${ink}`}>{running ? (job.type === 'site-customize' ? (job.stepName || STEP[job.status]) : focusName && job.status === 'processing' ? `Updating the section “${focusName}”` : STEP[job.status] || job.stepName) : job.status === 'completed' && partial ? (job.outcome.state === 'NEEDS_USER_INPUT' ? 'Saved, but it needs something from you' : 'Saved, but only partly done') : job.status === 'completed' ? (job.type === 'site-customize' ? 'The website was generated' : focusName ? 'The section was updated and saved' : 'The page was regenerated and saved') : job.status === 'cancelled' ? 'Cancelled. Nothing was changed.' : (FAILURE_TITLES[job.errorCode] || 'The page was not changed')}</p>
                   {running && job.status !== 'committing' ? <GhostButton onClick={cancelJob} className="!px-2 !py-1"><X className="h-3 w-3" />Cancel</GhostButton> : null}
                 </div>
                 {running ? (
@@ -727,6 +779,31 @@ export default function ContentEditorPanel({ className = '' }) {
                     <p className={`mt-1.5 text-[11px] ${muted}`}>{job.stepName && job.stepName !== STEP[job.status] ? job.stepName : 'You can keep browsing the preview.'}</p>
                     <JobTimeEstimate estimate={job.estimate} startedAt={job.createdAt} className="mt-0.5" />
                   </>
+                ) : null}
+                {job.status === 'completed' && job.outcome?.requirements?.length ? (
+                  <div className="mt-2 text-xs" aria-label="What was checked">
+                    <ul className="space-y-0.5">
+                      {job.outcome.requirements.map((item) => (
+                        <li key={item.id} className={`flex gap-1.5 ${item.status === 'failed' ? 'text-[#A4493A]' : ink}`}>
+                          <span aria-hidden="true" className="w-3 shrink-0 text-center">{item.status === 'passed' ? '✓' : item.status === 'failed' ? '✗' : '?'}</span>
+                          <span className="break-words">{item.description}{item.status === 'failed' && item.expected != null ? ` (${item.actual ?? 0} of ${item.expected})` : ''}{item.status === 'unverified' ? ' (could not be checked)' : ''}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    {partial ? job.outcome.failures.map((failure) => (
+                      <div key={`${failure.requirement}-${failure.stage}`} className={`mt-2 rounded border border-[#E5D3A8] bg-white p-2 ${ink}`}>
+                        <p className="break-words">{failure.reason}</p>
+                        {failure.suggestedAction ? <p className={`mt-1 ${muted}`}>{failure.suggestedAction}</p> : null}
+                        <p className={`mt-1 text-[11px] ${muted}`}>{failure.attempts ? `Tried ${failure.attempts} time${failure.attempts === 1 ? '' : 's'}. ` : ''}Stage: {String(failure.stage || '').replace(/_/g, ' ')}.</p>
+                      </div>
+                    )) : null}
+                    {partial ? (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {lastRequest && lastRequest.pageId === page.id ? <PrimaryButton className="!px-3 !py-1.5 text-xs" disabled={busy.regenerate} onClick={() => regenerate(lastRequest.instruction, lastRequest.attachments, lastRequest.focusSection, lastRequest.typed, lastRequest.focusSource || null, lastRequest.focusSections || null)}><RotateCcw className="h-3 w-3" />Try again</PrimaryButton> : null}
+                        <GhostButton className="!px-3 !py-1.5 text-xs" onClick={() => document.getElementById('page-instruction')?.focus()}>Add what is missing</GhostButton>
+                      </div>
+                    ) : null}
+                  </div>
                 ) : null}
                 {job.status === 'failed' ? (
                   <div className="mt-2 text-xs">
@@ -740,7 +817,8 @@ export default function ContentEditorPanel({ className = '' }) {
                 ) : null}
               </div>
             </div>
-          ) : null}
+            );
+          })() : null}
 
         </div>
       ) : null}

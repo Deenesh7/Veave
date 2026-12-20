@@ -47,13 +47,13 @@ async function readBody(response, limit, tooBig) {
   return Buffer.concat(chunks);
 }
 
-async function download(address) {
+async function download(address, accept = 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.5') {
   let current = address;
   for (let hop = 0; hop <= MAX_HOPS; hop += 1) {
     try { await urlGuard(current); } catch (error) { throw problem(`That address cannot be used: ${error.message}`, 'UNSAFE_ADDRESS'); }
     let response;
     try {
-      response = await fetch(current, { redirect: 'manual', headers: { 'user-agent': BROWSER_UA, accept: 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.5', referer: `${new URL(current).origin}/` }, signal: AbortSignal.timeout(20000) });
+      response = await fetch(current, { redirect: 'manual', headers: { 'user-agent': BROWSER_UA, accept, referer: `${new URL(current).origin}/` }, signal: AbortSignal.timeout(20000) });
     } catch (error) {
       throw problem(`That address could not be reached (${error.cause?.code || error.message}).`, 'UNREACHABLE');
     }
@@ -138,4 +138,17 @@ async function fetchPicture(value) {
   return { buffer: page.buffer, name };
 }
 
-module.exports = { fetchPicture, pictureAddress, pageCandidates };
+/**
+ * The markup of a public web page, read the same safe way pictures are (public addresses only, limited size, limited redirects).
+ * Returns { html, finalUrl }. Used to tie the people on a page to their pictures from the page's own structure.
+ */
+async function fetchPage(value) {
+  let parsed;
+  try { parsed = new URL(String(value || '').trim()); } catch { throw problem('That is not a web address.', 'INVALID_URL'); }
+  if (!['http:', 'https:'].includes(parsed.protocol)) throw problem('Only http and https addresses can be used.', 'INVALID_URL');
+  const page = await download(parsed.href, 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5');
+  if (!/^(text\/html|application\/xhtml\+xml)$/.test(page.contentType)) throw problem('That address is not a web page.', 'NOT_A_PAGE');
+  return { html: page.buffer.toString('utf8'), finalUrl: page.finalUrl };
+}
+
+module.exports = { fetchPicture, fetchPage, pictureAddress, pageCandidates };

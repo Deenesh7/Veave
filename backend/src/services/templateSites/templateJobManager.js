@@ -482,7 +482,7 @@ class TemplateJobManager {
     this.driveProviders = this.driveProviders || new Map();
     if (!this.driveProviders.has(job.jobId)) {
       if (this.driveProviders.size > 50) this.driveProviders.delete(this.driveProviders.keys().next().value);
-      this.driveProviders.set(job.jobId, require('../drive/driveMediaProvider').forUser({ userId: job.userId, siteId: job.siteId, onState: (text) => this.progress(job.jobId, 'processing', text).catch(() => {}) }));
+      this.driveProviders.set(job.jobId, require('../drive/driveMediaProvider').forUser({ userId: job.userId, siteId: job.siteId, links: require('../drive/driveLinks').extractDriveLinks(require('./templateValidationService').ownerWords(job.instruction)), onState: (text) => this.progress(job.jobId, 'processing', text).catch(() => {}) }));
     }
     return this.driveProviders.get(job.jobId);
   }
@@ -581,7 +581,19 @@ class TemplateJobManager {
     }
     // A website run that saved nothing puts the site back BEFORE it is reported as failed, so what the owner sees afterwards is the working website.
     if (job.type === 'site-customize') await rollbackIfUseless(job);
-    const updated = await this.move(job.jobId, 'failed', { error: shown, errorCode: code, stepName: 'Failed', completedAt: new Date(), leaseOwner: null, leaseExpiresAt: null, result: { detail: message.slice(0, 600), ...(error?.issues?.length ? { issues: error.issues.slice(0, 8).map((item) => ({ stage: item.stage, path: item.path, message: String(item.message || '').slice(0, 300) })) } : {}) } });
+    // The same structured account a finished job gives: which stage, why, how often it was tried, whether trying again can help, what to do.
+    let outcome = null;
+    try {
+      const known = await TemplateGenerationJob.findOne({ jobId: job.jobId }).select('requirements attempts').lean();
+      const asksUser = code === 'NEEDS_CLARIFICATION';
+      outcome = {
+        state: asksUser ? 'NEEDS_USER_INPUT' : 'FAILED',
+        requirements: (known?.requirements || []).map((item) => ({ ...item, status: 'not-done' })),
+        failures: [{ stage: 'job', status: 'failed', expected: null, actual: null, reason: shown, attempts: known?.attempts || job.attempts || 0, recoveryAvailable: isHealable(error) && !timedOut && !leaseLost, suggestedAction: require('./templateJobLog').WHY?.[code]?.[1] || (asksUser ? 'Answer the question and send the request again.' : 'Try again, or describe the change in smaller steps.'), needsUser: asksUser, items: [] }],
+        stages: [], summary: shown
+      };
+    } catch { outcome = null; }
+    const updated = await this.move(job.jobId, 'failed', { ...(outcome ? { outcome } : {}), error: shown, errorCode: code, stepName: 'Failed', completedAt: new Date(), leaseOwner: null, leaseExpiresAt: null, result: { detail: message.slice(0, 600), ...(error?.issues?.length ? { issues: error.issues.slice(0, 8).map((item) => ({ stage: item.stage, path: item.path, message: String(item.message || '').slice(0, 300) })) } : {}) } });
     // A failed change to ONE section of a page that already exists saved nothing: the page is still the working page it was, so it is not
     // labelled Failed (the job itself, and the message shown for it, still say what went wrong).
     if (updated && job.pageId) await setGeneration(job.pageId, job.type === 'page-regenerate' && job.focusSection ? 'completed' : 'failed', job.type === 'page-regenerate' && job.focusSection ? null : shown);
@@ -810,6 +822,10 @@ class TemplateJobManager {
     // What the instruction MEANS, read once for the whole job (with the page, the selection and the earlier turns); every later step works
     // from it. A request that cannot be acted on safely is asked about here, before any picture is made or any token is spent on the page.
     const nlu = await this.readInstruction({ job, site, pages, files, page, signal });
+    // What the request requires is written down now, before anything runs: the end of the job is judged against it, not against "the AI answered".
+    const requirements = require('./templateRequirements').extractRequirements({ instruction: job.instruction, intent: nlu?.intent || null });
+    await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { requirements: requirements.requirements } }).catch(() => {});
+    await this.progress(job.jobId, 'processing', `Requirements identified: ${requirements.requirements.map((item) => item.description).join('; ').slice(0, 220)}`).catch(() => {});
     let adapted = false;
     try {
       adapted = await this.adaptToCategory({ job, site, pages, files, template, page, signal, nlu });
@@ -826,7 +842,7 @@ class TemplateJobManager {
       adapted = false;
     }
     if (adapted) ({ site, pages, files, template } = await this.context(job));
-    try { await this.writePage({ job, signal, site, pages, files, template, page, adapted, nlu }); }
+    try { await this.writePage({ job, signal, site, pages, files, template, page, adapted, nlu, requirements }); }
     catch (error) { if (adapted) await rollbackIfUseless(job).catch(() => {}); throw error; }
     // The website was adapted to a new subject (its name, menu, footer, records): every other page still holds the old subject's content and is rewritten too.
     // "fill all the pages ...": the page that was asked is written; the same request then goes, one page at a time, to the other pages it names.
@@ -884,7 +900,7 @@ class TemplateJobManager {
     if (queued.length) await addNotice(job, `Your request names several pages. This page is done; the same request is now applied, one page at a time, to: ${queued.join(', ')}.`);
   }
 
-  async writePage({ job, signal, site, pages, files, template, page, adapted, nlu = null }) {
+  async writePage({ job, signal, site, pages, files, template, page, adapted, nlu = null, requirements = null }) {
     // "Rewrite the page from the PDF" with no document attached: the AI would invent the content (or search the web for it). Stop and ask instead.
     if (!job.sourceDocument && require('./templateValidationService').wantsMissingDocument(job.instruction)) {
       throw new generator.PageGenerationError('Your request refers to a PDF or document, but no document reached this job, so there is nothing to take the content from. Nothing was changed. Upload the file in the Documents panel, choose the content you want and use it on this page from there.', { code: 'NEEDS_CLARIFICATION' });
@@ -907,6 +923,7 @@ class TemplateJobManager {
     // Content from a document brings its own pictures: none are searched for or made on top of them.
     if (!adapted && !job.rewrite && !job.sourceDocument) {
       let made = await this.makePagePictures({ job, site, files, page, photos, signal, nlu });
+      await this.noteDriveLinks(job).catch((error) => logger.warn(`Website job ${job.jobId}: Drive link summary failed: ${error.message}`));
       if (made.length) ({ site, pages, files, template } = await this.context(job));
       // Card pictures (one per record of a data file) are set by code, exactly: the model never has to edit (or copy) the data file.
       let placement = null;
@@ -991,14 +1008,113 @@ class TemplateJobManager {
       if (again.missing.length) await addNotice(job, `${again.missing.length} card picture(s) could not be set because the page no longer shows those cards.`);
     }
     for (const note of result.notices || []) await addNotice(job, note);
+    // The page is judged against what was asked, stage by stage; a failed required stage is repaired on its own (never by rewriting the page).
+    let outcome = null;
+    if (requirements) {
+      const checked = await this.verifyRequirements({ job, site, page, files, result, requirements, signal });
+      result = checked.result;
+      outcome = checked.outcome;
+    }
     await this.recordContentValidation(job, page, result);
     await this.progress(job.jobId, 'validating', 'Checks passed');
     // From here the result is stored on the job before anything else is written: whatever happens next, saving can be finished.
     const assets = await collectAssets(result.files, result.changedPaths);
-    const pendingCommit = { pageId: String(page._id), changed: result.changed, previous: result.previous, assets, validation: { mode: result.report?.validationMode || null, status: result.report?.status || null, attempts: result.attempts, functional: result.report?.functional || null }, usage: result.usage, entity: result.entity, intent: result.intent || null, research: result.research || null };
+    const pendingCommit = { pageId: String(page._id), changed: result.changed, previous: result.previous, assets, validation: { mode: result.report?.validationMode || null, status: result.report?.status || null, attempts: result.attempts, functional: result.report?.functional || null }, usage: result.usage, entity: result.entity, intent: result.intent || null, research: result.research || null , outcome };
     await this.progress(job.jobId, 'committing', 'Saving the new version');
     await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { pendingCommit, usage: result.usage } });
     await this.finishCommit(await TemplateGenerationJob.findOne({ jobId: job.jobId }));
+  }
+
+  /**
+   * Builds the page and opens it in the browser with `next` (the files as they would be saved). { ok, report, reason?, notice? }.
+   * An error the site ALREADY had, or the build machine's own failure (dropped connection, timeout), is not this change's: it passes.
+   * A NEW error does not.
+   */
+  async gateCheck({ job, files, next, page, signal }) {
+    const gate = this.deps.buildGate === undefined ? require('./templateValidationService').runBuildGate : this.deps.buildGate;
+    let report = { status: 'passed', validationMode: gate ? 'build' : 'static-only' };
+    if (!gate) return { ok: true, report };
+    try {
+      const gated = await gate(next, { routes: [page.route], extraTests: [], signal, maxRepairs: 0, onProgress: () => {} });
+      return { ok: true, report: gated?.report || report };
+    } catch (error) {
+      if (signal?.aborted || error?.name === 'AbortError') throw error;
+      const environmental = ['infrastructure', 'timeout'].includes(error?.report?.failureKind);
+      if (environmental) return { ok: true, report: { status: 'passed', validationMode: 'static-only', infrastructure: String(error?.report?.reason || error.message).slice(0, 300) } };
+      // Self-healing: an error the site ALREADY had (a warning on this page, a crash elsewhere) is not this change's: swapping picture
+      // paths cannot cause or fix it. The site as it was is checked (once, cached); when every error was already there the change passes.
+      const latest = error?.report?.history?.at(-1)?.diagnostics || [];
+      let before = [];
+      try { before = await generator.baselineFailures(files, { buildGate: gate, routes: [page.route], signal }); } catch (failure) { if (signal?.aborted) throw failure; }
+      const known = new Set(before.map(generator.signatureOf));
+      if (!(before.length && latest.length && latest.every((item) => known.has(generator.signatureOf(item))))) return { ok: false, reason: String(error.message || error).slice(0, 300), report: error?.report || null };
+      return {
+        ok: true,
+        notice: `The page already had a problem before this change, which this change did not cause: ${String(latest[0]?.message || error.message).replace(/\s+/g, ' ').slice(0, 160)}. The new pictures were saved.`,
+        report: { status: 'passed', validationMode: 'static-only', preexisting: latest.slice(0, 4).map((item) => String(item.message || '').slice(0, 160)) }
+      };
+    }
+  }
+
+  /** What the owner reads while a stage of the final verification runs (the job's step line; polled by the studio). */
+  verificationStep(stage, status, detail = {}) {
+    const n = (value) => (Number.isFinite(value) ? value : '?');
+    if (stage === 'recovery') return status === 'started' ? `Recovering what is missing: ${(detail.people || []).length} portrait(s)` : `Recovery finished: ${n(detail.stored)} portrait(s) found, ${(detail.remaining || []).length} still missing`;
+    if (stage === 'portrait_candidates' && status === 'started') return `Reading the source page for portraits (try ${detail.attempt})`;
+    if (stage === 'portrait_association' && status === 'info') return `Portraits matched to people on ${String(detail.page || '').replace(/^https?:\/\//, '').slice(0, 60)}: ${detail.assigned} of ${detail.people}`;
+    if (stage === 'portrait_selected') return `Checking the portraits on the page: ${n(detail.actual)} of ${n(detail.expected)} are right`;
+    if (stage === 'portrait_insert') return status === 'passed' ? `Portraits inserted: ${n(detail.actual)}` : `Portraits inserted: ${n(detail.actual)} (some were not placed)`;
+    if (stage === 'preview_render') return status === 'failed' ? 'The page did not render with the new portraits: they were taken back' : 'Preview checked with the new portraits';
+    if (stage === 'final') return `Final verification: ${n(detail.actual)} of ${n(detail.expected)} portraits in place`;
+    return '';
+  }
+
+  /**
+   * Judges the written page against the requirements and repairs only what failed. Returns { result, outcome }.
+   * Nothing here can fail the job: when the verification itself cannot run, the outcome says the page could not be checked.
+   */
+  async verifyRequirements({ job, site, page, files, result, requirements, signal }) {
+    const verification = require('./templateTaskVerification');
+    // Steps are written one after another and awaited before the job moves on, so the owner's line never lags behind or lands after "Saved".
+    let steps = Promise.resolve();
+    const onEvent = (stage, status, detail) => { const text = this.verificationStep(stage, status, detail); if (text) steps = steps.then(() => this.progress(job.jobId, 'validating', text)).catch(() => {}); };
+    try {
+      const { fetchPage, fetchPicture } = require('./templateImageImportService');
+      const uploads = require('./templateUploadService');
+      const fresh = await TemplateGenerationJob.findOne({ jobId: job.jobId }).select('research').lean();
+      const records = fresh?.research?.knowledge?.records || [];
+      const addressOf = (source) => (typeof source === 'string' ? source : source?.url || '');
+      const unique = (list) => [...new Set(list.filter((address) => /^https?:\/\//i.test(address)))];
+      const researchSources = unique(records.flatMap((record) => (record.sources || []).map(addressOf)));
+      const personSources = unique(records.filter((record) => record.type === 'person').flatMap((record) => (record.sources || []).map(addressOf))).slice(0, 4);
+      const deps = {
+        fetchPage: this.deps.fetchPage || fetchPage,
+        fetchPicture: this.deps.fetchPicture || fetchPicture,
+        upload: this.deps.uploadPicture || (async ({ buffer, name }) => {
+          const { photo } = await uploads.addUpload({ user: job.userId, siteId: String(site._id), buffer, originalName: name, pageId: String(page._id) });
+          return { path: String(photo.path || '').replace(/^public/, '').replace(/^([^/])/, '/$1') };
+        }),
+        researchSources: fresh?.research ? researchSources : undefined,
+        renderCheck: async (next) => { const gate = await this.gateCheck({ job, files: result.files, next, page, signal }); return { ok: gate.ok, reason: gate.reason }; }
+      };
+      const checked = await verification.verifyAndRecover({ requirements: requirements.requirements, files: result.files, page, sources: personSources, deps, onEvent });
+      await steps;
+      signal?.throwIfAborted();
+      let next = result;
+      if (checked.files !== result.files) {
+        const diff = store.diffFiles(files, checked.files);
+        next = { ...result, files: checked.files, changed: diff.changed, previous: diff.previous, changedPaths: diff.changed.map((file) => file.path) };
+      }
+      await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { outcome: checked.outcome } }).catch(() => {});
+      if (checked.outcome.state !== verification.STATES.COMPLETED) await addNotice(job, checked.outcome.summary);
+      return { result: next, outcome: checked.outcome };
+    } catch (error) {
+      if (signal?.aborted || error instanceof JobCancelled || error?.name === 'AbortError') throw error;
+      logger.warn(`Template job ${job.jobId}: the final verification could not run: ${error.message}`);
+      const outcome = { state: 'PARTIALLY_COMPLETED', requirements: requirements.requirements.map((item) => ({ ...item, status: 'unverified' })), failures: [verification.failure('final', { reason: `The final check could not run (${String(error.message).slice(0, 160)}), so the result was not verified against the request.`, recoveryAvailable: true, suggestedAction: 'Open the page and check it, or try the request again.' })], stages: [], summary: 'The page was saved, but it could not be checked against your request. Please look at it before relying on it.' };
+      await addNotice(job, outcome.summary);
+      return { result, outcome };
+    }
   }
 
   /**
@@ -1009,33 +1125,10 @@ class TemplateJobManager {
     const diff = store.diffFiles(files, next);
     if (!diff.changed.length) return false;
     await this.progress(job.jobId, 'validating', 'Checking the page with its new pictures');
-    const gate = this.deps.buildGate === undefined ? require('./templateValidationService').runBuildGate : this.deps.buildGate;
-    let report = { status: 'passed', validationMode: gate ? 'build' : 'static-only' };
-    if (gate) {
-      try {
-        const gated = await gate(next, { routes: [page.route], extraTests: [], signal, maxRepairs: 0, onProgress: () => {} });
-        report = gated?.report || report;
-      } catch (error) {
-        if (signal?.aborted || error?.name === 'AbortError') throw error;
-        const environmental = ['infrastructure', 'timeout'].includes(error?.report?.failureKind);
-        if (environmental) report = { status: 'passed', validationMode: 'static-only', infrastructure: String(error?.report?.reason || error.message).slice(0, 300) };
-        else {
-          // Self-healing: an error the site ALREADY had (a warning on this page, a crash elsewhere) is not this change's: swapping picture
-          // paths cannot cause or fix it. The site as it was is checked (once, cached); when every error was already there the pictures
-          // are saved and the owner is told. A NEW error sends the change to the page writer as before.
-          const latest = error?.report?.history?.at(-1)?.diagnostics || [];
-          let before = [];
-          try { before = await generator.baselineFailures(files, { buildGate: gate, routes: [page.route], signal }); } catch (failure) { if (signal?.aborted) throw failure; }
-          const known = new Set(before.map(generator.signatureOf));
-          if (!(before.length && latest.length && latest.every((item) => known.has(generator.signatureOf(item))))) {
-            logger.warn(`Template job ${job.jobId}: the page with its new pictures did not pass the build check; writing it the usual way. ${error.message}`);
-            return false;
-          }
-          await addNotice(job, `The page already had a problem before this change, which this change did not cause: ${String(latest[0]?.message || error.message).replace(/\s+/g, ' ').slice(0, 160)}. The new pictures were saved.`);
-          report = { status: 'passed', validationMode: 'static-only', preexisting: latest.slice(0, 4).map((item) => String(item.message || '').slice(0, 160)) };
-        }
-      }
-    }
+    const checked = await this.gateCheck({ job, files, next, page, signal });
+    if (!checked.ok) { logger.warn(`Template job ${job.jobId}: the page with its new pictures did not pass the build check; writing it the usual way. ${checked.reason}`); return false; }
+    if (checked.notice) await addNotice(job, checked.notice);
+    const report = checked.report;
     const changedPaths = diff.changed.map((file) => file.path);
     const assets = await collectAssets(next, changedPaths);
     const pendingCommit = { pageId: String(page._id), changed: diff.changed, previous: diff.previous, assets, validation: { mode: report.validationMode || null, status: report.status || null, attempts: 1, functional: null }, usage: null, entity: null, intent: null, research: null };
@@ -1136,7 +1229,8 @@ class TemplateJobManager {
     await this.applyChange({ job, site, page, pending, revisionJobId: job.jobId });
     // The change may have rewritten the records a detail page shows (its sample /listings/k-1001 is gone): that page is moved to one that exists.
     await require('./templatePageService').healSampleRoutes(site).catch((error) => logger.warn(`Template job ${job.jobId}: sample routes were not checked: ${error.message}`));
-    if (page) await setGeneration(page._id, 'completed');
+    // A page that was saved but does not satisfy what was asked is not labelled Completed: it is marked for review with the reason.
+    if (page) await (pending.outcome && pending.outcome.state !== 'COMPLETED' ? setGeneration(page._id, 'needs-review', pending.outcome.summary) : setGeneration(page._id, 'completed'));
     const flaggedPages = await this.flagOtherPages(job, site, page, pending);
     for (const entry of pending.pageRevisions || []) {
       const target = await TemplatePage.findOne({ _id: entry.pageId, siteId: site._id });
@@ -1149,7 +1243,8 @@ class TemplateJobManager {
     const fresh = page ? await TemplatePage.findById(page._id) : null;
     const done = await this.move(job.jobId, 'completed', {
       stepName: 'Completed', completedAt: new Date(), leaseOwner: null, leaseExpiresAt: null, pendingCommit: null,
-      result: { changedPaths: pending.changed.map((file) => file.path), revision: fresh?.currentRevision ?? null, pageId: pending.pageId || null, flaggedPages, validation: pending.validation, entity: pending.entity || null, intent: pending.intent || null, research: pending.research || null, notices: noticesOf(job) }
+      result: { changedPaths: pending.changed.map((file) => file.path), revision: fresh?.currentRevision ?? null, pageId: pending.pageId || null, flaggedPages, validation: pending.validation, entity: pending.entity || null, intent: pending.intent || null, research: pending.research || null, notices: noticesOf(job), outcome: pending.outcome || null },
+      ...(pending.outcome ? { outcome: pending.outcome } : {})
     });
     if (!done) throw new ConflictError('The job was no longer committing when it finished.');
     logger.info(`Template job ${job.jobId} completed in ${Math.round((Date.now() - new Date(job.startedAt || job.createdAt).getTime()) / 1000)}s.`);
@@ -1281,6 +1376,17 @@ class TemplateJobManager {
   }
 
   /** Saves one finished picture into the site (right away, so an interrupted run keeps what it already paid for). */
+  /** Google Drive links written in the instruction: what was really read and used (real counts), and what could not be opened and why. */
+  async noteDriveLinks(job) {
+    const drive = this.deps.driveMedia !== undefined ? this.deps.driveMedia : this.driveFor(job);
+    const sum = drive && typeof drive.summary === 'function' ? drive.summary() : null;
+    if (!sum) return;
+    if (sum.failure) { await addNotice(job, `Your Google Drive link could not be read, so no pictures were taken from it (nothing from the web replaced them): ${String(sum.failure).slice(0, 300)}`); return; }
+    if (!sum.images && sum.documents) { await addNotice(job, `Your Google Drive link holds ${sum.documents} document${sum.documents === 1 ? '' : 's'} (PDF or similar) and no pictures, so no pictures were taken from it. The documents can be added to the AI as reading material from the Google Drive window.`); return; }
+    const files = sum.images + sum.videos;
+    await addNotice(job, `Google Drive link${sum.links === 1 ? '' : 's'}: ${files} media file${files === 1 ? '' : 's'} found${sum.folders ? ` in ${sum.folders} folder${sum.folders === 1 ? '' : 's'}` : ''}${sum.duplicates ? `, ${sum.duplicates} duplicate${sum.duplicates === 1 ? '' : 's'} skipped` : ''}${sum.other ? `, ${sum.other} other file${sum.other === 1 ? '' : 's'} ignored` : ''}; ${sum.used} used on the website and saved to its own library (the site no longer depends on your Drive).${sum.truncated ? ' The folder is very large, so only the first files were read.' : ''}`);
+    for (const problem of sum.problems.slice(0, 5)) await addNotice(job, `A Google Drive link could not be read: ${String(problem.message).slice(0, 240)}`);
+  }
   /** Pictures the Drive had no suitable file for: the owner is told which, and what they can do (nothing was taken from the web). */
   async noteDriveMisses(job, images) {
     const missed = (images || []).filter((entry) => entry.driveMiss);
@@ -1497,6 +1603,7 @@ class TemplateJobManager {
       sitePlan.imagesApplied = true;
       await savePlanState();
       imageSummary = { ready: outcome.ready, failed: outcome.failed, skipped: outcome.skipped, notes: outcome.notes };
+      await this.noteDriveLinks(job).catch((error) => logger.warn(`Website job ${job.jobId}: Drive link summary failed: ${error.message}`));
       await this.noteDriveMisses(job, outcome.images);
       ctx = await this.context(job);
     }

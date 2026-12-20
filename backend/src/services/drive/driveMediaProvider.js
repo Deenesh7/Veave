@@ -89,10 +89,12 @@ const PICTURE_DOWNLOAD_MAX = () => Number.parseInt(process.env.DRIVE_PICTURE_MAX
  * @param {object} p
  * @param {string} p.userId
  * @param {string} [p.siteId]
+ * @param {Array}  [p.links]       Drive links written in the owner's instruction ([{ kind, id, resourceKey }]). When there are any, ONLY
+ *                                 those are read (the owner need not own them), and the global "Use Google Drive Media" setting is not needed.
  * @param {function} [p.onState]   (text) => void   what the owner sees while it works (only real counts)
  * @param {object} [p.deps]        test seams: { drive, vision }
  */
-function forUser({ userId, siteId = null, onState = () => {}, deps = {} }) {
+function forUser({ userId, siteId = null, links = [], onState = () => {}, deps = {} }) {
   const api = deps.drive || drive;
   const used = new Set();
   const downloads = new Map();
@@ -102,7 +104,15 @@ function forUser({ userId, siteId = null, onState = () => {}, deps = {} }) {
   let visionBudget = Number.parseInt(process.env.DRIVE_VISION_BUDGET, 10) || 30;
   const say = (text) => { try { onState(text); } catch { /* progress text never fails a job */ } };
 
+  const linked = Array.isArray(links) && links.length > 0;
+  let linkFacts = null; // what reading the links found: { stats, problems, truncated }
+  let linkFailure = ''; // why nothing could be read, when no link could be opened
   const mode = async () => {
+    if (linked) {
+      // Links that only hold documents (a PDF, a Google Doc) have nothing for the pictures: the normal picture sources then run as before.
+      try { const found = await ensureIndex(); if (!found.items.length && !(found.problems || []).length && (found.stats?.documents || 0) > 0) return { active: false }; } catch { /* reported when the pictures are prepared */ }
+      return { active: true, fromLinks: true };
+    }
     if (!setting) setting = await api.settings(userId);
     if (!setting.useDriveMedia) return { active: false };
     if (setting.status === 'connected') return { active: true };
@@ -111,8 +121,10 @@ function forUser({ userId, siteId = null, onState = () => {}, deps = {} }) {
 
   const ensureIndex = () => {
     if (!indexPromise) {
-      say('Searching your Google Drive…');
-      indexPromise = api.mediaIndex(userId).catch((error) => { indexPromise = null; throw error; });
+      say(linked ? 'Reading the Google Drive link' + (links.length === 1 ? '' : 's') + ' from your instruction…' : 'Searching your Google Drive…');
+      indexPromise = (linked
+        ? api.linkIndex(userId, links, { onProgress: (stats) => say(`Reading the Google Drive folder: ${stats.images + stats.videos} media file${stats.images + stats.videos === 1 ? '' : 's'} so far…`) }).then((found) => { linkFacts = found; return found; })
+        : api.mediaIndex(userId)).catch((error) => { indexPromise = null; if (linked) linkFailure = String(error.message || 'The link could not be read.'); throw error; });
     }
     return indexPromise;
   };
@@ -122,8 +134,11 @@ function forUser({ userId, siteId = null, onState = () => {}, deps = {} }) {
     try { const cfg = require('../ai/images/imageConfig').imageConfig(); return cfg.visionEval ? require('../ai/workers/modelClients').makeVision({ model: cfg.visionModel }) : null; } catch { return null; }
   };
 
-  const pictures = (found) => found.items.filter((item) => item.kind === 'image' && !NOT_PHOTO.test(item.name));
-  const videos = (found) => found.items.filter((item) => item.kind === 'video');
+  // Files the owner ticked in the Drive window ("#only=" on the link): when there are any, nothing else is used.
+  const onlyIds = new Set((links || []).flatMap((link) => link.only || []));
+  const allowed = (item) => !onlyIds.size || onlyIds.has(item.id);
+  const pictures = (found) => found.items.filter((item) => item.kind === 'image' && !NOT_PHOTO.test(item.name) && allowed(item));
+  const videos = (found) => found.items.filter((item) => item.kind === 'video' && allowed(item));
 
   /** Reads the Drive once and tells the owner what was found (real counts: files read, and how many fit what this website needs). */
   async function prepare({ plan = {}, entries = [], pages = [] }) {
@@ -131,6 +146,11 @@ function forUser({ userId, siteId = null, onState = () => {}, deps = {} }) {
     if (announced) return found;
     announced = true;
     const imgs = pictures(found); const vids = videos(found);
+    if (linked) {
+      const st = found.stats || {};
+      say(`Found ${imgs.length} picture${imgs.length === 1 ? '' : 's'}${vids.length ? ` and ${vids.length} video${vids.length === 1 ? '' : 's'}` : ''} in ${st.folders ? `${st.folders} Google Drive folder${st.folders === 1 ? '' : 's'}` : 'your Google Drive link'}${st.duplicates ? `, ${st.duplicates} duplicate${st.duplicates === 1 ? '' : 's'} skipped` : ''}${st.documents ? `, ${st.documents} document${st.documents === 1 ? '' : 's'} left for the document import` : ''}${st.other ? `, ${st.other} other file${st.other === 1 ? '' : 's'} ignored` : ''}${found.truncated ? ' (the first ones, the folder is very large)' : ''}.`);
+      for (const problem of found.problems || []) say(`One Google Drive link could not be read: ${problem.message}`);
+    }
     const wanted = entries.map((entry) => queryTerms({ plan, entry }));
     const relevantImages = imgs.filter((item) => wanted.some((terms) => textScore(item, terms).topic >= MIN_TOPIC())).length;
     const siteTerms = [...queryTerms({ plan, entry: { subject: 'campus introduction tour overview' } }), ...pages.flatMap((page) => queryTerms({ plan, entry: {}, page }))];
@@ -140,7 +160,7 @@ function forUser({ userId, siteId = null, onState = () => {}, deps = {} }) {
   }
 
   async function bytesOf(file, maxBytes) {
-    if (!downloads.has(file.id)) downloads.set(file.id, api.download(userId, file.id, { maxBytes }).catch((error) => { downloads.delete(file.id); throw error; }));
+    if (!downloads.has(file.id)) downloads.set(file.id, api.download(userId, file.id, { maxBytes, access: file.access === 'public' ? { anonymous: true } : null }).catch((error) => { downloads.delete(file.id); throw error; }));
     return downloads.get(file.id);
   }
 
@@ -156,15 +176,23 @@ function forUser({ userId, siteId = null, onState = () => {}, deps = {} }) {
     const ranked = free.map((item) => ({ item, text: textScore(item, terms) })).filter((row) => row.text.topic >= MIN_TOPIC())
       .map((row) => ({ ...row, total: row.text.score + fitBonus(row.item, { aspect, hero }) }))
       .sort((a, b) => b.total - a.total || String(b.item.modifiedTime).localeCompare(String(a.item.modifiedTime)));
-    const see = looker();
-    let candidates = ranked.slice(0, 6).map((row) => ({ item: row.item, why: `matches ${row.text.hits.slice(0, 4).join(', ')}`, needsLook: false }));
+    // The owner's own link or ticked files: the slots are simply filled with the best pictures of it (largest, best fitting the slot), with no
+    // search by name and no picture check. The web is not used for a slot a picture of the link can fill.
+    const see = linked ? null : looker();
+    let candidates;
+    if (linked) {
+      const pixels = (item) => (item.width || 0) * (item.height || 0);
+      const pool = free.length ? free : pictures(found).filter((item) => !used.has(item.id) && !excludeUrls.has(`drive:${item.id}`));
+      candidates = [...pool].sort((a, b) => fitBonus(b, { aspect, hero }) - fitBonus(a, { aspect, hero }) || pixels(b) - pixels(a) || String(b.modifiedTime).localeCompare(String(a.modifiedTime)))
+        .slice(0, 6).map((item) => ({ item, why: 'best quality picture of your link', needsLook: false }));
+    } else candidates = ranked.slice(0, 6).map((row) => ({ item: row.item, why: `matches ${row.text.hits.slice(0, 4).join(', ')}`, needsLook: false }));
     // Files with no useful name, folder or description (camera names) can only be judged by looking at them.
     if (see && candidates.length < 3) {
-      const blind = free.filter((item) => !ranked.some((row) => row.item.id === item.id) && CAMERA_NAME.test(item.name) && !(item.folders || []).length && !item.description)
+      const blind = free.filter((item) => !ranked.some((row) => row.item.id === item.id) && CAMERA_NAME.test(item.name) && (linked || !(item.folders || []).length) && !item.description)
         .sort((a, b) => fitBonus(b, { aspect, hero }) - fitBonus(a, { aspect, hero })).slice(0, 5);
       candidates = [...candidates, ...blind.map((item) => ({ item, why: 'looked at (its name says nothing)', needsLook: true }))];
     }
-    let reason = ranked.length ? 'none of the matching files could be used' : `no file in your Google Drive matches "${String(entry.subject || entry.alt || entry.key).slice(0, 80)}"`;
+    let reason = linked ? 'none of the pictures of your Google Drive link could be used for this slot' : ranked.length ? 'none of the matching files could be used' : `no file in your Google Drive matches "${String(entry.subject || entry.alt || entry.key).slice(0, 80)}"`;
     for (const { item, why, needsLook } of candidates) {
       signal?.throwIfAborted();
       // Claimed before anything is awaited, so slots that run side by side never pick the same file.
@@ -260,7 +288,15 @@ function forUser({ userId, siteId = null, onState = () => {}, deps = {} }) {
     return { placed, notes };
   }
 
-  return { mode, prepare, findPicture, findVideo, placeVideos, recordSource, say, ensureIndex, used };
+  /** The real numbers of this job's links: files read, pictures taken for the website, links that could not be read. null without links. */
+  function summary() {
+    if (linked && !linkFacts && linkFailure) return { failure: linkFailure, links: links.length, images: 0, videos: 0, folders: 0, duplicates: 0, other: 0, used: 0, truncated: false, problems: [] };
+    if (!linked || !linkFacts) return null;
+    const st = linkFacts.stats || {};
+    return { links: links.length, images: st.images || 0, videos: st.videos || 0, folders: st.folders || 0, duplicates: st.duplicates || 0, documents: st.documents || 0, other: st.other || 0, used: used.size, truncated: Boolean(linkFacts.truncated), problems: linkFacts.problems || [] };
+  }
+
+  return { mode, prepare, findPicture, findVideo, placeVideos, recordSource, say, ensureIndex, used, summary, linked };
 }
 
 module.exports = { forUser, queryTerms, textScore, fitBonus, tokens, SIZES };

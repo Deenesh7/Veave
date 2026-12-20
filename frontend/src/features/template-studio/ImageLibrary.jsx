@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Globe, UploadCloud, Check, X, RotateCcw, AlertCircle, ImageOff, Sparkles, SplitSquareHorizontal, MapPin, ChevronDown, Film } from 'lucide-react';
+import { Globe, HardDrive, UploadCloud, Check, X, RotateCcw, AlertCircle, ImageOff, Sparkles, SplitSquareHorizontal, MapPin, ChevronDown, Film } from 'lucide-react';
 import { useTemplateStudioStore, MEDIA_TYPES, DOCUMENT_TYPES, MAX_ATTACH } from '../../store/templateStudioStore';
 import { ConfirmModal, Spinner, Skeleton, IconButton, inputClass, ink, muted, line } from './ui';
 import { pagePhotos, imageFilesOf, isRetryable, studioMayTakePaste } from './panelLogic';
@@ -187,7 +187,8 @@ export default function ImageLibrary({ disabled = false }) {
       >
         <p className={`flex items-center justify-center gap-1.5 text-xs ${ink}`}><UploadCloud className={`h-4 w-4 shrink-0 ${dragging ? 'text-[#5E7B5F]' : muted}`} aria-hidden="true" />Drop photos or videos, or <button type="button" disabled={disabled} onClick={() => input.current?.click()} className="font-medium text-[#5E7B5F] underline underline-offset-2 hover:text-[#506B52] disabled:no-underline disabled:opacity-60">browse</button></p>
         <p className={`mt-0.5 text-[10px] ${muted}`}>PNG, JPEG, WebP, GIF, AVIF · 8 MB each · MP4 or WebM video · 25 MB · PDF or PowerPoint documents open for review</p>
-        <div className="mt-2 flex items-center gap-1.5">
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <button type="button" disabled={disabled} onClick={() => window.dispatchEvent(new CustomEvent('studio-drive-connect'))} className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#CFC8B6] bg-white px-2 py-1 text-[11px] font-medium hover:bg-[#EFEBE1] disabled:opacity-60"><HardDrive className="h-3 w-3" aria-hidden="true" />Google Drive</button>
           <button type="button" disabled={disabled} onClick={browseGoogle} className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#CFC8B6] bg-white px-2 py-1 text-[11px] font-medium hover:bg-[#EFEBE1] disabled:opacity-60"><Globe className="h-3 w-3" aria-hidden="true" />Browse Google Images</button>
           <input value={address} readOnly={disabled || fetching} onChange={(event) => setAddress(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addAddress(address); } }} onPaste={(event) => { const text = (event.clipboardData?.getData('text/plain') || '').trim(); if (/^(https?:\/\/|data:image\/)\S+$/i.test(text)) setTimeout(() => addAddress(text), 0); }} placeholder="Paste a picture address" aria-label="Picture address" className={`${inputClass} min-w-0 flex-1 !py-1 text-xs`} />
           {fetching ? <Spinner className="h-3.5 w-3.5 text-[#5E7B5F]" /> : null}

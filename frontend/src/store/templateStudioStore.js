@@ -1077,7 +1077,9 @@ export const useTemplateStudioStore = create((set, get) => ({
       const pageId = job.pageId || get().activePageId;
       if (pageId && pageId === get().activePageId) { get().loadRevisions(pageId); get().loadSections(pageId); }
       get().loadImages();
-      if (job.pageId) { const part = String(get().lastRequest?.pageId === job.pageId ? get().lastRequest.focusSection || '' : '').trim(); const unverified = job.result?.validation?.functional?.status === 'unverified'; if (unverified) get().flash('info', 'Saved, but the new behaviour could not be tested automatically. Please try it in the preview.'); else get().flash('success', part ? `The section “${part}” was updated and saved.` : 'The page was regenerated and saved.'); }
+      // Saved is not the same as done: when the final check found a requirement unmet, the owner is told exactly that (never "saved" alone).
+      if (job.pageId && job.outcome && job.outcome.state && job.outcome.state !== 'COMPLETED') get().flash('info', String(job.outcome.summary || 'The page was saved, but not everything you asked for was done.').slice(0, 600));
+      else if (job.pageId) { const part = String(get().lastRequest?.pageId === job.pageId ? get().lastRequest.focusSection || '' : '').trim(); const unverified = job.result?.validation?.functional?.status === 'unverified'; if (unverified) get().flash('info', 'Saved, but the new behaviour could not be tested automatically. Please try it in the preview.'); else get().flash('success', part ? `The section “${part}” was updated and saved.` : 'The page was regenerated and saved.'); }
       else if (job.result?.needsAttention) get().flash('info', `Website generated: ${job.result.completed} of ${job.result.total} pages are ready. ${job.result.needsAttention} need${job.result.needsAttention === 1 ? 's' : ''} attention${job.result.images && (job.result.images.failed || job.result.images.skipped) ? ` (${job.result.images.failed + job.result.images.skipped} picture${job.result.images.failed + job.result.images.skipped === 1 ? '' : 's'} could not be made)` : ''}.`);
       else get().flash('success', `Your website is ready: all ${job.result?.total || ''} pages were generated.`.replace('all  pages', 'all pages'));
     } else if (job.status === 'failed') {
@@ -1448,6 +1450,24 @@ export const useTemplateStudioStore = create((set, get) => ({
     } catch (error) {
       if (get().documentReview) set({ documentReview: { docId: null, uploading: false, progress: 0, name: url, error: apiMessage(error, 'That address could not be read.'), retryUrl: { url, options } } });
       return false;
+    }
+  },
+  // Documents (PDF, Word, PowerPoint, Excel, Google Docs) behind Google Drive links in the instruction: public links need no Google sign-in.
+  openDocumentsFromDrive: async (text, fileIds = null, { quiet = false } = {}) => {
+    const siteId = get().activeSiteId;
+    if (!siteId) return null;
+    if (!quiet) set({ documentReview: { docId: null, uploading: true, progress: 0, name: 'Google Drive', error: null, fetching: true } });
+    try {
+      const res = await templateSiteService.importDriveDocuments(siteId, text, fileIds);
+      const { imported = [], problems = [] } = res.data;
+      if (!imported.length) { set({ documentReview: null }); get().flash('error', problems[0]?.message || 'No document could be imported from that link.'); return res.data; }
+      if (!quiet) set({ documentReview: { docId: imported[0].id, uploading: false, progress: 1, name: imported[0].name, error: null } });
+      get().flash(problems.length ? 'info' : 'success', `${imported.length} document${imported.length === 1 ? '' : 's'} from Google Drive added to your documents${imported.length > 1 ? ' (the first one is open)' : ''}.${problems.length ? ` ${problems.length} could not be imported: ${problems[0].message}` : ''}`);
+      return res.data;
+    } catch (error) {
+      set({ documentReview: null });
+      get().flash('error', apiMessage(error, 'The documents could not be imported from Google Drive.'));
+      return null;
     }
   },
   // The owner's selection from a document goes to the page writer; the website is saved by that job, and can be undone from the review banner.

@@ -14,11 +14,14 @@ export const templateSiteService = {
   // Google Drive (media source). Tokens never reach the browser: only the connected account and the settings.
   driveStatus: () => api.get('/drive/status'),
   driveConnect: () => api.post('/drive/connect'),
+  driveCheckLinks: (text) => api.post('/drive/check-links', { text }),
+  drivePreviewLink: (text) => api.post('/drive/preview-link', { text }, { timeout: 120000 }),
+  driveLinkThumb: (fileId, access, size = 400) => api.get(`/drive/link-thumbnail/${encodeURIComponent(fileId)}?size=${size}${access === 'public' ? '&access=public' : ''}`, { responseType: 'blob', timeout: 60000 }),
   driveDisconnect: () => api.post('/drive/disconnect'),
   driveSettings: (useDriveMedia) => api.patch('/drive/settings', { useDriveMedia }),
   driveBrowse: (params) => api.get('/drive/browse', { params, timeout: 60000 }),
   driveBlob: (fileId, kind = 'thumbnail') => api.get(`/drive/files/${encodeURIComponent(fileId)}/${kind}`, { responseType: 'blob', timeout: 120000 }),
-  uploadFromDrive: (siteId, fileId, { pageId = null } = {}) => api.post(`/template-sites/${siteId}/uploads/from-drive`, { fileId, pageId }, { timeout: 180000 }),
+  uploadFromDrive: (siteId, fileId, { pageId = null, access = null } = {}) => api.post(`/template-sites/${siteId}/uploads/from-drive`, { fileId, pageId, access }, { timeout: 180000 }),
   listSites: () => api.get('/template-sites'),
   createSite: (data) => api.post('/template-sites', data),
   getSite: (siteId) => api.get(`/template-sites/${siteId}`),
@@ -76,6 +79,7 @@ export const templateSiteService = {
     });
   },
   createDocumentFromUrl: (siteId, data) => api.post(`/template-sites/${siteId}/documents/from-url`, data, { timeout: 60000 }),
+  importDriveDocuments: (siteId, text, fileIds = null) => api.post(`/template-sites/${siteId}/documents/from-drive`, { text, fileIds }, { timeout: 120000 }),
   listDocuments: (siteId) => api.get(`/template-sites/${siteId}/documents`),
   getDocument: (siteId, docId, { summary = false } = {}) => api.get(`/template-sites/${siteId}/documents/${docId}`, { params: summary ? { summary: 1 } : undefined, timeout: 60000 }),
   getDocumentAsset: (siteId, docId, key) => api.get(`/template-sites/${siteId}/documents/${docId}/assets/${key}`, { responseType: 'blob', timeout: 120000 }),

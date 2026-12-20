@@ -385,7 +385,8 @@ function keepRatioFor({ instruction, attachments = [], siteWide = false, rewrite
 // section ... do not touch, restyle, reword, reorder or REMOVE them ...)" and the note about a failed earlier try. None of it is the
 // owner's request ("remove" in that note once made every ticked-section edit look like a request to delete the section).
 const CONTEXT_MARK = /\n\n(?:SECTION(?: \d+)? CONTENT|PAGE CONTENT|PAGE CONTEXT|\(The owner|\(A previous try|This applies to the text)/;
-const ownerWords = (instruction) => { const text = String(instruction || ''); const at = text.search(CONTEXT_MARK); return at >= 0 ? text.slice(0, at) : text; };
+const SELECTED_ELEMENT_NOTE = / \(about (?:this element|these elements) the owner selected in this section:[\s\S]*?; change only (?:it|them) unless told otherwise\)/;
+const ownerWords = (instruction) => { const text = String(instruction || ''); const at = text.search(CONTEXT_MARK); return (at >= 0 ? text.slice(0, at) : text).replace(SELECTED_ELEMENT_NOTE, ''); };
 
 const DOCUMENT_CONTENT = /\b(?:rewi?r?i?te|replace|update|fill|use|write|build|make|create|take|copy|extract|based on|from|like|per|according to)\b[^.\n]{0,80}\b(?:pdf|pptx?|docx?|powerpoint|word document|(?:uploaded|attached|given|provided) (?:document|file|content))\b/i;
 /** The owner asks for content "from the PDF" (or another document): used when no document was attached to the job. */

@@ -76,6 +76,10 @@ const templateGenerationJobSchema = new mongoose.Schema({
   // The typed research records, the planned sections and the final content report of each page (per page id).
   knowledge: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
   callTimings: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  // What the request REQUIRES (explicit, implied, optional), written down before the work starts, and how the finished work measured up:
+  // { state: COMPLETED | PARTIALLY_COMPLETED | FAILED | NEEDS_USER_INPUT, requirements[], failures[], stages[], summary }.
+  requirements: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  outcome: { type: mongoose.Schema.Types.Mixed, default: null },
   leaseOwner: { type: String, default: null },
   leaseExpiresAt: { type: Date, default: null },
   recoveryAttempts: { type: Number, default: 0 },

@@ -8,6 +8,15 @@ const uid = (req) => String(req.user._id || req.user.id);
 exports.status = wrap(async (req, res) => send(res, { drive: await drive.status(uid(req)) }));
 exports.connect = wrap(async (req, res) => send(res, { url: drive.authUrl(uid(req)) }));
 exports.disconnect = wrap(async (req, res) => send(res, { drive: await drive.disconnect(uid(req)) }));
+// Can the Drive links in the instruction be opened (public first, then this account)? Nothing is downloaded; only names and reasons return.
+exports.checkLinks = wrap(async (req, res) => send(res, { links: await drive.checkLinks(uid(req), String(req.body?.text || '').slice(0, 4000)) }));
+// The box in the Google Drive window: paste a link, see whether it is public and what is in it.
+exports.previewLink = wrap(async (req, res) => send(res, { preview: await drive.previewLink(uid(req), String(req.body?.text || '').slice(0, 1000)) }));
+// A picture of a pasted link, fetched by the server (the key never reaches the page): the public way, or with this user's account.
+exports.linkThumbnail = wrap(async (req, res) => {
+  const { buffer, contentType } = await drive.thumbnail(uid(req), req.params.fileId, req.query.access === 'public' ? { anonymous: true } : null, req.query.size);
+  res.set({ 'Content-Type': /^image\//.test(contentType) ? contentType : 'image/jpeg', 'Cache-Control': 'private, max-age=600', 'X-Content-Type-Options': 'nosniff' }).send(buffer);
+});
 exports.settings = wrap(async (req, res) => send(res, { drive: await drive.setUseDriveMedia(uid(req), Boolean(req.body?.useDriveMedia)) }));
 exports.browse = wrap(async (req, res) => send(res, await drive.browse(uid(req), { folderId: String(req.query.folderId || 'root'), query: String(req.query.q || ''), kind: ['image', 'video'].includes(req.query.kind) ? req.query.kind : 'all', pageToken: String(req.query.pageToken || '') })));
 

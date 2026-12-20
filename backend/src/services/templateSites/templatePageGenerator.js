@@ -298,8 +298,9 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   const readByModel = intentResult && intentResult.source !== 'rules-fallback';
   // "Only the text": no web research (which opens the browser), no pictures searched or made; the layout and the pictures stay.
   const textOnly = Boolean(intentResult?.intent?.text_only) || require('../ai/intentUnderstandingService').asksTextOnly(text);
-  if (textOnly) logger.info(`The ${page.name} page: text only; no web research and no pictures.`);
   const wantsFacts = webResearch.enabled(deps) && (readByModel ? Boolean(intentResult.intent.web_research) : (Boolean(intentResult?.intent.web_research) || require('../ai/intentUnderstandingService').asksForWebResearch(text)));
+  // Said as it is: the facts the owner asked for are still looked up; "text only" only keeps pictures and automatic research out.
+  if (textOnly) logger.info(`The ${page.name} page: text only; no pictures${wantsFacts ? '. The facts the owner asked for are still researched' : ' and no automatic web research'}.`);
   if (wantsFacts) {
     onState('generating', 'Searching the web for the facts');
     research = await timed('web research', () => webResearch.research({ instruction: text, siteName: siteContext?.name || '', brand: brandOf(files), pageName: page.name, page, existing: existingSectionsOf(files, page), intent: intentResult?.intent || null, signal, deps, onStep: (step) => onState('generating', step) }));

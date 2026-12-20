@@ -41,7 +41,7 @@ const page = (doc) => ({
 
 const job = (doc) => ({
   id: doc.jobId, updatedAt: doc.updatedAt, siteId: String(doc.siteId), pageId: doc.pageId ? String(doc.pageId) : null, baseVersionId: doc.baseVersionId ? String(doc.baseVersionId) : null, sourceDocument: doc.sourceDocument ? { documentId: doc.sourceDocument.documentId, name: doc.sourceDocument.documentName } : null, queue: doc.sourceDocument?.queue ? { id: doc.sourceDocument.queue.id, index: doc.sourceDocument.queue.index, total: doc.sourceDocument.queue.total, labels: doc.sourceDocument.queue.steps.map((step) => step.label), nextJobId: doc.sourceDocument.queue.nextJobId || null, error: doc.sourceDocument.queue.error || null } : null, type: doc.type, status: doc.status, progress: doc.progress,
-  stepName: doc.stepName, error: doc.error, errorCode: doc.errorCode, result: doc.result, instruction: doc.instruction,
+  stepName: doc.stepName, error: doc.error, errorCode: doc.errorCode, result: doc.result, requirements: doc.requirements || [], outcome: doc.outcome || null, instruction: doc.instruction,
   attachments: doc.attachments || [], imageResearch: doc.imageResearch ? { ...doc.imageResearch, records: (doc.imageResearch.records || []).map(({ hash, ...record }) => record), missing: require('../services/ai/research/imageResearch').missingSections(doc.imageResearch.records || [], doc.imageResearch.selected || [], doc.imageResearch.mappings || {}) } : null, researchQueue: doc.researchQueue || null, stages: doc.stages || null, missingPictures: doc.missingPictures || [], contentValidation: doc.contentValidation || null, research: doc.research || null, plan: Array.isArray(doc.plan) ? doc.plan.map(({ pageId, name, route, state, error, revision }) => ({ pageId, name, route, state, error, revision })) : [], createdAt: doc.createdAt, completedAt: doc.completedAt, estimate: require('../services/ai/jobEstimate').forTemplateJob(doc)
 });
 
@@ -241,14 +241,16 @@ exports.uploadPhotoFromDrive = wrap(async (req, res) => {
   if (!/^[A-Za-z0-9_-]{6,128}$/.test(fileId)) throw new ValidationError('Choose a file from your Google Drive.');
   const owner = await siteService.getSite(req.user, req.params.siteId);
   const userId = String(req.user._id || req.user.id);
-  const meta = await drive.getFile(userId, fileId);
+  // A file of a pasted public link is read the public way (no sign-in); otherwise with this user's own authorisation.
+  const access = req.body?.access === 'public' ? { anonymous: true } : null;
+  const meta = await drive.getFile(userId, fileId, access);
   // Already imported from this exact version of the file: the existing library entry is used, nothing is downloaded again.
   const known = await TemplateAsset.findOne({ siteId: owner._id, driveFileId: fileId, driveModifiedTime: meta.modifiedTime || '', deletedAt: null });
   if (known) return send(res, { photo: { ...uploads.present(known), reused: true } });
   const video = String(meta.mimeType).startsWith('video/');
   const limit = video ? (Number.parseInt(process.env.TEMPLATE_VIDEO_MAX_BYTES, 10) || 25 * 1024 * 1024) : (Number.parseInt(process.env.TEMPLATE_UPLOAD_MAX_BYTES, 10) || 8 * 1024 * 1024);
   let buffer;
-  try { ({ buffer } = await drive.download(userId, fileId, { maxBytes: video ? limit : 40 * 1024 * 1024 })); } catch (error) { throw error; }
+  try { ({ buffer } = await drive.download(userId, fileId, { maxBytes: video ? limit : 40 * 1024 * 1024, access })); } catch (error) { throw error; }
   // A large photograph is reduced to the size the site stores; Drive keeps the original.
   if (!video && buffer.length > limit) buffer = await require('sharp')(buffer).rotate().resize({ width: 3000, height: 3000, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer();
   const { photo, reused } = await uploads.addUpload({ user: req.user, siteId: req.params.siteId, buffer, originalName: meta.name, pageId: req.body?.pageId });
@@ -465,6 +467,12 @@ exports.uploadDocumentFromUrl = wrap(async (req, res) => {
   const { url, ...options } = req.body || {};
   const result = await documents.createFromUrl({ user: req.user, siteId: req.params.siteId, url, options });
   send(res, result, result.reused ? 200 : 202);
+});
+// Documents behind Google Drive links written in the instruction (public links need no Google sign-in): read by the site's document reader.
+exports.uploadDocumentsFromDrive = wrap(async (req, res) => {
+  const userId = String(req.user._id || req.user.id);
+  const result = await require('../services/drive/driveDocumentImport').importLinkDocuments({ user: req.user, userId, siteId: req.params.siteId, text: String(req.body?.text || '').slice(0, 4000), only: Array.isArray(req.body?.fileIds) ? req.body.fileIds.map(String).slice(0, 12) : null });
+  send(res, result, result.imported.length ? 202 : 200);
 });
 exports.documentEngines = wrap(async (req, res) => { await siteService.getSite(req.user, req.params.siteId); send(res, await documents.engineStatus()); });
 exports.listDocuments = wrap(async (req, res) => send(res, { documents: await documents.list(req.user, req.params.siteId) }));

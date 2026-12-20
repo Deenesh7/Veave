@@ -539,6 +539,9 @@ function auditReading(intent, instruction, ctx = {}) {
     notes.push(`it names "${subject}", which is not what the website is about today (${str(ctx.identity?.name || ctx.identity?.tagline, 60)}), so the content is replaced`);
   }
   if (asksTextOnly(own) && !next.text_only) { next = { ...next, text_only: true }; notes.push('the owner asked for the text only: no pictures, layout or web research'); }
+  // The reading says "text only" but the owner never said so: a model's guess must not switch pictures off. A request to find or list people
+  // ("find all the university heads") changes the people, and a person's portrait is part of that change.
+  if (next.text_only && !asksTextOnly(own)) { next = { ...next, text_only: false }; notes.push('the owner did not ask for the text only, so pictures stay part of the change'); }
   if (!notes.length) return intent;
   return { ...next, confidence: Math.min(next.confidence, 0.8), reasoning_summary: str(`Audited: ${notes.join('; ')}. ${next.reasoning_summary || ''}`, 300) };
 }
