@@ -55,7 +55,7 @@ function defaultAsk() {
 }
 
 /** What pictures to make: [{ subject, section, aspect, alt }] (empty when none are wanted or the plan cannot be made). */
-async function planPictures({ ownerWords, page, sections = [], website = '', records = [], recordsPath = '', focus = '', rewriteFor = '', existing = [], wanted: wantedByIntent, action = '', unnamed = false, deps = {}, signal }) {
+async function planPictures({ ownerWords, page, sections = [], website = '', records = [], recordsPath = '', focus = '', rewriteFor = '', existing = [], wanted: wantedByIntent, action = '', unnamed = false, replaceAll = false, deps = {}, signal }) {
   const ask = deps.askPicturePlan || (process.env.OPENROUTER_API_KEY ? defaultAsk() : null);
   if (!ask) return { pictures: [], usage: null };
   const max = rewriteFor ? rewritePictures() : maxPictures();
@@ -96,7 +96,7 @@ async function planPictures({ ownerWords, page, sections = [], website = '', rec
       replaces: existing[Number(item?.replaces) - 1] || null,
       background: item?.background === true || existing[Number(item?.replaces) - 1]?.kind === 'video'
     })).map((item) => (item.background ? { ...item, aspect: '16:9', section: item.section || item.replaces?.section || '' } : item)).filter((item) => item.subject.length >= 8);
-    return { pictures: action === 'replace' || rewriteFor ? asReplacements(pictures, { existing, unnamed: unnamed || Boolean(rewriteFor), ownerWords, website, max }) : pictures, usage };
+    return { pictures: action === 'replace' || rewriteFor || replaceAll ? asReplacements(pictures, { existing, unnamed: unnamed || Boolean(rewriteFor), replaceAll, ownerWords, website, max }) : pictures, usage };
   } catch (error) {
     if (signal?.aborted) throw error;
     logger.warn(`The pictures for the ${page.name} page could not be planned: ${error.message}`);
@@ -112,7 +112,7 @@ const PLACEHOLDER = /(?:\.svg$|placeholder|\/slot-|\/(?:item|card|hero|about|fea
  * (the one it names, otherwise the next placeholder, otherwise the next picture); one that has nothing left to replace is dropped. When the
  * owner named no particular picture, every placeholder picture of the page is replaced (they show nothing of the website yet).
  */
-function asReplacements(pictures, { existing, unnamed, ownerWords, website, max }) {
+function asReplacements(pictures, { existing, unnamed, replaceAll = false, ownerWords, website, max }) {
   if (!existing.length) return pictures;
   const taken = new Set(pictures.map((item) => item.replaces).filter(Boolean));
   const order = [...existing.filter((item) => PLACEHOLDER.test(item.src)), ...existing.filter((item) => !PLACEHOLDER.test(item.src))];
@@ -137,10 +137,11 @@ function asReplacements(pictures, { existing, unnamed, ownerWords, website, max 
     if (!replaces) continue;
     out.push({ ...picture, replaces, background: picture.background || replaces.kind === 'video', aspect: replaces.kind === 'computed' ? '4:3' : picture.aspect });
   }
-  if (unnamed) {
+  if (unnamed || replaceAll) {
     // The owner's own words name the subject (the reading added after them is not part of the name).
     const named = require('../ai/intentUnderstandingService').namedSubject(String(ownerWords || '').split('\n')[0]) || website || 'the website';
-    for (const item of order.filter((candidate) => PLACEHOLDER.test(candidate.src) && !taken.has(candidate))) {
+    // With a Google Drive link for the whole page (replaceAll) EVERY picture of the page is replaced, not only the placeholders: none is missed.
+    for (const item of order.filter((candidate) => (replaceAll || PLACEHOLDER.test(candidate.src)) && !taken.has(candidate))) {
       if (out.length >= max) break;
       taken.add(item);
       const about = /^the card "/.test(item.alt || '') ? item.alt.replace(/^the card "|"$/g, '') : '';

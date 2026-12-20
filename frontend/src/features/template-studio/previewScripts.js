@@ -102,12 +102,13 @@ if(d&&d.type==='studio-clear-effects'){current=[];busy=[];clear();applyBusy();}
 if(d&&d.type==='studio-focus-sections'){current=Array.isArray(d.sections)?d.sections:[];apply();}
 if(d&&d.type==='studio-busy-sections'){busy=Array.isArray(d.sections)?d.sections:[];applyBusy();}});
 var spyBusy=false,spyLast=null;
-function spy(){var all=blk().all();if(!all.length)return;var line=Math.min(140,window.innerHeight*0.2),hit=null;
-for(var i=0;i<all.length;i++){var r=all[i].getBoundingClientRect();if(r.height<1)continue;if(r.top<=line&&r.bottom>line){hit=all[i];break;}}
-if(!hit){var near=1e9;for(var j=0;j<all.length;j++){var q=all[j].getBoundingClientRect();if(q.height<1)continue;var dist=Math.abs(q.top-line);if(dist<near){near=dist;hit=all[j];}}}
+function spy(){var all=blk().all();if(!all.length)return;var vh=window.innerHeight,hit=null,best=0;
+/* The section that shows the most of the window (the most pixels in view) is the one the owner is looking at. */
+for(var i=0;i<all.length;i++){var r=all[i].getBoundingClientRect();if(r.height<1)continue;var vis=Math.min(r.bottom,vh)-Math.max(r.top,0);if(vis>best+1){best=vis;hit=all[i];}}
 if(!hit||hit===spyLast)return;spyLast=hit;
 var h=hit.querySelector('h1,h2,h3,h4');
-window.parent.postMessage({type:'studio-nav-section',domId:hit.id||'',name:norm(hit.getAttribute('aria-label')||(h&&h.textContent)||hit.id).slice(0,120)},'*');}
+var pos=0;for(var k=0;k<all.length;k++){if(all[k]===hit){pos=k;break;}}
+window.parent.postMessage({type:'studio-nav-section',domId:hit.id||'',index:pos,count:all.length,name:norm(hit.getAttribute('aria-label')||(h&&h.textContent)||hit.id).slice(0,120)},'*');}
 window.addEventListener('scroll',function(){if(spyBusy)return;spyBusy=true;requestAnimationFrame(function(){spyBusy=false;spy();});},{passive:true});
 setTimeout(spy,1500);
 new MutationObserver(function(){if(current.length||busy.length){clearTimeout(window.__studioFocusT);window.__studioFocusT=setTimeout(function(){if(current.length)apply();if(busy.length)applyBusy();},120);}}).observe(document.documentElement,{childList:true,subtree:true});
