@@ -96,7 +96,7 @@ const TABS = [['alignment', 'Alignment'], ['content', 'Content'], ['ai', 'AI']];
  * screen-size overrides), Content (every text and picture of the section) and AI (optional instructions for bigger changes).
  * Text styles are changed with the toolbar over the selected text on the canvas.
  */
-export default function SectionInspector({ tab, onTab, alignment, aiPanel, scope, onScope, ...content }) {
+export default function SectionInspector({ tab, onTab, alignment, aiPanel, backgroundRow = null, scope, onScope, ...content }) {
   const element = useVisualEditorStore((state) => state.selectedElement);
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -106,6 +106,7 @@ export default function SectionInspector({ tab, onTab, alignment, aiPanel, scope
             className={`flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition ${tab === key ? 'bg-zinc-100 text-zinc-900 shadow-sm' : 'text-zinc-500 hover:text-zinc-800'}`}>{label}</button>
         ))}
       </div>
+      {backgroundRow}
       {element && tab !== 'content' ? <ScopeBlock caps={content.caps} scope={scope} onScope={onScope} busy={content.busy} /> : null}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {tab === 'alignment' ? <SectionAlignmentTab element={element} busy={content.busy} {...alignment} /> : null}

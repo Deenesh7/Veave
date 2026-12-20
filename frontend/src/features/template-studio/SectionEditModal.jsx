@@ -1024,16 +1024,6 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
         </span>
       </div>
       <div className={`overflow-hidden rounded-xl border ${line} bg-white transition-colors focus-within:border-[#5E7B5F] focus-within:ring-1 focus-within:ring-[#5E7B5F]`}>
-            {bgItems.length ? (
-              <div className={`flex flex-wrap items-center gap-2 border-b ${line} px-2.5 py-2`} aria-label="Backgrounds of this section">
-                <span className={`text-[10px] font-semibold uppercase tracking-wider ${muted}`}>{bgItems.length > 1 ? 'Backgrounds' : 'Background'}</span>
-                {bgItems.map((item, index) => (
-                  <PhotoChip key={`${item.path || item.youtubeId}-${index}`} siteId={activeSiteId} image={backgroundChip(item)} disabled={saving || applying || running || bgBusy} onRemove={() => removeBackground(index)} />
-                ))}
-                <span className={`max-w-[18rem] truncate text-[11px] ${muted}`}>{bgBusy ? 'Updating…' : bgItems.length > 1 ? 'They play one after the other behind this section' : bgItems[0].kind === 'youtube' ? 'YouTube video plays behind this section' : bgItems[0].kind === 'video' ? 'Video plays behind this section' : 'Picture behind this section'}</span>
-                {bgItems.length > 1 ? <button type="button" disabled={saving || applying || running || bgBusy} onClick={() => applyBackgrounds([], 'The backgrounds were removed from this section.')} className="ml-auto text-[11px] font-medium text-[#A4493A] underline underline-offset-2 disabled:opacity-50">Remove all</button> : null}
-              </div>
-            ) : null}
             {chosenPhotos.length || pageUploads.length ? (
               <div className={`flex flex-wrap items-center gap-2 border-b ${line} px-2.5 py-2`} aria-label="Photos for this section">
                 {chosenPhotos.map((image) => <PhotoChip key={image.id} siteId={activeSiteId} image={image} disabled={saving || applying || running} onRemove={() => toggleImage(image.id, false, activePageId)} />)}
@@ -1117,6 +1107,17 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       {restoringKey === `${entry.number}:${which}` ? <Spinner className="h-3 w-3" /> : <Undo2 className="h-3 w-3" aria-hidden="true" />}{label}
     </button>
   );
+  const bgRow = bgItems.length ? (
+              <div className={`flex flex-wrap items-center gap-2 border-b ${line} bg-white px-3 py-2`} aria-label="Backgrounds of this section">
+                <span className={`text-[10px] font-semibold uppercase tracking-wider ${muted}`}>{bgItems.length > 1 ? 'Backgrounds' : 'Background'}</span>
+                <button type="button" disabled={saving || applying || running || bgBusy} onClick={() => setBgPicker(true)} className="rounded-md border border-[#E2DCCF] px-2 py-0.5 text-[11px] font-medium text-[#3F5E41] hover:bg-[#EFEBE1] disabled:opacity-50">Change / enhance</button>
+                {bgItems.map((item, index) => (
+                  <PhotoChip key={`${item.path || item.youtubeId}-${index}`} siteId={activeSiteId} image={backgroundChip(item)} disabled={saving || applying || running || bgBusy} onRemove={() => removeBackground(index)} />
+                ))}
+                <span className={`max-w-[18rem] truncate text-[11px] ${muted}`}>{bgBusy ? 'Updating…' : bgItems.length > 1 ? 'They play one after the other behind this section' : bgItems[0].kind === 'youtube' ? 'YouTube video plays behind this section' : bgItems[0].kind === 'video' ? 'Video plays behind this section' : 'Picture behind this section'}</span>
+                {bgItems.length > 1 ? <button type="button" disabled={saving || applying || running || bgBusy} onClick={() => applyBackgrounds([], 'The backgrounds were removed from this section.')} className="ml-auto text-[11px] font-medium text-[#A4493A] underline underline-offset-2 disabled:opacity-50">Remove all</button> : null}
+              </div>
+  ) : null;
   const aiPanel = (
     <div className="flex h-full min-h-0 flex-col">
       <div role="tablist" aria-label="AI" className="flex shrink-0 gap-5 border-b border-[#E2DCCF] px-4">
@@ -1193,6 +1194,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
           <div className="flex items-center gap-1">
             <button type="button" onClick={() => insertNew('text')} disabled={busyAny} title="Add a text below the selected element, or inside the selected container" className={`inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium ${ink} hover:bg-[#EAE5D9] disabled:opacity-40`}><Type className="h-4 w-4" />Text</button>
             <button type="button" onClick={() => setInsertPicker(true)} disabled={busyAny} title="Add a picture next to the selected element, or inside the selected container" className={`inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium ${ink} hover:bg-[#EAE5D9] disabled:opacity-40`}><ImagePlus className="h-4 w-4" />Image</button>
+            <button type="button" onClick={() => setBgPicker(true)} disabled={busyAny || bgBusy} title="Set, change or enhance the picture or video behind this section" className={`relative inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium ${ink} hover:bg-[#EAE5D9] disabled:opacity-40`}>{bgBusy ? <Spinner className="h-4 w-4" /> : <Layers className="h-4 w-4" />}Background{bgItems.length ? <span className="ml-0.5 rounded-full bg-[#5E7B5F] px-1.5 text-[9px] font-semibold text-white">{bgItems.length}</span> : null}</button>
           </div>
           {applying ? <GhostButton onClick={cancelJob} disabled={job?.status === 'committing'}>Stop</GhostButton> : <GhostButton onClick={requestClose} disabled={saving || working}>{updated && saveState === 'saved' ? 'Close' : 'Cancel'}</GhostButton>}
           <PrimaryButton onClick={() => (canSave || pendingOps() ? save() : onClose())} disabled={saving || applying || running || working || refreshing || busy.regenerate}>{saving ? <Spinner /> : null}Save</PrimaryButton>
@@ -1244,7 +1246,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
         </div>
         {showPanel ? <aside aria-label="Element properties" className={`absolute bottom-3 right-3 top-3 z-20 w-[min(348px,calc(100%-24px))] md:relative md:inset-auto md:my-3 md:mr-3 md:w-[348px] md:shrink-0 overflow-hidden rounded-xl border ${line} bg-white shadow-[0_12px_40px_rgba(0,0,0,0.18)]`}>
           <button type="button" onClick={() => setShowPanel(false)} aria-label="Close the side panel" className={`absolute right-2.5 top-2.5 z-30 rounded-md p-1.5 ${muted} hover:bg-[#EAE5D9]`}><X className="h-4 w-4" /></button>
-          <SectionInspector scope={editScope} onScope={(next) => { if (next === 'all') setScopeAsk({ pages: (caps?.instance?.shared?.pages || []).map((item) => item.name), component: caps?.instance?.shared?.component || '' }); else setEditScope('instance'); }} tab={tab} onTab={setTab} aiPanel={aiPanel} items={items} caps={caps} capsLoading={capsLoading} busy={busyAny} onStyle={onStyle} onText={onText} onAttr={onAttr} onSelect={onSelect}
+          <SectionInspector scope={editScope} onScope={(next) => { if (next === 'all') setScopeAsk({ pages: (caps?.instance?.shared?.pages || []).map((item) => item.name), component: caps?.instance?.shared?.component || '' }); else setEditScope('instance'); }} tab={tab} onTab={setTab} aiPanel={aiPanel} backgroundRow={bgRow} items={items} caps={caps} capsLoading={capsLoading} busy={busyAny} onStyle={onStyle} onText={onText} onAttr={onAttr} onSelect={onSelect}
             onMove={actions.onMove} onDelete={actions.onDelete} onDuplicate={actions.onDuplicate} onReplaceImage={replaceImage}
             alignment={{ onLayout: (message) => post({ type: 'sec-layout', ...message }), onDistribute: (axis) => post({ type: 'sec-distribute', axis }), grouped: groupCount, root: sectionRoot, device, overrides, onStyle, onRootStyle, onRootManaged, onReset: resetOverride, onResetAll: resetAllOverrides }} />
         </aside> : null}

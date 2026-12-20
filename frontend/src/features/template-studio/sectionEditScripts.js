@@ -1319,6 +1319,32 @@ export function sectionVisualScript() {
     changes.forEach(function (c) { setStyle(c[0], c[1], c[2], false, c[3]); });
     committing = false;
   }
+  // The changes that pin `el`, placed at `rect` (viewport coordinates), to the frame of the picture lying under it; null when it is not
+  // over a picture whose frame is a box that holds both (the frame is then not something the element can be pinned to).
+  function pinToPicture(el, rect) {
+    var cx = rect.left + rect.width / 2; var cy = rect.top + rect.height / 2;
+    var pic = null; var best = Infinity;
+    Array.prototype.forEach.call(root.querySelectorAll('img,picture,video'), function (p) {
+      if (p === el || el.contains(p) || p.contains(el) || (p.closest && p.closest('[data-studio-ui]'))) return;
+      var r = p.getBoundingClientRect();
+      if (r.width < 8 || r.height < 8 || cx < r.left || cx > r.right || cy < r.top || cy > r.bottom) return;
+      if (r.width * r.height < best) { best = r.width * r.height; pic = p; }
+    });
+    if (!pic) return null;
+    var host = el.parentElement;
+    while (host && host !== root && !host.contains(pic)) host = host.parentElement;
+    if (!host || host === root || host === document.body) return null;
+    var pr = pic.getBoundingClientRect(); var hb = L.paddingBox(host);
+    if (Math.abs(hb.left - pr.left) > 6 || Math.abs(hb.right - pr.right) > 6 || Math.abs(hb.top - pr.top) > 6 || Math.abs(hb.bottom - pr.bottom) > 6) return null;
+    var gapL = rect.left - hb.left; var gapR = hb.right - (rect.left + rect.width);
+    var gapT = rect.top - hb.top; var gapB = hb.bottom - (rect.top + rect.height);
+    var out = [];
+    if (window.getComputedStyle(host).position === 'static') out.push([host, 'position', 'relative']);
+    out.push([el, 'position', 'absolute'], [el, 'margin', '0px'], [el, 'width', 'max-content'], [el, 'maxWidth', '100%']);
+    if (gapL <= gapR) out.push([el, 'left', Math.round(gapL) + 'px'], [el, 'right', 'auto']); else out.push([el, 'right', Math.round(gapR) + 'px'], [el, 'left', 'auto']);
+    if (gapT <= gapB) out.push([el, 'top', Math.round(gapT) + 'px'], [el, 'bottom', 'auto']); else out.push([el, 'bottom', Math.round(gapB) + 'px'], [el, 'top', 'auto']);
+    return out;
+  }
   function endDrag() {
     var d = drag; clearDrag(); drag = null; armed = null;
     window.__studioGridPulse(false);
@@ -1345,6 +1371,16 @@ export function sectionVisualScript() {
     }
     if (d.mode === 'absolute' && d.abs && (Math.abs(d.abs.x - d.start.left) >= 1 || Math.abs(d.abs.y - d.start.top) >= 1)) {
       ['left', 'top', 'right', 'bottom', 'width', 'height'].forEach(function (p) { if (shown[p] !== d.saved[p]) plan.push([el, p, shown[p]]); });
+    }
+    // Dropped on top of a picture: it is pinned to the nearest edges of that picture's frame instead of a fixed offset, so it stays on the
+    // picture at every screen size (offsets from the flow position drift when the layout reflows).
+    if (d.mode === 'absolute' && d.abs && (Math.abs(d.abs.x - d.start.left) >= 1 || Math.abs(d.abs.y - d.start.top) >= 1)) {
+      var pinned = pinToPicture(el, { left: d.abs.x, top: d.abs.y, width: d.start.width, height: d.start.height });
+      if (pinned) {
+        var own = /^(position|left|top|right|bottom|width|height|margin|maxWidth)$/;
+        plan = plan.filter(function (c) { return !(c[0] === el && own.test(c[1])); });
+        pinned.forEach(function (c) { plan.push(c); });
+      }
     }
     if (placeIt) {
       var css = L.placementCss(d.cell);

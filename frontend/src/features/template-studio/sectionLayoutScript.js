@@ -445,15 +445,22 @@ export function sectionLayoutScript() {
     if (isRel(el)) {
       var here = el.getBoundingClientRect(); var rcs = getComputedStyle(el);
       var hundredth = function (v) { return Math.round(v * 100) / 100; };
-      return { x: nx, y: ny, left: hundredth(num(rcs.left) + (nx - here.left)) + 'px', top: hundredth(num(rcs.top) + (ny - here.top)) + 'px' };
+      // Left is kept as a share of the box it is measured from (a percentage of its parent's content width), so the element stays at the
+      // same place relative to its parent (a caption on a picture) when the screen, and so the parent, gets smaller or larger.
+      var newLeft = num(rcs.left) + (nx - here.left);
+      var cb = boxParent(el); var cbw = cb ? contentBox(cb) : null; var cw = cbw ? cbw.right - cbw.left : 0;
+      return { x: nx, y: ny, left: cw > 20 ? Math.round(newLeft / cw * 10000) / 100 + '%' : hundredth(newLeft) + 'px', top: hundredth(num(rcs.top) + (ny - here.top)) + 'px' };
     }
     var anchor = el.offsetParent || document.body;
     var ab = anchor === document.body || anchor === document.documentElement ? { left: -window.scrollX, top: -window.scrollY, right: window.innerWidth, bottom: 0 } : paddingBox(anchor);
     var cs = getComputedStyle(el);
     var leftPct = /%$/.test(el.style.left || '');
     var x = nx - ab.left - num(cs.marginLeft); var y = ny - ab.top - num(cs.marginTop);
-    var aw = Math.max(1, ab.right - ab.left);
-    return { x: nx, y: ny, left: leftPct ? Math.round(x / aw * 10000) / 100 + '%' : Math.round(x) + 'px', top: Math.round(y) + 'px' };
+    var aw = Math.max(1, ab.right - ab.left); var ah = ab.bottom - ab.top;
+    // Both offsets are kept as shares of the box they are measured from, so the element stays at the same place on its parent (a caption
+    // on a picture) at every screen size. The page itself (no box of its own) keeps pixels vertically.
+    var fixedBox = anchor === document.body || anchor === document.documentElement;
+    return { x: nx, y: ny, left: !fixedBox || leftPct ? Math.round(x / aw * 10000) / 100 + '%' : Math.round(x) + 'px', top: !fixedBox && ah > 20 ? Math.round(y / ah * 10000) / 100 + '%' : Math.round(y) + 'px' };
   }
 
   window.__studioLayout = { hostOf: hostOf, placementOf: placementOf, trackAt: trackAt, boxParent: boxParent, contentBox: contentBox, paddingBox: paddingBox, gridOf: gridOf, cellsOf: cellsOf, clampPlacement: clampPlacement, cellRect: cellRect, placementCss: placementCss, conflicts: conflicts, infoOf: infoOf, summary: summary, planGrid: planGrid, childRects: childRects, settle: settle, canBecomeGrid: canBecomeGrid, gridSizeFor: gridSizeFor, planFirstGrid: planFirstGrid, previewGrid: previewGrid, mainContainer: mainContainer, imageBlock: imageBlock, parentGrows: parentGrows, planColumns: planColumns, planFree: planFree, planUnfree: planUnfree, planAbsolute: planAbsolute, isAbsolute: isAbsolute, isFree: isFree };

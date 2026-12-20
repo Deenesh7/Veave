@@ -249,7 +249,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
   const chosenKey = chosenList.map((image) => image.id).join(',');
   const asked = useRef(new Set());
   useEffect(() => {
-    if (!enhance || background) return;
+    if (!enhance) return;
     chosenList.forEach((image) => {
       const status = image.enhancement?.status;
       if (asked.current.has(image.id) || image.enhancement?.active || status === 'completed') return;
@@ -323,9 +323,16 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
 
   const apply = async ({ everywhere = false, sharedOk = false } = {}) => {
     if (background) {
-      const picked = chosenIds.map((id) => library.find((image) => image.id === id)).filter(Boolean).map((image) => ({ ...image, overlay }));
+      let picked = chosenIds.map((id) => library.find((image) => image.id === id)).filter(Boolean);
       if (!picked.length || busy) return;
-      onPick?.(picked); onClose(); return;
+      if (enhance && picked.some((image) => image.kind !== 'video')) {
+        setError(null); setApplying(true);
+        try { picked = await Promise.all(picked.map(withEnhancement)); }
+        catch (failure) { if (alive.current) { setError(failure.message); setApplying(false); setEnhanceNote(''); } return; }
+        if (!alive.current) return;
+        setApplying(false);
+      }
+      onPick?.(picked.map((image) => ({ ...image, overlay }))); onClose(); return;
     }
     if (multiple) {
       const list = chosenIds.map((id) => library.find((image) => image.id === id)).filter(Boolean);
@@ -509,7 +516,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
               </div>
             ) : null}
           </div>
-          {background || chosenIsVideo ? null : (
+          {(background ? (chosenIds.length > 0 && !chosenList.length) : chosenIsVideo) ? null : (
             <div className={`rounded-md border px-3 py-2 transition-colors ${enhance ? 'border-[#5E7B5F] bg-[#E8F0E8]' : `${line} bg-white`}`}>
               <div className="flex items-start gap-2.5">
               <Sparkles className={`mt-0.5 h-4 w-4 shrink-0 ${enhance ? 'text-[#33503A]' : muted}`} aria-hidden="true" />
@@ -547,7 +554,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
               </div>
             </>) : <p className={`text-xs ${muted}`}>No pictures yet. Upload one above.</p>}
           </div>
-          <p className={`text-[11px] ${muted}`}>{background ? 'The files are saved to your site\'s storage and placed behind this section right away, with no AI. With several, each one fades into the next.' : chosenIsVideo ? (onVideo ? 'The video is saved to your site\'s storage. It plays behind this section when you press Apply background. The picture itself stays as it is.' : 'The video is saved to your site\'s storage and the AI plays it behind this section (about 2 minutes). The picture itself stays as it is.') : 'The new picture is saved to your site\'s storage and replaces this one everywhere it is used on the website.'}</p>
+          <p className={`text-[11px] ${muted}`}>{background ? 'The files are saved to your site\'s storage and placed behind this section right away. The AI is used only if "Enhance with AI" is on. With several, each one fades into the next.' : chosenIsVideo ? (onVideo ? 'The video is saved to your site\'s storage. It plays behind this section when you press Apply background. The picture itself stays as it is.' : 'The video is saved to your site\'s storage and the AI plays it behind this section (about 2 minutes). The picture itself stays as it is.') : 'The new picture is saved to your site\'s storage and replaces this one everywhere it is used on the website.'}</p>
           {background && chosenIds.length ? overlayPicker : null}
           {error ? <p role="alert" className="text-xs text-[#A4493A]">{error}</p> : null}
           {globalOffer && !busy ? <p className={`text-[11px] ${muted}`}>Only this one picture was tried. <button type="button" className="font-medium text-[#5E7B5F] underline underline-offset-2" onClick={() => { setGlobalOffer(false); apply({ everywhere: true }); }}>Replace it everywhere this picture is used</button> (every place that shows the same picture changes).</p> : null}
