@@ -582,7 +582,9 @@ class TemplateJobManager {
     // A website run that saved nothing puts the site back BEFORE it is reported as failed, so what the owner sees afterwards is the working website.
     if (job.type === 'site-customize') await rollbackIfUseless(job);
     const updated = await this.move(job.jobId, 'failed', { error: shown, errorCode: code, stepName: 'Failed', completedAt: new Date(), leaseOwner: null, leaseExpiresAt: null, result: { detail: message.slice(0, 600), ...(error?.issues?.length ? { issues: error.issues.slice(0, 8).map((item) => ({ stage: item.stage, path: item.path, message: String(item.message || '').slice(0, 300) })) } : {}) } });
-    if (updated && job.pageId) await setGeneration(job.pageId, 'failed', shown);
+    // A failed change to ONE section of a page that already exists saved nothing: the page is still the working page it was, so it is not
+    // labelled Failed (the job itself, and the message shown for it, still say what went wrong).
+    if (updated && job.pageId) await setGeneration(job.pageId, job.type === 'page-regenerate' && job.focusSection ? 'completed' : 'failed', job.type === 'page-regenerate' && job.focusSection ? null : shown);
     if (updated && job.type === 'site-customize') await clearPending((await TemplateGenerationJob.findOne({ jobId: job.jobId }).select('plan').lean())?.plan);
   }
 

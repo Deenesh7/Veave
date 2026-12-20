@@ -26,13 +26,14 @@ export function foldDraft({ log, refs, toCode = (value) => value, elementLinks =
     const now = entry.now ?? entry.original;
     if (saved === now) return;
     const slot = `${entry.elementId}|${entry.bp || ''}`;
-    const bucket = perElement.get(slot) || { elementId: entry.elementId, bp: entry.bp, styles: {}, attrs: {} };
+    const bucket = perElement.get(slot) || { elementId: entry.elementId, bp: entry.bp, styles: {}, attrs: {}, from: {} };
     const value = now === '' || now === undefined ? null
       : entry.kind !== 'style' && (entry.name === 'src' || entry.name === 'srcset' || entry.name === 'srcSet') ? toCode(now)
         // A background picture: the address inside url(...) is the one the preview shows; the code names the library file.
         : entry.kind === 'style' && entry.name === 'backgroundImage' ? String(now).replace(/url\(\s*(["']?)([^"')]+)\1\s*\)/g, (all, quote, address) => `url("${toCode(address)}")`)
           : now;
     (entry.kind === 'style' ? bucket.styles : bucket.attrs)[entry.kind !== 'style' && entry.name === 'srcset' ? 'srcSet' : entry.name] = value;
+    if (entry.kind !== 'style' && (entry.name === 'src' || entry.name === 'srcset') && entry.original) bucket.from[entry.name === 'srcset' ? 'srcSet' : entry.name] = entry.original;
     perElement.set(slot, bucket);
   });
   const ops = [];
@@ -41,7 +42,7 @@ export function foldDraft({ log, refs, toCode = (value) => value, elementLinks =
     const ref = refOf(bucket.elementId);
     if (!ref) { unplaced.push({ elementId: bucket.elementId, what: [...Object.keys(bucket.styles), ...Object.keys(bucket.attrs)].join(', ') }); return; }
     if (Object.keys(bucket.styles).length) ops.push({ op: 'style', ref, styles: bucket.styles, ...(bucket.bp === 'base' ? { managed: true, breakpoint: 'desktop' } : bucket.bp ? { breakpoint: bucket.bp } : {}) });
-    if (Object.keys(bucket.attrs).length) ops.push({ op: 'attr', ref, attrs: bucket.attrs });
+    if (Object.keys(bucket.attrs).length) ops.push({ op: 'attr', ref, attrs: bucket.attrs, ...(Object.keys(bucket.from).length ? { from: bucket.from } : {}) });
   });
   elementLinks.forEach((item) => ops.push({ op: 'link', ref: item.ref, url: item.url, newTab: item.newTab }));
   queuedMoves.forEach((item) => ops.push({ op: item.op, ref: item.ref, anchor: item.anchor, placement: item.placement, ...(item.op === 'moveTo' ? { container: item.container } : {}) }));

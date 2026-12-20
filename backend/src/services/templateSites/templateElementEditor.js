@@ -579,6 +579,48 @@ function fieldShownElsewhere(ctx, plan, binding) {
   return uses > 1;
 }
 
+const walkNodes = (node, visit) => {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) { node.forEach((item) => walkNodes(item, visit)); return; }
+  if (typeof node.type === 'string') visit(node);
+  Object.keys(node).forEach((key) => { if (key !== 'loc' && key !== 'tokens' && key !== 'comments' && node[key] && typeof node[key] === 'object') walkNodes(node[key], visit); });
+};
+
+/**
+ * An attribute written as `item.field`, where `item` is `const item = list[index]` and `list` is an array of records in the same file
+ * (a tab strip, a slider: one tag shows the chosen record). The picture belongs to ONE record: the one whose value is what the preview
+ * showed. Its field is the edit. Returns an edit, 'keep' (a text field the picture change must not touch), null (another kind of
+ * expression: handled as before) or throws when the record cannot be told apart.
+ */
+function traceRecordField(ctx, plan, value, name, raw) {
+  const e = value?.type === 'JSXExpressionContainer' ? value.expression : null;
+  if (!e || e.type !== 'MemberExpression' || e.computed || e.object.type !== 'Identifier' || e.property.type !== 'Identifier') return null;
+  const ast = ctx.ast(plan.path);
+  let listName = null;
+  walkNodes(ast, (node) => {
+    if (!listName && node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && node.id.name === e.object.name
+      && node.init?.type === 'MemberExpression' && node.init.computed && node.init.object.type === 'Identifier') listName = node.init.object.name;
+  });
+  if (!listName) return null;
+  let array = null;
+  walkNodes(ast, (node) => {
+    if (!array && node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && node.id.name === listName && node.init?.type === 'ArrayExpression') array = node.init;
+  });
+  if (!array) return null;
+  if (name !== 'src' && name !== 'srcSet') return name === 'alt' ? 'keep' : null;
+  const field = (record) => (record?.type === 'ObjectExpression'
+    ? record.properties.find((prop) => prop.type === 'ObjectProperty' && !prop.computed && (prop.key.name === e.property.name || prop.key.value === e.property.name) && prop.value.type === 'StringLiteral')
+    : null);
+  const before = String(plan.from?.[name] || '');
+  const matches = array.elements.map(field).filter((prop) => prop && prop.value.value && before && (before === prop.value.value || before.endsWith(prop.value.value)));
+  if (matches.length !== 1) {
+    throw resolver.ambiguous(matches.length > 1
+      ? `This picture is the same file for ${matches.length} entries of its list (${listName}), so changing it would change all of them. Give each entry its own picture first, then change it.`
+      : `Which entry of the list (${listName}) this picture belongs to cannot be told, so nothing was changed.`);
+  }
+  return { start: matches[0].value.start, end: matches[0].value.end, text: JSON.stringify(raw) };
+}
+
 function attributeEdits(ctx, plan, params) {
   const { node, path } = plan;
   const content = ctx.text(path);
@@ -609,6 +651,10 @@ function attributeEdits(ctx, plan, params) {
         // A value read from the item's data record is changed in that record, for the selected item only (or every item on request).
         if (bound && name === 'alt' && plan.attrs.src !== undefined && fieldShownElsewhere(ctx, plan, bound)) { plan.keptAlt = true; return; }
         if (bound) { dataEdits(ctx, plan, bound, remove ? '' : String(raw)).forEach((edit) => edits.push(edit)); return; }
+        // Read from one record of a data array (const item = list[active], then item.field): that record is changed, never the shared tag.
+        const traced = traceRecordField(ctx, plan, value, name, remove ? '' : String(raw));
+        if (traced === 'keep') { plan.keptAlt = true; return; }
+        if (traced) { edits.push(traced); return; }
       }
       if (remove) { edits.push({ start: content.slice(0, attr.start).search(/\s*$/), end: attr.end, text: '' }); return; }
       if (!attr.value) edits.push({ start: attr.end, end: attr.end, text: `=${attributeValue(raw)}` });
@@ -1366,6 +1412,8 @@ function applyElementOps(files, page, ops, { otherPages = [], acceptShared = fal
       else {
         const attrs = op.attrs && typeof op.attrs === 'object' ? op.attrs : {};
         Object.assign(plan.attrs, attrs);
+        // What the preview showed before the change (an address): it tells which record of a data array a picture belongs to.
+        if (op.from && typeof op.from === 'object') plan.from = { ...(plan.from || {}), ...Object.fromEntries(Object.entries(op.from).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k, v.slice(0, 2000)])) };
         if (resolved.target.change === 'item-override' && Object.keys(attrs).length) {
           const item = itemOf(ctx, copies, locate, ref, hit);
           if (!item) throw resolver.sharedTemplate('Which copy of this element was selected cannot be told, so the change would reach every copy. Choose to change all instances, or select the element again.', { target: where });
