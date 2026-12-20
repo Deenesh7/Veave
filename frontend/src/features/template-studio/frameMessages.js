@@ -16,6 +16,7 @@ export const SECTION_EDITOR_MESSAGES = {
   'sec-drag-end': { reorder: T.opt(T.obj()), history: T.opt(T.oneOf('undo', 'redo')) },
   'sec-group': { count: T.num(), items: T.opt(T.arr(200)) },
   'sec-layout-problem': { text: T.str(500) },
+  'sec-press': { index: T.num() },
   'sec-key': { key: T.oneOf('delete', 'duplicate', 'undo', 'redo') },
   'sec-op': { kind: T.oneOf('style', 'attr'), elementId: T.str(200), ref: T.opt(T.obj()) },
   'section-root': { element },

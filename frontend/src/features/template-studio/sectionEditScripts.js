@@ -386,6 +386,26 @@ export function penScript() {
         });
       } else { found = blocks().of(found); }
       if (d.chrome && window.__studioChrome) found = window.__studioChrome.find(d.chrome, d.file);
+      // A button of the section pressed in the pop-up (a year tab, a toggle): it is pressed here, in the real page, and the section is read
+      // again once the page has redrawn, so the pop-up shows what that button shows.
+      var pressed = null;
+      if (found && typeof d.press === 'number') {
+        var pressable = Array.prototype.filter.call(found.querySelectorAll('button,[role="tab"],[role="button"],summary'), function (n) { return !n.closest('[data-studio-pen],[data-studio-ui]'); });
+        pressed = pressable[d.press] || null;
+        // Only a button that really drives the page is pressed: one with a click handler of its own (or on an element around it, up to
+        // the section). A plain button or link-like call to action has none, and is left alone.
+        var driven = false;
+        for (var up = pressed; up && !driven; up = up !== found ? up.parentElement : null) {
+          var pk = Object.keys(up).filter(function (k) { return k.indexOf('__reactProps$') === 0; })[0];
+          if (pk && up[pk] && typeof up[pk].onClick === 'function') driven = true;
+          else if (typeof up.onclick === 'function') driven = true;
+          if (up === found) break;
+        }
+        if (d.probe) { window.parent.postMessage({ type: 'studio-section-html', key: d.key, html: '', dynamic: !!(pressed && driven) }, '*'); return; }
+        if (!driven) pressed = null;
+        if (pressed) pressed.click();
+      }
+      var finish = function () {
       var out = '';
       if (found) {
         var live = withBackground(found);
@@ -400,6 +420,8 @@ export function penScript() {
       // The styles travel with the markup: a change can add new classes, and the section pop-up must be drawn with the page's current CSS.
       var head = Array.prototype.map.call(document.querySelectorAll('style,link[rel="stylesheet"]'), function (n) { return n.outerHTML; }).join('');
       window.parent.postMessage({ type: 'studio-section-html', key: d.key, html: out, head: head, htmlClass: document.documentElement.className, bodyClass: document.body.className }, '*');
+      };
+      if (pressed) setTimeout(finish, 500); else finish();
     }
   });
 
@@ -461,6 +483,16 @@ export function sectionEditScript() {
     if (e.target.closest && e.target.closest('#studio-img-btn')) return;
     var link = e.target.closest && e.target.closest('a,button,form,[role="tab"]');
     if (link) { e.preventDefault(); e.stopPropagation(); }
+    // A button that changes what the section shows (a year tab, a toggle) works as a button: it is pressed in the real page and this
+    // section is shown again as that page now draws it. Links and form buttons stay inert here.
+    var press = e.target.closest && e.target.closest('button,[role="tab"],[role="button"],summary');
+    if (press && root.contains(press) && e.button === 0 && !e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey && !press.closest('a,form') && (press.getAttribute('type') || 'button') !== 'submit') {
+      var all2 = Array.prototype.filter.call(root.querySelectorAll('button,[role="tab"],[role="button"],summary'), function (n) { return !n.closest('[data-studio-pen],[data-studio-ui]'); });
+      var at = all2.indexOf(press);
+      // Sent after a short wait: a double-click (to rename the button) cancels it, so the page is not reloaded under the typing.
+      clearTimeout(window.__studioPressTimer);
+      if (at >= 0 && e.detail < 2) window.__studioPressTimer = setTimeout(function () { window.parent.postMessage({ type: 'sec-press', index: at }, '*'); }, 320);
+    }
   }, true);
   document.addEventListener('submit', function (e) { e.preventDefault(); }, true);
   var skip = /^(SCRIPT|STYLE|SVG|PATH|INPUT|TEXTAREA|SELECT|OPTION|IMG|NOSCRIPT)$/i;
@@ -1344,9 +1376,14 @@ export function sectionVisualScript() {
     var gapT = rect.top - hb.top; var gapB = hb.bottom - (rect.top + rect.height);
     var out = [];
     if (window.getComputedStyle(host).position === 'static') out.push([host, 'position', 'relative']);
-    out.push([el, 'position', 'absolute'], [el, 'margin', '0px'], [el, 'width', 'max-content'], [el, 'maxWidth', '100%']);
-    if (gapL <= gapR) out.push([el, 'left', Math.round(gapL) + 'px'], [el, 'right', 'auto']); else out.push([el, 'right', Math.round(gapR) + 'px'], [el, 'left', 'auto']);
-    if (gapT <= gapB) out.push([el, 'top', Math.round(gapT) + 'px'], [el, 'bottom', 'auto']); else out.push([el, 'bottom', Math.round(gapB) + 'px'], [el, 'top', 'auto']);
+    // The gaps are shares of the picture's width and height (not pixels), so the text keeps its place on the picture when the preview
+    // gets narrower or wider, and its width is limited to what is left of the picture on that side, so it wraps instead of leaving it.
+    var hw = Math.max(1, hb.right - hb.left); var hh = Math.max(1, hb.bottom - hb.top);
+    var share = function (v, whole) { return Math.round(Math.max(0, v) / whole * 10000) / 100; };
+    var sideX = share(gapL <= gapR ? gapL : gapR, hw);
+    out.push([el, 'position', 'absolute'], [el, 'margin', '0px'], [el, 'width', 'max-content'], [el, 'maxWidth', 'calc(100% - ' + sideX + '%)']);
+    if (gapL <= gapR) out.push([el, 'left', sideX + '%'], [el, 'right', 'auto']); else out.push([el, 'right', sideX + '%'], [el, 'left', 'auto']);
+    if (gapT <= gapB) out.push([el, 'top', share(gapT, hh) + '%'], [el, 'bottom', 'auto']); else out.push([el, 'bottom', share(gapB, hh) + '%'], [el, 'top', 'auto']);
     return out;
   }
   function endDrag() {
@@ -1484,6 +1521,7 @@ export function sectionVisualScript() {
   }, true);
   document.addEventListener('focusout', function (e) { var t = e.target; if (window.__studioLinkHold) return; if (t && t.hasAttribute && t.hasAttribute('data-studio-typing')) { t.setAttribute('contenteditable', 'false'); t.removeAttribute('data-studio-typing'); } }, true);
   document.addEventListener('dblclick', function (e) {
+    clearTimeout(window.__studioPressTimer);
     var t = e.target && e.target.closest ? e.target.closest('[data-studio-edit]') : null;
     if (!t) { var host = pick(e.target); var inner = host ? host.querySelectorAll(':scope > [data-studio-edit]') : []; if (inner.length === 1) t = inner[0]; }
     if (!t) return;

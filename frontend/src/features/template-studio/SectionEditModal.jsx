@@ -138,6 +138,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const [bgBusy, setBgBusy] = useState(false);
   const [reloading, setReloading] = useState(0);       // bumped after a picture was swapped: the section is read again from the rebuilt website
   const [applying, setApplying] = useState(false); // the AI is changing this section; the popup stays open on it until that is done
+  const pressRef = useRef(null);                      // pressing a button of the section: set below, called by the frame's messages
   const [fresh, setFresh] = useState(null);         // the section as it is after the AI changed it: { html, head, htmlClass, bodyClass }
   const [updated, setUpdated] = useState(false);
   const [refreshing, setRefreshing] = useState(false); // the section is being read again after a copy, move, delete or picture change
@@ -218,6 +219,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       if (data.type === 'sec-group') { setGroupCount(Number(data.count) || 0); if (Array.isArray(data.items) && data.items.length) setAiTargets(data.items); }
       if (data.type === 'sec-layout-problem' && data.text) flashRef.current?.('error', String(data.text).slice(0, 200));
       if (data.type === 'sec-key') keyActions.current[data.key]?.();
+      if (data.type === 'sec-press') pressRef.current?.(Number(data.index));
       if (data.type === 'sec-op' && data.ref?.file === PENDING_FILE) {
         // The preview still reported it: a picture swapped on a not-yet-saved new picture must count as applied, or it is called a failure.
         ackFrame();
@@ -327,6 +329,46 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     const timer = setTimeout(() => done(null), 2500);
     window.addEventListener('studio-section-html', on);
     window.dispatchEvent(new CustomEvent('studio-get-section', { detail: { key, domId: target.domId || '', name: target.name } }));
+  };
+  // A button of the section (a year tab, a toggle) clicked in this window works as a button: what is open is saved first (as when another
+  // section is opened), the button is pressed in the real page, and the section is read again, so this window shows what the button shows.
+  const refreshingRef = useRef(false);
+  refreshingRef.current = refreshing;
+  const pressing = useRef(false);
+  pressRef.current = async (index) => {
+    if (busyAny || pressing.current || !Number.isInteger(index)) return;
+    pressing.current = true;
+    try {
+      // Asked first, without changing or saving anything: only a button that drives the page (has a click handler there) is pressed.
+      const probe = await new Promise((resolve) => {
+        const key = `${Date.now()}-${Math.random()}`;
+        const on = (event) => { if (event.detail?.key === key) { window.removeEventListener('studio-section-html', on); clearTimeout(timer); resolve(Boolean(event.detail.dynamic)); } };
+        const timer = setTimeout(() => { window.removeEventListener('studio-section-html', on); resolve(false); }, 2500);
+        window.addEventListener('studio-section-html', on);
+        window.dispatchEvent(new CustomEvent('studio-get-section', { detail: { key, domId: payload.domId || '', name: payload.name || '', press: index, probe: true } }));
+      });
+      if (!probe) return;
+      if (dirty) {
+        const saved = await flushRef.current();
+        if (!saved) return;
+        const began = Date.now();
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        while (refreshingRef.current && Date.now() - began < 12000) await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      setRefreshing(true);
+      const got = await new Promise((resolve) => {
+        const key = `${Date.now()}-${Math.random()}`;
+        const on = (event) => { if (event.detail?.key === key) { window.removeEventListener('studio-section-html', on); clearTimeout(timer); resolve(event.detail.html ? event.detail : null); } };
+        const timer = setTimeout(() => { window.removeEventListener('studio-section-html', on); resolve(null); }, 3500);
+        window.addEventListener('studio-section-html', on);
+        window.dispatchEvent(new CustomEvent('studio-get-section', { detail: { key, domId: payload.domId || '', name: payload.name || '', press: index } }));
+      });
+      if (got) { setFresh({ html: got.html, head: got.head || payload.head, htmlClass: got.htmlClass ?? payload.htmlClass, bodyClass: got.bodyClass ?? payload.bodyClass }); setReady(false); setEdits([]); }
+      else flash('error', 'That button could not be pressed in the page. Nothing was changed.');
+    } finally {
+      setRefreshing(false);
+      pressing.current = false;
+    }
   };
   // The page behind stays clickable; it asks this flag before it opens another section, so unsaved changes are never dropped.
   useEffect(() => { window.__sectionEditDirty = dirty; return () => { window.__sectionEditDirty = false; }; }, [dirty]);
