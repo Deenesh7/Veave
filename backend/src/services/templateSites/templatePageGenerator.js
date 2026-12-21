@@ -262,6 +262,15 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
     intentResult.intent = { ...intentResult.intent, intent: 'content_replacement', scope: 'section', replaces_existing_content: false, rewrite_required: false, preserve_existing_content: true };
     logger.info(`Intent for the ${page.name} page: sections were ticked, so the reading is narrowed to those sections (content replacement, scope section).`);
   }
+  // The scope of the change (full_page / selected_sections / single_section), decided from what the owner did and said. The reading may not
+  // narrow a request for the whole page to one part of it: the reading is widened back, and the policy follows it.
+  const generationScope = require('./templateGenerationScope');
+  const scopeDecision = generationScope.resolveScope({ instruction: text, intent: intentResult?.intent || null });
+  if (scopeDecision.narrowed && intentResult?.intent) {
+    intentResult.intent = generationScope.alignIntent(intentResult.intent, scopeDecision);
+    policy = intentEngine.policyFor(intentResult.intent, { refinement: (history || []).some((item) => item.intent === 'full_rewrite') });
+    logger.info(`Scope of the ${page.name} change: full_page (${scopeDecision.reason}); the reading had narrowed it, so it was widened back.`);
+  } else logger.info(`Scope of the ${page.name} change: ${scopeDecision.scope} (${scopeDecision.reason}).`);
   const question = intentResult && !nlu ? require('../ai/intentUnderstandingService').clarificationFor(intentResult, { attachments: attachments.length, selectedSections: ticked ? 1 : 0 }) : '';
   if (question) throw new PageGenerationError(`${question} Say it in one sentence (for example what the page or website should be about); nothing was changed.`, { code: 'NEEDS_CLARIFICATION' });
   if (policy?.revert) throw new PageGenerationError('This asks to undo an earlier change. Restore the earlier version from the version history instead; nothing was changed.', { code: 'UNDO_USES_VERSIONS' });
@@ -306,7 +315,11 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   // must disappear from the rewritten content.
   const target = targetOrganisation({ intent: intentResult?.intent, text, ownerWords: validation.ownerWords(text), siteContext, intentEngine, brand: brandOf(files) });
   if (target) logger.info(`Target organisation of the ${page.name} change: ${target.name}${target.officialUrl ? ` (official website ${target.officialUrl})` : ''}${target.oldNames.length ? `; replaces ${target.oldNames.join(', ')}` : ''}`);
-  if (wantsFacts) {
+  if (deps.priorResearch) {
+    // A retry of the same job: the evidence it already has is used again, never researched a second time.
+    research = deps.priorResearch;
+    logger.info(`Web research for the ${page.name} page: the evidence of the previous try is reused (${research.knowledge?.records?.length || research.items?.length || 0} record(s)); nothing is searched again.`);
+  } else if (wantsFacts) {
     onState('generating', 'Searching the web for the facts');
     research = await timed('web research', () => webResearch.research({ instruction: text, siteName: siteContext?.name || '', brand: brandOf(files), pageName: page.name, page, existing: existingSectionsOf(files, page), intent: intentResult?.intent || null, signal, deps, ...(target ? { organisation: target.name, officialUrl: target.officialUrl } : {}), onStep: (step) => onState('generating', step) }));
     usage = sumUsage(usage, research.usage);
@@ -353,6 +366,10 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   const get = (path) => files.find((file) => file.path === path);
   if (!get(page.componentPath)) throw new PageGenerationError(`The page file ${page.componentPath} is missing from the site.`, { code: 'PAGE_FILE_MISSING' });
   const ownedFiles = scope.ownedList.map(get).filter(Boolean);
+  // The plan is checked against the scope before anything is generated: a ticked section that does not exist, or a full page the plan may
+  // not write, stops here (nothing is changed) instead of producing a different change than the one asked for.
+  const scopeProblems = generationScope.checkPlan({ scope: scopeDecision, page, files, owned: scope.owned });
+  if (scopeProblems.length) throw new PageGenerationError(`${scopeProblems.join(' ')} Nothing was changed.`, { code: 'SCOPE_MISMATCH' });
   // A request that reaches shared parts also gets the route configuration and the frame components as read-only context; a local one stays narrow.
   const wideTask = Boolean(task && ['global-navigation', 'website-wide', 'shared-component'].includes(task.level));
   const contextPaths = wideTask ? [...scope.sharedList, 'src/App.jsx', ...(dependencyGraph ? [...dependencyGraph.frame] : [])].filter((path, index, all) => !scope.owned.has(path) && all.indexOf(path) === index) : scope.sharedList;
@@ -404,13 +421,31 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   // against them: no stand-in content, no figure or name that is not researched, the planned sections built with their layouts.
   const knowledge = research?.knowledge || null;
   const architecture = research?.architecture || null;
+  // The research evidence: one dataset for the planner (above), the writer, the gates and the coverage report. The writer gets the planned
+  // sections' records (the architecture) and every other verified fact within a budget, retrieved by relevance to the page or section;
+  // what does not fit is recorded, never lost silently.
+  const evidenceModule = require('../ai/research/evidence');
+  const evidence = research?.evidence || (knowledge ? evidenceModule.buildEvidence({ research: research.researchObject, knowledge, target: target ? { name: target.name, officialUrl: target.officialUrl } : null }) : null);
+  // The job keeps the research of this try: a retry reuses it instead of researching again.
+  if (research?.found) { try { deps.onResearchResult?.(research); } catch { /* optional */ } }
+  // The evidence is kept on the job as soon as it exists (a try that fails keeps it too), with what the writer is given.
+  const announceEvidence = () => { try { deps.onEvidence?.({ page: page.name, scope: scopeDecision.scope, data: evidenceModule.toJSON(evidence), handoff: { planned: plannedIds, passed: extraEvidence.passed, notPassed: extraEvidence.notPassed } }); } catch { /* optional */ } };
+  const plannedIds = ticked ? [] : (architecture?.sections || []).flatMap((spec) => spec.records.map((record) => record.id));
+  const extraEvidence = evidence ? evidenceModule.evidenceBlock(evidence, { planned: plannedIds, focus: `${page.name} ${ticked ? sectionContentOf(text) : ''} ${ownerRequest(text)}` }) : { block: '', passed: [], notPassed: [] };
+  if (evidence) {
+    const baseBlock = research.baseBlock ?? research.block ?? '';
+    research = { ...research, evidence, baseBlock, block: [baseBlock, extraEvidence.block].filter(Boolean).join('\n\n') };
+    announceEvidence();
+    logger.info(`[EVIDENCE] ${page.name}: ${evidence.facts.length} verified fact(s) (${Object.entries(evidence.stats.byCategory).map(([category, count]) => `${category} ${count}`).join(', ')}); ${plannedIds.length} in planned sections, ${extraEvidence.passed.length - plannedIds.length} more given to the writer, ${extraEvidence.notPassed.length} held back; ${evidence.missing.length} never found, ${evidence.notStored.length} not stored, ${evidence.unverified.length} unverified`);
+  }
   const contentGate = require('./templateContentGate');
   const contentHealer = require('./templateContentHealer');
   const gateOn = Boolean(knowledge || policy?.transform || siteContext?.mode === 'website') && !ticked;
   const researchGiven = [research?.block || '', research?.contact ? JSON.stringify(research.contact) : '', validation.ownerWords(text)].join('\n');
   // The identity gate: a rewrite for a named organisation (a ticked section included) may state no name, year or figure the research or
   // the owner did not give, and nothing of the old organisation or of a similarly named one. Its problems are blocking.
-  const identityGate = target?.rewrite ? { target: require('../ai/research/identity').targetOf(target.name, { officialUrl: target.officialUrl }), oldNames: target.oldNames, sectionText: ticked ? sectionContentOf(text) : null, corpus: [ownerRequest(text), research?.block || '', research?.contact ? JSON.stringify(research.contact) : '', research?.researchObject ? (research.researchObject.verifiedFacts || []).map((fact) => `${fact.claim} ${fact.quote || ''}`).join('\n') : '', knowledge ? require('../ai/research/knowledgeBase').corpusOf(knowledge) : ''].join('\n') } : null;
+  const removedTexts = [];
+  const identityGate = target?.rewrite ? { target: require('../ai/research/identity').targetOf(target.name, { officialUrl: target.officialUrl }), oldNames: target.oldNames, sectionText: ticked ? sectionContentOf(text) : null, corpus: [ownerRequest(text), research?.block || '', research?.contact ? JSON.stringify(research.contact) : '', research?.researchObject ? (research.researchObject.verifiedFacts || []).map((fact) => `${fact.claim} ${fact.quote || ''}`).join('\n') : '', knowledge ? require('../ai/research/knowledgeBase').corpusOf(knowledge) : '', evidence ? evidenceModule.corpusOf(evidence) : ''].join('\n'), facts: evidence?.facts || [] } : null;
   const gateProblems = (files, changed = null) => [
     ...(gateOn ? contentGate.problems({ kb: knowledge, architecture, candidate: files, baseline, page, scope, extraCorpus: researchGiven }) : []),
     ...(identityGate ? contentGate.identityProblems({ ...identityGate, candidate: files, baseline, page, scope }) : [])
@@ -462,7 +497,11 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   const wholePageBuild = ['entire_page'].includes(intentResult?.intent?.scope) && (require('./templateValidationService').ownerWords(text).length > 400 || Boolean(siteContext?.research));
   const wideRequest = Boolean(sourceMaterial || siteWide || wholePageBuild || ['entire_website', 'multiple_pages'].includes(intentResult?.intent?.scope) || ['entire_website', 'multiple_pages'].includes(nlu?.intent?.scope));
   // Old wording left on a page the owner asked to rewrite as a whole (or from a document) is told to the owner; it does not throw the new page away.
-  const advisory = (item) => item.stage === 'semantic-review' || (wideRequest && item.stage === 'semantic' && item.leaks?.length > 0) || contentHealer.isSoft(item) || item.stage === 'assets' || item.stage === 'asset' || (['semantic', 'research'].includes(item.stage) && /not built with their layouts|repeats one arrangement|sections look the same|Researched records are missing from the page|items found online/i.test(String(item.message))) || (wideRequest && item.stage === 'intent');
+  // A full-page rewrite for a named organisation must build every planned section with its records: missing ones are blocking there.
+  // Only a plan a model made by meaning is binding: the plan made from the shape of the records (the fallback) is every kind of record,
+  // junk included, and is followed where it fits (its gaps are reported in the coverage, not refused).
+  const strictPlan = scopeDecision.scope === 'full_page' && Boolean(identityGate) && Boolean(architecture?.sections?.length) && architecture.source === 'model';
+  const advisory = (item) => !(strictPlan && /not built with their layouts|Researched records are missing/i.test(String(item.message))) && (item.stage === 'semantic-review' || (wideRequest && item.stage === 'semantic' && item.leaks?.length > 0) || contentHealer.isSoft(item) || item.stage === 'assets' || item.stage === 'asset' || (['semantic', 'research'].includes(item.stage) && /not built with their layouts|repeats one arrangement|sections look the same|Researched records are missing from the page|items found online/i.test(String(item.message))) || (wideRequest && item.stage === 'intent'));
   let reviewNotes = [];
   let attempts = 0;
   let allowPatch = true;
@@ -644,6 +683,8 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
       if (next.some((item) => item.stage === 'code' && !was.has(item.message)) || !(next.length < problems.length || next.every((item) => was.has(item.message)))) { logger.info(`The ${page.name} page: self-healing was not kept (it would bring new problems).`); break; }
       logger.info(`The ${page.name} page: self-healed ${healed.changes.length} problem(s) without the model: ${[...new Set(healed.changes.map((item) => item.what))].join('; ')}`);
       notices.push(`Fixed automatically: ${[...new Set(healed.changes.map((item) => item.what))].join('; ')}.`);
+      // What the validation took out is remembered: the coverage report tells "removed by validation" apart from "never written".
+      removedTexts.push(...problems.flatMap((item) => item.heal?.texts || []));
       candidate = healed.files;
       changedPaths = healedChanged;
       problems = next;
@@ -884,6 +925,23 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
       for (const issue of contentValidation.issues.slice(0, 8)) logger.warn(`[CONTENT_VALIDATION] ${page.name}: ${issue.severity} ${issue.kind}: ${issue.message}`);
     } catch (error) { logger.warn(`Content validation of the ${page.name} page could not run: ${error.message}`); }
   }
+  // The research coverage of the change: per fact and per category, found -> verified -> given to the writer -> on the page (or removed by
+  // the validation, or held back, with the reason), next to what the research never found or could not store.
+  let coverage = null;
+  if (evidence) {
+    try {
+      const pageFiles = finalFiles.filter((file) => scope.owned.has(file.path) || file.path === page.componentPath);
+      coverage = evidenceModule.coverageReport({ evidence, files: pageFiles, passed: extraEvidence.passed, planned: plannedIds, notPassed: extraEvidence.notPassed, removedTexts });
+      logger.info(`[RESEARCH_COVERAGE] ${page.name} (${scopeDecision.scope}): ${evidenceModule.describeCoverage(coverage)}`);
+    } catch (error) { logger.warn(`The research coverage of the ${page.name} page could not be measured: ${error.message}`); }
+  }
+  // Sections the owner did not tick keep their content (that is the rule), but what they still say about another organisation is reported.
+  if (identityGate && ticked) {
+    try {
+      const elsewhere = contentGate.identityProblems({ ...identityGate, sectionText: null, candidate: finalFiles.filter((file) => file.path === page.componentPath), baseline: [], page, scope: null }).filter((item) => /old organisation|another institution/.test(item.message));
+      for (const item of elsewhere.slice(0, 2)) notices.push(`Other sections of this page (not changed, as only the ticked ones may be): ${String(item.message).slice(0, 220)}`);
+    } catch { /* a report only */ }
+  }
   // The final report of the page: research, content, interface and meaning, each as a check with its result (stored on the job).
   let knowledgeReport = null;
   if (knowledge || gateOn) {
@@ -907,7 +965,9 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   }
   const agentAudit = agentRun ? { ...agentRun.summary, audit: agentInvestigation.auditPlan(agentRun.plan, diff.changed.map((item) => item.path)) } : null;
   if (agentAudit?.audit?.unplanned.length) logger.info(`The ${page.name} page: the change touched ${agentAudit.audit.unplanned.join(', ')}, which the plan did not list.`);
-  return { task: task ? { ...task, verification: taskReport, ...(agentAudit ? { agent: agentAudit } : {}) } : null, knowledge: knowledgeReport, contentValidation, workList, intent: intentEngine.summarize(intentResult, policy), research: require('./templateWebResearch').summarize(research), files: finalFiles, changed: diff.changed, previous: diff.previous, changedPaths: diff.changed.map((item) => item.path), report, usage, attempts, dropped, reviewNotes, autoCorrected, notices, entity: entity ? { found: [...new Set(entity.assets.map((asset) => asset.entity))], missing: entity.missing.map((item) => item.name) } : null };
+  return { task: task ? { ...task, verification: taskReport, ...(agentAudit ? { agent: agentAudit } : {}) } : null, knowledge: knowledgeReport, contentValidation, workList,
+    scope: { scope: scopeDecision.scope, sections: scopeDecision.sections, reason: scopeDecision.reason, narrowed: scopeDecision.narrowed },
+    evidence: evidence ? { data: evidenceModule.toJSON(evidence), coverage } : null, researchResult: research || null, intent: intentEngine.summarize(intentResult, policy), research: require('./templateWebResearch').summarize(research), files: finalFiles, changed: diff.changed, previous: diff.previous, changedPaths: diff.changed.map((item) => item.path), report, usage, attempts, dropped, reviewNotes, autoCorrected, notices, entity: entity ? { found: [...new Set(entity.assets.map((asset) => asset.entity))], missing: entity.missing.map((item) => item.name) } : null };
 }
 
 // The build machine reports many small stages, some in parallel ("manifest", "install", "syntax"...): the owner sees a few plain steps

@@ -20,6 +20,7 @@ const enabled = (deps = {}) => (deps.browserResearch !== undefined
 const photosEnabled = (deps = {}) => enabled(deps) && String(process.env.BROWSER_PHOTOS || 'true').toLowerCase() !== 'false';
 
 const CACHE_MS = 30 * 60 * 1000;
+const completeByOrganisation = new Map();
 const runs = new Map();    // organisation + request -> { at, promise }
 const pools = new Map();   // organisation -> { at, images: [selected image records with their bytes] }
 const SIZES = { '16:9': [1600, 900], '4:3': [1400, 1050], '1:1': [1200, 1200] };
@@ -72,6 +73,14 @@ function runOnce({ organisation, request, pageName, signal, deps, onStep, depth 
   const key = depth === 'comprehensive' ? keyOf(`${organisation} ${officialUrl}`.trim(), 'comprehensive') : keyOf(`${organisation} ${officialUrl}`.trim(), request);
   const hit = runs.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS && !deps.noCache) { if (hit.progress && deps.onResearchProgress) Promise.resolve(deps.onResearchProgress(hit.progress.snapshot(), { replay: true })).catch(() => {}); return hit.promise; }
+  // The evidence of this organisation already exists: a research of the same organisation (and official site) that finished complete in
+  // this job's window is used again, whatever it was asked for (the picture stage and the page writer used to research it twice).
+  const org = squash(`${organisation} ${officialUrl}`);
+  const done = completeByOrganisation.get(org);
+  if (done && Date.now() - done.at < CACHE_MS && !deps.noCache) {
+    logger.info(`[RESEARCH_REUSE] ${organisation}: the complete research of ${Math.round((Date.now() - done.at) / 1000)}s ago is reused (${done.facts} verified fact(s)); nothing is searched again.`);
+    return done.promise;
+  }
   const progress = new ResearchProgress({ persist: (snapshot) => (deps.onResearchProgress ? deps.onResearchProgress(snapshot) : null) });
   const worker = deps.browserWorker || require('../ai/workers/browserResearchWorker');
   const { makeAsk, makeVision } = require('../ai/workers/modelClients');
@@ -99,6 +108,7 @@ function runOnce({ organisation, request, pageName, signal, deps, onStep, depth 
       const place = result.research.organization.location || result.research.contact?.address || '';
       if (place) { locations.set(squash(organisation), place); locations.set(squash(result.research.organization.name || organisation), place); }
     }
+    if (result?.research?.diagnostics?.status === 'completed' && result.research.verifiedFacts?.length) completeByOrganisation.set(org, { at: Date.now(), promise: Promise.resolve(result), facts: result.research.verifiedFacts.length });
     return result;
   });
   runs.set(key, { at: Date.now(), promise, progress });

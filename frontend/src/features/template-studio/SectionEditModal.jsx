@@ -752,7 +752,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     // 2. The whole draft as it is NOW (never the copy the click handler happened to hold).
     const draft = latest.current;
     const scope = isGlobal || acceptShared === 'items' ? 'all-instances' : 'single-instance';
-    const shareOk = acceptShared === true || isGlobal;
+    const shareOk = acceptShared === true || acceptShared === 'items' || isGlobal;
     const texts = sequenceSources(draft.changed.map((item) => ({ id: item.id, oldText: item.old, newText: item.next, ...(item.source ? { source: rekey(item.source) } : {}) })));
     const linkItems = draft.links.map((link) => ({ text: draft.changed.find((item) => item.id === link.id)?.next ?? link.old, part: link.part, partIndex: link.partIndex || 0, url: link.remove ? '' : link.url, newTab: Boolean(link.newTab), ...(link.source ? { source: link.source } : {}) }));
     const ops = withOps ? [...draft.elementOps, ...extra] : [];

@@ -41,7 +41,25 @@ function figureNodes(source) {
   for (const match of String(source).matchAll(/\b(?:value|number|stat|count|figure|total|amount)\s*[:=]\s*\{?\s*['"`]?(\d[\d,.]*[^'"`,}\n]{0,12})/g)) out.push(match[1]);
   return out.map((text) => ({ text: text.trim(), line: 0, heading: false })).filter((item) => item.text);
 }
-const snippetsOf = (files) => files.flatMap((file) => [...audit.visibleSnippets(file.content), ...figureNodes(file.content)].map((item) => ({ ...item, path: file.path })));
+/**
+ * Facts a visitor reads that are not written as text: a constant the page renders (`const established = 1968;` shown as `{established}`
+ * or inside `\`since \${established}\``), and the fixed words of a template literal around such values. Without these a year or a figure
+ * kept in a variable would escape every check.
+ */
+function boundValues(source) {
+  const text = String(source);
+  const out = [];
+  for (const match of text.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:(['"])([^'"\n]{1,200})\2|(-?\d[\d_,.]*))\s*;/g)) {
+    const name = match[1].replace(/\$/g, '\\$');
+    if (new RegExp(`\\$\\{\\s*${name}\\s*\\}|\\{\\s*${name}\\s*\\}`).test(text)) out.push(String(match[3] ?? match[4]).replace(/_/g, ''));
+  }
+  for (const match of text.matchAll(/`([^`]*\$\{[^`]*)`/g)) {
+    const words = match[1].replace(/\$\{[^}]*\}/g, ' ').replace(/\s+/g, ' ').trim();
+    if (/\p{L}{3,}/u.test(words) && !/^[\w:/.-]+(?:\s+[\w:/.[\]-]+)*$/.test(words.replace(/[\p{L}\s.,!?'’-]/gu, '') || 'x') && !/(?:^|\s)(?:[a-z]+-[\w-]+|\w+:\w+)/.test(words)) out.push(words);
+  }
+  return out.map((value) => ({ text: value, line: 0, heading: false }));
+}
+const snippetsOf = (files) => files.flatMap((file) => [...audit.visibleSnippets(file.content), ...figureNodes(file.content), ...boundValues(file.content)].map((item) => ({ ...item, path: file.path })));
 
 /**
  * @param input { kb, architecture, candidate, baseline, page, scope, extraCorpus }
@@ -156,7 +174,7 @@ async function reviewStandIns({ candidate, baseline = [], page, scope = null, as
  *
  * @param input { target: identity.targetOf(...), oldNames: [names of the template's organisation], corpus: research + owner text, candidate, baseline, page, scope }
  */
-function identityProblems({ target, oldNames = [], corpus = '', sectionText = null, candidate, baseline = [], page, scope = null, now = new Date() } = {}) {
+function identityProblems({ target, oldNames = [], corpus = '', facts = [], sectionText = null, candidate, baseline = [], page, scope = null, now = new Date() } = {}) {
   const identity = require('../ai/research/identity');
   if (!target?.name) return [];
   const files = ownedSources({ candidate, page, scope, baseline });
@@ -195,24 +213,34 @@ function identityProblems({ target, oldNames = [], corpus = '', sectionText = nu
   if (names.size) block(`The content names people who are not in the research: ${[...names].slice(0, 5).map((name) => `"${name}"`).join(', ')}.`,
     'A person or a leader was invented or kept from the template.', 'Remove every person the research does not name; describe the role without a name instead.', nameTexts);
 
+  // A figure next to the same thing a verified fact measures ("1,500 beds" where the evidence says 1,700 beds) contradicts that fact: the
+  // repair is told which fact holds the right value.
+  const contradictions = [];
+  const contradictionOf = (figure, after) => {
+    const nouns = (String(after).toLowerCase().match(/[a-z]{4,}/g) || []).slice(0, 3).map((word) => word.slice(0, 5));
+    if (!nouns.length) return;
+    const fact = facts.find((item) => /\d/.test(item.value) && nouns.some((noun) => item.value.toLowerCase().includes(noun)));
+    if (fact) contradictions.push(`"${figure}" contradicts [${fact.id}] "${fact.value.slice(0, 120)}"`);
+  };
   const year = now.getFullYear();
   const years = new Set();
   const figures = new Set();
   const yearTexts = [];
   const figureTexts = [];
   for (const text of fresh) {
-    const plain = text.replace(/\b24\s*[x×/]\s*7\b/gi, ' ');
+    // Not statistics: "24/7", an academic year's second half ("2023-24"), an ordinal ("21st century").
+    const plain = text.replace(/\b24\s*[x×/]\s*7\b/gi, ' ').replace(/\b((?:19|20)\d\d)\s*[-–/]\s*\d{2}\b/g, '$1').replace(/\b\d+(?:st|nd|rd|th)\b/gi, ' ');
     for (const match of plain.matchAll(/\d[\d,]*(?:\.\d+)?/g)) {
       const value = digits(match[0]).replace(/\.0+$/, '');
       if (!value || knownNumbers.has(value)) continue;
       if (/^(?:1[5-9]|20)\d\d$/.test(value) && !match[0].includes(',')) { if (Math.abs(Number(value) - year) > 1) { years.add(value); yearTexts.push(text); } continue; }
-      if (value.replace('.', '').length >= 2) { figures.add(match[0]); figureTexts.push(text); }
+      if (value.replace('.', '').length >= 2) { figures.add(match[0]); figureTexts.push(text); contradictionOf(match[0], plain.slice(match.index + match[0].length, match.index + match[0].length + 40)); }
     }
   }
   if (years.size) block(`The content states years that are not in the research: ${[...years].slice(0, 6).join(', ')}.`,
     'An establishment year or a date was invented or kept from the template.', 'Remove every year the research does not give (say what happened without a date, or leave it out).', yearTexts);
-  if (figures.size) block(`The content states figures that are not in the research: ${[...figures].slice(0, 6).map((value) => `"${value}"`).join(', ')}.`,
-    'A statistic was invented or kept from the template.', 'Remove every figure the research does not give; describe without numbers instead.', figureTexts);
+  if (figures.size) block(`The content states figures that are not in the research: ${[...figures].slice(0, 6).map((value) => `"${value}"`).join(', ')}.${contradictions.length ? ` ${contradictions.slice(0, 3).join('; ')}.` : ''}`,
+    contradictions.length ? 'A figure contradicts the verified evidence.' : 'A statistic was invented or kept from the template.', contradictions.length ? 'Use the value of the verified fact named above, exactly, or remove the figure.' : 'Remove every figure the research does not give; describe without numbers instead.', figureTexts);
   return out;
 }
 

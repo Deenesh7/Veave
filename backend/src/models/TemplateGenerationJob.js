@@ -75,6 +75,9 @@ const templateGenerationJobSchema = new mongoose.Schema({
   contentValidation: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
   // The typed research records, the planned sections and the final content report of each page (per page id).
   knowledge: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
+  // The research evidence of each page (per page id): every verified fact with its source, category and status, what was never found or
+  // could not be stored, and the coverage report (found -> passed to the writer -> on the page, or why not).
+  evidence: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
   callTimings: { type: [mongoose.Schema.Types.Mixed], default: [] },
   // What the request REQUIRES (explicit, implied, optional), written down before the work starts, and how the finished work measured up:
   // { state: COMPLETED | PARTIALLY_COMPLETED | FAILED | NEEDS_USER_INPUT, requirements[], failures[], stages[], summary }.

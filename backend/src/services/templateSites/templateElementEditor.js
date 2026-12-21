@@ -1502,7 +1502,9 @@ function applyElementOps(files, page, ops, { otherPages = [], acceptShared = fal
     const map = (path, position) => (merges.get(path) ? merges.get(path)(position) : position);
     const list = structurals.flatMap((item) => structuralEdit(ctx, item.op, item.info, map));
     if (ctx.movePlan) { const entry = results.find((item) => item.op === 'moveTo' || item.op === 'extract'); if (entry) entry.movePlan = ctx.movePlan; }
-    new Set(list.map((item) => item.path)).forEach((path) => { working.set(path, applyEdits(working.get(path), list.filter((item) => item.path === path)).content); });
+    // Deleting an element and something inside it in one save (a logo's picture and the box around it) is one deletion, not an overlap.
+    const withoutNested = (items) => items.filter((edit, index) => !(edit.text === '' && edit.end > edit.start && items.some((other, at) => at !== index && other.text === '' && other.start <= edit.start && edit.end <= other.end && (other.start < edit.start || edit.end < other.end))));
+    new Set(list.map((item) => item.path)).forEach((path) => { working.set(path, applyEdits(working.get(path), withoutNested(list.filter((item) => item.path === path))).content); });
   }
 
   let next = files.map((file) => (working.has(file.path) && working.get(file.path) !== file.content ? { ...file, content: working.get(file.path) } : file));

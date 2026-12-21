@@ -444,6 +444,13 @@ class TemplateJobManager {
     );
   }
 
+  /** The research evidence of a page and what the writer was given, kept on the job as soon as it exists (a failing try keeps it too). */
+  async recordEvidence(job, page, entry) {
+    const key = String(page._id || page.id || page.name).replace(/[.$]/g, '_');
+    await TemplateGenerationJob.updateOne({ jobId: job.jobId, evidence: null }, { $set: { evidence: {} } }).catch(() => {});
+    await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { [`evidence.${key}.page`]: entry.page, [`evidence.${key}.scope`]: entry.scope, [`evidence.${key}.data`]: entry.data, [`evidence.${key}.handoff`]: entry.handoff } });
+  }
+
   /** The content check of a written page against its research: kept on the job (per page) with a stage line, and each blocking problem as a notice. */
   async recordContentValidation(job, page, result) {
     const key = String(page._id || page.id || page.name).replace(/[.$]/g, '_');
@@ -452,6 +459,13 @@ class TemplateJobManager {
       await TemplateGenerationJob.updateOne({ jobId: job.jobId, knowledge: null }, { $set: { knowledge: {} } }).catch(() => {});
       await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { [`knowledge.${key}`]: { page: page.name, ...result.knowledge } } }).catch(() => {});
       for (const item of (result.knowledge.validation?.issues || []).slice(0, 3)) await addNotice(job, `${page.name}: ${item}`);
+    }
+    // The research evidence (every verified fact with its source and status) and its coverage on this page, kept on the job per page.
+    if (result?.evidence) {
+      await TemplateGenerationJob.updateOne({ jobId: job.jobId, evidence: null }, { $set: { evidence: {} } }).catch(() => {});
+      await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { [`evidence.${key}.page`]: page.name, [`evidence.${key}.scope`]: result.scope || null, [`evidence.${key}.data`]: result.evidence.data, [`evidence.${key}.coverage`]: result.evidence.coverage } }).catch(() => {});
+      const coverage = result.evidence.coverage;
+      if (coverage?.plannedMissing?.length) await addNotice(job, `${page.name}: ${coverage.plannedMissing.length} planned research fact(s) are not on the page.`);
     }
     const report = result?.contentValidation;
     if (!report) return;
@@ -977,10 +991,12 @@ class TemplateJobManager {
     const onIntent = (intent) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { intent } }).catch(() => {}); };
     const onTask = (task) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { task } }).catch(() => {}); };
     let lastSignature = '';
+    // The research of a try is kept for the next one: a retry never searches the web again for evidence the job already has.
+    let priorResearch = null;
     for (let attemptNo = 1; attemptNo <= HEAL_TRIES; attemptNo += 1) {
       const attemptInstruction = (text) => (lastProblem ? `${text}\n\n(A previous try at this same instruction failed: ${lastProblem}. Take a different, simpler and safer way to make the same change: keep every import and component name valid, make sure every opening tag has its closing tag and the code builds. If the failure was a syntax or build error, return the complete file with "modify" instead of patches. If it was content of the old website, change exactly the file and text it names, or stop rendering that component on this page.)` : text);
       try {
-        result = await generator.regeneratePage({ template, page, pages, files, instruction: attemptInstruction(baseInstruction), sourceMaterial: sourceText, attachments: photos, deps: { ...this.deps, onResearchProgress }, signal, onState: this.onState(job), onTiming: (entry) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $push: { callTimings: { $each: [entry], $slice: -40 } } }).catch(() => {}); }, siteContext: { ...siteContextFor(site, pages, [], { mode: (job.rewrite || adapted) ? 'website' : 'edit' }), pageLocked: Boolean(await siteService.allowedPageIds({ _id: job.userId }, site)) }, history, onIntent, onResearch, onTask, focusSource: job.focusSource || null, focusSection: job.focusSection || '', nlu: adapted ? null : nlu });
+        result = await generator.regeneratePage({ template, page, pages, files, instruction: attemptInstruction(baseInstruction), sourceMaterial: sourceText, attachments: photos, deps: { ...this.deps, onResearchProgress, ...(priorResearch ? { priorResearch } : {}), onResearchResult: (found) => { priorResearch = found; }, onEvidence: (entry) => { this.recordEvidence(job, page, entry).catch(() => {}); } }, signal, onState: this.onState(job), onTiming: (entry) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $push: { callTimings: { $each: [entry], $slice: -40 } } }).catch(() => {}); }, siteContext: { ...siteContextFor(site, pages, [], { mode: (job.rewrite || adapted) ? 'website' : 'edit' }), pageLocked: Boolean(await siteService.allowedPageIds({ _id: job.userId }, site)) }, history, onIntent, onResearch, onTask, focusSource: job.focusSource || null, focusSection: job.focusSection || '', nlu: adapted ? null : nlu });
         break;
       } catch (error) {
         if (signal?.aborted || !isHealable(error) || attemptNo === HEAL_TRIES) throw error;

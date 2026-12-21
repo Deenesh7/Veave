@@ -29,6 +29,9 @@ const isPersonLike = (record) => hasName(record) && !isNumeric(record) && (short
 
 /* ---------------------------------------------------------------- groups and their shape */
 
+// The most records one planned section shows (a longer list continues in the evidence the writer is given; nothing is dropped silently).
+const SECTION_RECORDS = Math.max(6, Number.parseInt(process.env.TEMPLATE_SECTION_MAX_RECORDS, 10) || 24);
+
 /** Records grouped by the kind the research gave them (any kind), in the order the research found them. */
 function groupsOf(kb) {
   const groups = new Map();
@@ -127,7 +130,7 @@ function planByShape({ groups, cap }) {
   const ordered = [...chosen.filter((group) => shapeOf(group.records).text >= 120 && group.records.length <= 3), ...chosen.filter((group) => !(shapeOf(group.records).text >= 120 && group.records.length <= 3))];
   const specs = [];
   for (const group of ordered) {
-    const records = group.records.slice(0, 12);
+    const records = group.records.slice(0, SECTION_RECORDS);
     specs.push({ title: humanize(group.type), purpose: '', types: [group.type], records, omittedRecords: Math.max(0, group.records.length - records.length), images: group.images || [] });
   }
   return { sections: specs, existing: [], omitted: groups.filter((group) => !chosen.includes(group)).map((group) => ({ types: [group.type], reason: 'not about this page' })) };
@@ -165,7 +168,7 @@ function checkPlan(parsed, { groups, kb, existing, cap }) {
   const taken = new Set();
   const specs = [];
   for (const raw of parsed.sections.slice(0, cap)) {
-    const records = (Array.isArray(raw.recordIds) ? raw.recordIds : []).map((id) => byId.get(String(id))).filter((record) => record && !taken.has(record.id)).slice(0, 12);
+    const records = (Array.isArray(raw.recordIds) ? raw.recordIds : []).map((id) => byId.get(String(id))).filter((record) => record && !taken.has(record.id)).slice(0, SECTION_RECORDS);
     if (!records.length) continue;
     records.forEach((record) => taken.add(record.id));
     const images = records.filter((record) => record.image).map((record) => record.image);
@@ -202,8 +205,10 @@ async function planArchitecture({ kb, page = {}, instruction = '', images = [], 
     try {
       const summary = groups.map((group) => `KIND "${group.type}" (${group.records.length}): ${group.records.slice(0, 14).map((record) => `${record.id} ${JSON.stringify({ title: record.title, ...Object.fromEntries(Object.entries(record.fields).filter(([, value]) => value !== '' && typeof value !== 'object').slice(0, 5)), ...(record.image ? { picture: true } : {}), ...(record.status === 'conflict' ? { sourcesDisagree: true } : {}) })}`).join('\n   ')}`).join('\n');
       const user = `PAGE: ${page.name || ''} ${page.route ? `(${page.route})` : ''}${page.description || page.purpose ? ` - ${page.description || page.purpose}` : ''}\nOWNER REQUEST: ${String(instruction).slice(0, 700)}${intent ? `\nREAD AS: ${intent.intent}, scope ${intent.scope}${replacing ? ', the existing content is to be REPLACED by this subject\'s' : ''}` : ''}\n\nSECTIONS THE PAGE HAS NOW:\n${existing.map((section) => `- ${section.name}: ${String(section.text || '').replace(/\s+/g, ' ').slice(0, 120)}`).join('\n') || '(none known)'}\n\nRECORDS:\n${summary}\n\nLAYOUTS:\n${catalog.describeAll()}`;
-      plan = checkPlan(extractJson(await model(PLAN_SYSTEM, user, { signal })), { groups, kb, existing, cap });
+      const answer = await model(PLAN_SYSTEM, user, { signal });
+      plan = checkPlan(extractJson(answer), { groups, kb, existing, cap });
       if (plan) source = 'model';
+      else logger.warn(`The design planner's answer was not a usable plan (${String(answer || '').length} characters${/\{/.test(String(answer)) ? '' : ', no JSON'}); the plan is made from the shape of the records.`);
     } catch (error) {
       if (signal?.aborted) throw error;
       logger.warn(`The design planner could not be used (${error.message}); the plan is made from the shape of the records.`);
