@@ -143,6 +143,79 @@ async function reviewStandIns({ candidate, baseline = [], page, scope = null, as
   return [Object.assign(issue('semantic', `The page contains text that is stand-in or not supported by the research: ${flagged.slice(0, 4).map((entry) => `"${entry.item.text.slice(0, 80)}"`).join(', ')}.`, { path: page.componentPath, route: page.route, cause: flagged[0].why || 'Content was written that nothing researched backs.', action: 'Remove it, or replace it with what the researched records say.' }), { heal: { kind: 'texts', texts: flagged.map((entry) => entry.item.text) } })];
 }
 
+/**
+ * The identity gate of a rewrite FOR a named organisation (a section or page rewritten from a template's old organisation, "About
+ * Meadowvale Hospital" -> "About Saveetha Medical College"). It judges only the text this change wrote (the untouched sections are not
+ * this change's), and every problem it finds is blocking: the writer is sent back with it, and a page that still has it is not saved.
+ *
+ *   old organisation   the template's old organisation (its distinctive name words) is still named
+ *   other institution  another institution of the target's family is named (Saveetha Engineering College for Saveetha Medical College)
+ *   names              a person (Dr. / Prof. ... or a name the research never gives) who is not in the research or the owner's words
+ *   years              a year that is not in the research or the owner's words (an establishment year kept from the template)
+ *   figures            a statistic (a number of 2+ digits, a %, a "40+") that is not in the research or the owner's words
+ *
+ * @param input { target: identity.targetOf(...), oldNames: [names of the template's organisation], corpus: research + owner text, candidate, baseline, page, scope }
+ */
+function identityProblems({ target, oldNames = [], corpus = '', sectionText = null, candidate, baseline = [], page, scope = null, now = new Date() } = {}) {
+  const identity = require('../ai/research/identity');
+  if (!target?.name) return [];
+  const files = ownedSources({ candidate, page, scope, baseline });
+  if (!files.length) return [];
+  const before = new Set(snippetsOf(ownedSources({ candidate: baseline, page, scope, baseline: [] })).map((item) => squash(item.text)));
+  // What this rewrite is answerable for: the text it wrote, and the old text it KEPT in what it rewrites (the ticked section's own texts,
+  // as the studio sent them; the whole page when no section was ticked). The other sections are not this change's.
+  const section = sectionText === null ? null : squash(sectionText);
+  const kept = snippetsOf(files).filter((item) => before.has(squash(item.text)) && squash(item.text).length >= 4 && (section === null || section.includes(squash(item.text))));
+  const fresh = [...new Set([...snippetsOf(files).filter((item) => !before.has(squash(item.text))), ...kept].map((item) => item.text))];
+  if (!fresh.length) return [];
+  const known = squash(`${corpus} ${target.name}`);
+  const knownNumbers = new Set((String(corpus).match(/\d[\d,]*(?:\.\d+)?/g) || []).map(digits).map((value) => value.replace(/\.0+$/, '')));
+  const at = { path: page.componentPath, route: page.route };
+  const out = [];
+  // Each problem carries the texts that state it: code can remove them (the fact is then omitted, never replaced by a stand-in).
+  const block = (message, cause, action, texts = []) => out.push(Object.assign(issue('semantic', message, { ...at, cause, action }), { identity: true, ...(texts.length ? { heal: { kind: 'texts', texts: [...new Set(texts)] } } : {}) }));
+
+  // The template's old organisation: its distinctive words (not words the target's own name shares).
+  const oldWords = [...new Set(oldNames.flatMap((name) => identity.distinctiveWords(name)))].filter((word) => !target.words.includes(word) && !known.split(' ').includes(word));
+  const oldHits = fresh.filter((text) => oldWords.some((word) => new RegExp(`\\b${word}\\b`, 'i').test(text)));
+  if (oldHits.length) block(`The rewritten content still names the template's old organisation (${oldNames.filter(Boolean).join(', ')}): ${oldHits.slice(0, 3).map((text) => `"${text.slice(0, 90)}"`).join(', ')}.`,
+    'Content of the organisation the template described was kept.', `Write this for ${target.name} only: replace or remove every mention of the old organisation, its people, figures and history.`, oldHits);
+
+  const otherTexts = fresh.filter((text) => identity.otherInstitutionIn(text, target));
+  const others = [...new Set(otherTexts.map((text) => identity.otherInstitutionIn(text, target)))];
+  if (others.length) block(`The content describes another institution, not ${target.name}: ${others.slice(0, 3).map((name) => `"${name}"`).join(', ')}.`,
+    'A fact about a similarly named institution was used.', `Remove everything about ${others.join(', ')}; state only what the research says about ${target.name}.`, otherTexts);
+
+  const names = new Set();
+  const nameTexts = [];
+  for (const text of fresh) for (const match of text.matchAll(NAME)) {
+    const tokens = squash(stripHonorific(match[0])).split(' ').filter((token) => token.length >= 3);
+    if (tokens.length && !tokens.every((token) => known.includes(token))) { names.add(match[0].trim()); nameTexts.push(text); }
+  }
+  if (names.size) block(`The content names people who are not in the research: ${[...names].slice(0, 5).map((name) => `"${name}"`).join(', ')}.`,
+    'A person or a leader was invented or kept from the template.', 'Remove every person the research does not name; describe the role without a name instead.', nameTexts);
+
+  const year = now.getFullYear();
+  const years = new Set();
+  const figures = new Set();
+  const yearTexts = [];
+  const figureTexts = [];
+  for (const text of fresh) {
+    const plain = text.replace(/\b24\s*[x×/]\s*7\b/gi, ' ');
+    for (const match of plain.matchAll(/\d[\d,]*(?:\.\d+)?/g)) {
+      const value = digits(match[0]).replace(/\.0+$/, '');
+      if (!value || knownNumbers.has(value)) continue;
+      if (/^(?:1[5-9]|20)\d\d$/.test(value) && !match[0].includes(',')) { if (Math.abs(Number(value) - year) > 1) { years.add(value); yearTexts.push(text); } continue; }
+      if (value.replace('.', '').length >= 2) { figures.add(match[0]); figureTexts.push(text); }
+    }
+  }
+  if (years.size) block(`The content states years that are not in the research: ${[...years].slice(0, 6).join(', ')}.`,
+    'An establishment year or a date was invented or kept from the template.', 'Remove every year the research does not give (say what happened without a date, or leave it out).', yearTexts);
+  if (figures.size) block(`The content states figures that are not in the research: ${[...figures].slice(0, 6).map((value) => `"${value}"`).join(', ')}.`,
+    'A statistic was invented or kept from the template.', 'Remove every figure the research does not give; describe without numbers instead.', figureTexts);
+  return out;
+}
+
 /** The final report of a generated page: research, content, interface and meaning, as checks with their result. */
 function finalReport({ kb = null, architecture = null, candidate, baseline = [], page, scope = null, extraCorpus = '' }) {
   const issues = problems({ kb, architecture, candidate, baseline, page, scope, extraCorpus });
@@ -165,4 +238,4 @@ function finalReport({ kb = null, architecture = null, candidate, baseline = [],
   return { ok: checks.every((item) => item.ok || item.group === 'research') && !issues.length, checks, issues: issues.map((item) => item.message), at: new Date().toISOString() };
 }
 
-module.exports = { problems, finalReport, reviewStandIns, FILLER };
+module.exports = { problems, identityProblems, finalReport, reviewStandIns, FILLER };

@@ -141,7 +141,9 @@ function createToolbox(ctx) {
         return { engine: found.engine, results: found.results, searches_left: limits.maxSearches - session.counters.searches };
       } catch (error) {
         session.timings.searches.push({ query, engine: null, ms: Date.now() - startedAt, results: 0, tried: error.tried || [], error: String(error.message).slice(0, 200) });
-        return { ...fail(error), searches_left: limits.maxSearches - session.counters.searches };
+        // No search engine can answer now: repeating searches only spends the budget. The official website, when known, is read instead.
+        const official = error.useOfficial && !session.getPage?.(error.useOfficial) ? { next_step: `Search is unavailable. Open the official website ${error.useOfficial} with open_page and follow its menu (get_internal_links) instead of searching again.` } : (session.searchFailures >= 2 ? { next_step: 'Search is unavailable. Do not search again: read the pages you already have and follow their links.' } : {});
+        return { ...fail(error), ...official, searches_left: limits.maxSearches - session.counters.searches };
       }
     },
 

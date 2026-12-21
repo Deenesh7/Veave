@@ -1077,7 +1077,6 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   useEffect(() => { fitPrompt(); }, [prompt, aiTab]);
   const aiChat = (
     <div className="space-y-3 p-4">
-      <p className={`flex items-start gap-2 rounded-lg bg-[#F6F3EA] px-3 py-2 text-[11px] leading-[1.45] ${muted}`}><Info className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>Optional. Use this to rewrite content or restructure the section. Text, alignment, spacing, moving and resizing are done directly on the canvas and never need AI.</span></p>
       <div className="flex min-w-0 items-center gap-2">
         <span className={`shrink-0 text-[10px] font-semibold uppercase tracking-wider ${muted}`}>Section</span>
         <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full bg-[#E8F0E8] py-0.5 pl-0.5 pr-2.5 text-xs font-medium text-[#3F5E41]" title={title}>
@@ -1121,8 +1120,6 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
             <div className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t ${line} bg-[#FBF9F4] px-2.5 py-2`}>
               <button type="button" disabled={saving || applying || running} onClick={() => setPrompt('Remove this section completely from the page, including anything that only it used and any link or button that points to it. Do not change any other section.')} className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-medium text-[#A4493A] transition-colors hover:bg-[#F6E6E2] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4493A] disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" aria-hidden="true" />Remove section</button>
               <span className="ml-auto flex items-center gap-1.5">
-                <span className={`mr-1 whitespace-nowrap text-[11px] tabular-nums ${muted}`}>{prompt.length}/{TYPED_MAX}</span>
-                <button type="button" disabled={saving || applying || running || bgBusy} onClick={() => setBgPicker(true)} aria-label={bgItems.length ? `Background (${bgItems.length})` : 'Background'} title="Set pictures or videos as the background of this section" className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#E2DCCF] bg-white text-[#5C564B] transition-colors hover:bg-[#EFEBE1] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5E7B5F] disabled:opacity-50">{bgBusy ? <Spinner className="h-3.5 w-3.5" /> : <Layers className="h-4 w-4" />}{bgItems.length ? <span className="absolute -right-1 -top-1 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-[#5E7B5F] px-1 text-[9px] font-semibold text-white">{bgItems.length}</span> : null}</button>
                 <input ref={fileInput} type="file" multiple accept={MEDIA_TYPES.join(',')} className="hidden" aria-label="Choose photos or videos for this section" onChange={(event) => { uploadFiles(event.target.files); event.target.value = ''; }} />
                 <button type="button" disabled={saving || applying || running} onClick={() => fileInput.current?.click()} aria-label="Add a photo" title="Add a photo to this section" className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#E2DCCF] bg-white text-[#5C564B] transition-colors hover:bg-[#EFEBE1] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5E7B5F] disabled:opacity-50"><ImagePlus className="h-4 w-4" /></button>
                 <VoiceInputButton disabled={saving || applying || running} onText={(text) => setPrompt((value) => `${value}${value && !/\s$/.test(value) ? ' ' : ''}${text}`.slice(0, TYPED_MAX))} />
@@ -1262,7 +1259,8 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
           </div>
           {applying ? <GhostButton onClick={cancelJob} disabled={job?.status === 'committing'}>Stop</GhostButton> : <GhostButton onClick={requestClose} disabled={saving || working}>{updated && saveState === 'saved' ? 'Close' : 'Cancel'}</GhostButton>}
           <PrimaryButton onClick={() => (canSave || pendingOps() ? save() : onClose())} disabled={saving || applying || running || working || refreshing || busy.regenerate}>{saving ? <Spinner /> : null}Save</PrimaryButton>
-          <button type="button" onClick={togglePanel} aria-label="Toggle the side panel" aria-pressed={showPanel && !panelClosing} title="Show or hide the side panel" className={`rounded-md border ${line} p-2 ${showPanel ? 'bg-[#EAE5D9]' : 'bg-white'} ${ink} hover:bg-[#EAE5D9]`}><SlidersHorizontal className="h-4 w-4" /></button>
+          {/* Only while the side panel is closed: the open panel has its own close button. */}
+          {showPanel && !panelClosing ? null : <button type="button" onClick={togglePanel} aria-label="Show the side panel" title="Show the side panel" className={`rounded-md border ${line} bg-white p-2 ${ink} hover:bg-[#EAE5D9]`}><SlidersHorizontal className="h-4 w-4" /></button>}
         </div>
 
         <div className="relative flex min-h-0 flex-1 flex-col md:flex-row">

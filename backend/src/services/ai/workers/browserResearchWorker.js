@@ -26,6 +26,7 @@ const siteExplorer = require('../research/browser/siteExplorer');
 const contentCapture = require('../research/contentCapture');
 const verification = require('../research/verification');
 const harvest = require('../research/harvest');
+const identity = require('../research/identity');
 const { listItemsOf } = require('../research/listItems');
 const contentPlanner = require('../research/contentPlanner');
 const knowledgeBase = require('../research/knowledgeBase');
@@ -36,6 +37,9 @@ const { makeAsk: makeContentAsk } = require('./modelClients');
 
 const enabled = (value) => String(value ?? 'true').toLowerCase() !== 'false';
 const GENERIC = new Set(['the', 'and', 'for', 'of', 'in', 'a', 'an', 'college', 'university', 'school', 'institute', 'institution', 'hospital', 'medical', 'website', 'site', 'web', 'page', 'create', 'build', 'make', 'complete', 'full', 'new', 'modern', 'professional', 'official', 'company', 'business', 'clinic', 'centre', 'center', 'academy', 'group', 'limited', 'ltd', 'pvt', 'inc', 'corp', 'about', 'with', 'that', 'this', 'please', 'generate', 'design', 'institutional', 'portal', 'landing']);
+
+/** The first web address the owner wrote (trailing punctuation is not part of it). */
+const givenUrl = (text) => ((/https?:\/\/[^\s)"'<>]+/i.exec(String(text || '')) || [''])[0]).replace(/[.,;:!?]+$/, '');
 
 function parseJson(text) {
   const raw = String(text || '');
@@ -71,7 +75,9 @@ async function understandRequest({ prompt, ask, mode = 'create', projectName = '
   return {
     organization, type: String(data?.type || '').slice(0, 80), location: String(data?.location || '').slice(0, 120),
     locationNames: (Array.isArray(data?.location_names) ? data.location_names : []).map((name) => String(name || '').slice(0, 60)).filter(Boolean).slice(0, 6),
-    officialUrl: /^https?:\/\//i.test(data?.official_url || '') ? data.official_url : (/https?:\/\/[^\s)]+/i.exec(prompt) || [''])[0],
+    // An address the owner wrote is the official site; the reading's own guess is only a hint (never treated as verified).
+    officialUrl: givenUrl(prompt) || (/^https?:\/\//i.test(data?.official_url || '') ? data.official_url : ''),
+    officialUrlGiven: Boolean(givenUrl(prompt)),
     nameTokens: nameTokens(organization, Array.isArray(data?.name_tokens) ? data.name_tokens : []),
     topics: Array.isArray(data?.topics) ? data.topics.map((topic) => String(topic).slice(0, 100)).slice(0, 16) : [],
     wantsImages: data?.wants_images !== false
@@ -198,7 +204,7 @@ async function runBrowserResearch(input, deps = {}) {
   progress.begin('understand', 'reading your request');
   step('Understanding your prompt...');
   // A follow-up run (more pictures, a fresh image search) already knows the organisation: nothing is read or guessed again.
-  const analysis = input.known ? { organization: input.known.organization, type: input.known.type || '', location: '', officialUrl: input.known.officialUrl || '', nameTokens: input.known.nameTokens?.length ? input.known.nameTokens : nameTokens(input.known.organization), topics: [], wantsImages: true } : await understandRequest({ prompt, ask, mode, projectName });
+  const analysis = input.known ? { organization: input.known.organization, type: input.known.type || '', location: '', officialUrl: input.known.officialUrl || '', officialUrlGiven: Boolean(input.known.officialUrl), nameTokens: input.known.nameTokens?.length ? input.known.nameTokens : nameTokens(input.known.organization), topics: [], wantsImages: true } : await understandRequest({ prompt, ask, mode, projectName });
   if (!worthResearching(analysis)) { progress.skip('understand', 'nothing specific to research'); progress.settleResearch(); return null; }
   // The research plan: what THIS website needs to know (categories with priorities, records, image needs, questions), made before browsing.
   // A new website only; an edit or a picture-only run keeps the request's own topics. Its categories become the topics every later check uses.
@@ -220,6 +226,10 @@ async function runBrowserResearch(input, deps = {}) {
   const book = new FindingsBook(session);
   // The place check accepts every name of the place (a renamed city's site may use its former name: Bengaluru / Bangalore).
   book.setPlace(analysis.location, analysis.locationNames || []);
+  // Who the research is FOR: facts about another institution of the same family (Saveetha Engineering College for Saveetha Medical
+  // College) are not verified, and the given official site is the primary source.
+  book.setIdentity(analysis.organization, { officialUrl: analysis.officialUrlGiven ? analysis.officialUrl : '', orgTokens: analysis.nameTokens });
+  session.identity = book.target;
   const images = new ImageBook();
   // Pictures the owner already reviewed are never offered again.
   for (const url of input.excludeUrls || []) images.set(url, { url, valid: false, reasons: ['already in the image review'], section: 'general' });
@@ -249,8 +259,23 @@ async function runBrowserResearch(input, deps = {}) {
     try { await session.start(); } catch (error) { progress.fail('launch', 'the browser could not start'); throw error; }
     progress.complete('launch', `${env.RESEARCH_BROWSER_HEADED === 'true' ? 'visible browser (debug mode)' : 'isolated headless Chromium'} · started in ${((session.timings.launchMs || 0) / 1000).toFixed(1)}s`);
     log?.info(`[RESEARCH] Chromium started in ${session.timings.launchMs}ms`);
+    // The official address the owner gave is read first, before any search: it is the primary source. A page that cannot be opened is
+    // reported (never assumed to exist) and the research goes on from search results.
+    let officialStatus = null;
+    if (analysis.officialUrlGiven && input.focus !== 'images') {
+      try {
+        const page = await session.openPage(analysis.officialUrl, { via: 'official' });
+        officialStatus = { url: page.finalUrl || page.url, ok: true };
+        log?.info(`[RESEARCH] official website read first: ${officialStatus.url}`);
+      } catch (error) {
+        if (stop.aborted) throw error;
+        officialStatus = { url: analysis.officialUrl, ok: false, reason: String(error.message).split('\n')[0].slice(0, 160) };
+        log?.warn(`[RESEARCH] the official website ${analysis.officialUrl} could not be opened: ${officialStatus.reason}`);
+      }
+    }
+    state.officialStatus = officialStatus;
     agentResult = await (deps.runAgent || runResearchAgent)({
-      prompt, analysis: { focus: input.focus || undefined, organization: analysis.organization, type: analysis.type, location: analysis.location, address_in_request: analysis.officialUrl || undefined, ...(plan.source === 'model' ? { research_plan: researchPlan.agentView(plan) } : { topics_to_consider: analysis.topics }), wants_images: analysis.wantsImages && !wantsNoImages },
+      prompt, analysis: { focus: input.focus || undefined, organization: analysis.organization, type: analysis.type, location: analysis.location, address_in_request: analysis.officialUrl || undefined, ...(state.officialStatus ? { official_site: state.officialStatus.ok ? `already opened (${state.officialStatus.url}): read its pages and follow its menu first` : `could not be opened (${state.officialStatus.reason}); find the official site through search` } : {}), ...(plan.source === 'model' ? { research_plan: researchPlan.agentView(plan) } : { topics_to_consider: analysis.topics }), wants_images: analysis.wantsImages && !wantsNoImages },
       toolbox, ctx: { session, state }, service, model, signal: stop, limits, log
     });
     // Gap rounds: the plan is compared with what was recorded, and while REQUIRED categories still lack verified facts the agent is sent back for
@@ -363,6 +388,22 @@ ${prompt}`,
   log?.info(`[RESEARCH] ${researchStatus}: stop=${agentResult.stopReason}, ${agentResult.toolCalls} tool calls, ${session.counters.searches} web searches, ${session.counters.pages} pages read, ${counts.verified} verified and ${counts.unverified} unverified findings${statusReason ? ` (${statusReason})` : ''}`);
   log?.info(`[IMAGE_DISCOVERY] ${analysis.organization}: ${imageReport ? imageReport.candidates : 0} candidates, ${session.counters.imageInspections} inspected, ${discovered} technically valid, ${images.selected.length} chosen by the agent, ${images.rejected.length} rejected`);
 
+  // Official information wins: where the official site and another source disagree about a figure or a year, the other source's fact is
+  // not used (it stays in the record as unverified, with the reason).
+  try {
+    const disagreements = verification.verifyResearch({ findings: book.items, pages: [] }).conflicts;
+    for (const conflict of disagreements) {
+      const a = book.items.find((item) => item.id === conflict.a?.id);
+      const b = book.items.find((item) => item.id === conflict.b?.id);
+      if (!a || !b) continue;
+      const [official, other] = a.tier === 'official' && b.tier !== 'official' ? [a, b] : b.tier === 'official' && a.tier !== 'official' ? [b, a] : [null, null];
+      if (official && other.status === 'verified') { other.status = 'unverified'; other.reason = `contradicted by the official site (${official.sourceUrl})`; log?.info(`[RESEARCH] ${other.id} overridden by the official site: ${other.claim.slice(0, 100)}`); }
+    }
+  } catch (error) { log?.warn(`[RESEARCH] official-source check skipped: ${error.message}`); }
+  // Identity: was the target's own website really read? Research that never reached it is not a successful research of the target.
+  const identityVerdict = identity.confirmIdentity({ pages: [...session.pages.values()], target: book.target || analysis.organization });
+  if (state.officialStatus && !state.officialStatus.ok) identityVerdict.reasons.push(`the official website ${state.officialStatus.url} could not be opened (${state.officialStatus.reason})`);
+  log?.info(`[RESEARCH_IDENTITY] ${analysis.organization}: ${identityVerdict.confirmed ? `confirmed (${identityVerdict.officialPages} page(s) of its own site read)` : `NOT confirmed: ${identityVerdict.reasons.join('; ')}`}`);
   const organization = { ...(state.organization || {}), name: state.organization?.name || analysis.organization, type: state.organization?.type || analysis.type, location: state.organization?.location || analysis.location };
   const research = buildResearchObject({
     prompt, organization, summary: state.summary, missing: state.missing, findings: book, images, session, orgTokens: analysis.nameTokens, palettes: state.palettes, topics: analysis.topics, completeness: finalEvaluation,
@@ -370,6 +411,7 @@ ${prompt}`,
   });
   research.timings = session.timings;
   research.plan = plan;
+  research.identity = { ...identityVerdict, target: analysis.organization, officialUrl: analysis.officialUrl || state.organization?.officialUrl || '', official: state.officialStatus || null };
   research.researchId = researchId;
   for (const item of session.timings.searches) log?.info(`[RESEARCH] search “${String(item.query).slice(0, 60)}” → ${item.engine || 'FAILED'} in ${item.ms}ms (${(item.tried || []).map((t) => `${t.engine}: ${t.outcome} ${t.ms}ms`).join('; ')})`);
   // The typed knowledge base: people, figures, projects, patents, awards, facilities ... as separate records, each with its source.

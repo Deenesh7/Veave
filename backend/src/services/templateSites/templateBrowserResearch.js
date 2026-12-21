@@ -68,8 +68,8 @@ const depthFor = ({ request = '', deps = {} }) => {
 };
 
 /** One browser research per organisation + request (the page queue asks for several at once: they share it). A deep research is shared by every page of the website. */
-function runOnce({ organisation, request, pageName, signal, deps, onStep, depth = 'focused' }) {
-  const key = depth === 'comprehensive' ? keyOf(organisation, 'comprehensive') : keyOf(organisation, request);
+function runOnce({ organisation, request, pageName, signal, deps, onStep, depth = 'focused', officialUrl = '' }) {
+  const key = depth === 'comprehensive' ? keyOf(`${organisation} ${officialUrl}`.trim(), 'comprehensive') : keyOf(`${organisation} ${officialUrl}`.trim(), request);
   const hit = runs.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS && !deps.noCache) { if (hit.progress && deps.onResearchProgress) Promise.resolve(deps.onResearchProgress(hit.progress.snapshot(), { replay: true })).catch(() => {}); return hit.promise; }
   const progress = new ResearchProgress({ persist: (snapshot) => (deps.onResearchProgress ? deps.onResearchProgress(snapshot) : null) });
@@ -78,9 +78,11 @@ function runOnce({ organisation, request, pageName, signal, deps, onStep, depth 
   const { imageConfig } = require('../ai/images/imageConfig');
   const cfg = (() => { try { return imageConfig(); } catch { return {}; } })();
   const budget = researchBudget(depth);
+  // The official address goes into the request: the research reads it first and treats it as the primary source.
+  const official = officialUrl ? ` Its official website is ${officialUrl}.` : '';
   const prompt = depth === 'comprehensive'
-    ? `Research ${organisation} thoroughly for its whole website (this page: "${pageName || 'main'}"). ${request}`.slice(0, 1800)
-    : `Research ${organisation} for the "${pageName || 'main'}" page of its website. ${request}`.slice(0, 1800);
+    ? `Research ${organisation} thoroughly for its whole website (this page: "${pageName || 'main'}").${official} ${request}`.slice(0, 1800)
+    : `Research ${organisation} for the "${pageName || 'main'}" page of its website.${official} ${request}`.slice(0, 1800);
   const promise = worker.runBrowserResearch({
     prompt, mode: 'create', saveImages: false, signal, progress, env: budget.env, onStep,
     ask: makeAsk({ maxTokens: 900, signal }), vision: cfg.visionEval ? makeVision({ model: cfg.visionModel, signal }) : null,
@@ -143,13 +145,21 @@ async function structure({ result, request, signal, deps }) {
  * Facts for a page, from the browser. Returns the same value shape as templateWebResearch.research, or null when the browser research is
  * off, found nothing, or failed (the caller then uses the model's web search).
  */
-async function research({ organisation, instruction, request, pageName, page = null, existing = [], intent = null, signal, deps = {}, normalise, blockFor, samesOrganisation, brand = '', onStep }) {
+async function research({ organisation, target = false, officialUrl = '', instruction, request, pageName, page = null, existing = [], intent = null, signal, deps = {}, normalise, blockFor, samesOrganisation, brand = '', onStep }) {
   if (!enabled(deps) || !organisation) return null;
   try {
     const depth = depthFor({ request, deps });
-    const result = await runOnce({ organisation, request, pageName, signal, deps, onStep, depth });
+    const result = await runOnce({ organisation, request, pageName, signal, deps, onStep, depth, officialUrl });
     if (!result || !result.research.verifiedFacts.length) return null;
-    const progress = runs.get(depth === 'comprehensive' ? keyOf(organisation, 'comprehensive') : keyOf(organisation, request))?.progress;
+    // Research that never reached the organisation's own website is not research OF it: nothing of it is used, and the writer is told
+    // so (it writes without names, figures or dates instead of filling them from elsewhere).
+    if (result.research.identity && result.research.identity.confirmed === false) {
+      const reasons = (result.research.identity.reasons || []).join('; ') || 'its own website was not read';
+      logger.warn(`[RESEARCH_IDENTITY] ${organisation}: identity not confirmed (${reasons}); the research is not used for the ${pageName || 'page'}`);
+      return { found: false, auto: Boolean(deps.auto), engine: 'browser', items: [], sources: [], organisation, identity: result.research.identity, researchObject: result.research, error: `Identity not confirmed: ${reasons}`,
+        block: `WEB RESEARCH: the research could not confirm that what it read is about ${organisation} (${reasons}), so none of it is used. Write about ${organisation} without any person's name, figure, year, ranking, accreditation or other specific fact: leave such details out (no stand-in text). Do not keep any name, person or figure of the organisation the page described before.`, usage: null };
+    }
+    const progress = runs.get(depth === 'comprehensive' ? keyOf(`${organisation} ${officialUrl}`.trim(), 'comprehensive') : keyOf(`${organisation} ${officialUrl}`.trim(), request))?.progress;
     const kb = result.knowledge && result.knowledge.records.length >= 3 ? result.knowledge : null;
     let parsed;
     let items;
@@ -167,7 +177,8 @@ async function research({ organisation, instruction, request, pageName, page = n
       ({ items, sources } = normalise(parsed, []));
     }
     const found = text(parsed.organisation) || result.research.organization.name;
-    if (items.length && !samesOrganisation(found, `${request} ${brand} ${organisation}`)) return null;
+    // The organisation the research found must be the one asked for: the named target only (the template's old brand is no evidence for it).
+    if (items.length && !samesOrganisation(found, target ? organisation : `${request} ${brand} ${organisation}`)) { logger.warn(`[RESEARCH_IDENTITY] ${organisation}: the research found "${found}", another organisation; not used`); return null; }
     const known = result.research.sources.map((source) => ({ url: source.url, title: source.title }));
     const merged = [...sources, ...known].filter((entry, index, all) => all.findIndex((other) => other.url === entry.url) === index).slice(0, kb ? 40 : 8);
     const missing = result.research.missingInformation.filter((line) => !/^No verified (information|real images)/.test(line)).slice(0, kb ? 12 : 6).join('; ');
@@ -191,7 +202,7 @@ async function research({ organisation, instruction, request, pageName, page = n
     }
     const value = {
       found: items.length > 0, auto: Boolean(deps.auto), engine: 'browser', depth, contentPlan: result.contentPlan || null, researchObject: result.research, knowledge: kb, architecture, items, sources: merged, organisation: found,
-      contact: result.research.contact || null, block, usage: null
+      contact: result.research.contact || null, identity: result.research.identity || null, block, usage: null
     };
     return value.found ? value : null;
   } catch (error) {

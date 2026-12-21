@@ -1016,7 +1016,10 @@ class TemplateJobManager {
       outcome = checked.outcome;
     }
     await this.recordContentValidation(job, page, result);
-    await this.progress(job.jobId, 'validating', 'Checks passed');
+    // "Checks passed" only when the whole-page content check found nothing blocking. (The change's own gates refused, before this point,
+    // unsupported names, years, figures and another organisation's content in what it wrote; a page with those is never saved.)
+    const leftBlocking = (result?.contentValidation?.issues || []).filter((issue) => issue.severity === 'blocking').length;
+    await this.progress(job.jobId, 'validating', leftBlocking ? `Checks finished: ${leftBlocking} content problem(s) noted for your review` : 'Checks passed');
     // From here the result is stored on the job before anything else is written: whatever happens next, saving can be finished.
     const assets = await collectAssets(result.files, result.changedPaths);
     const pendingCommit = { pageId: String(page._id), changed: result.changed, previous: result.previous, assets, validation: { mode: result.report?.validationMode || null, status: result.report?.status || null, attempts: result.attempts, functional: result.report?.functional || null }, usage: result.usage, entity: result.entity, intent: result.intent || null, research: result.research || null , outcome };

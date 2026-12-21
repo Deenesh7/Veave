@@ -29,7 +29,7 @@ const timeout = (signal, ms) => (signal ? AbortSignal.any([signal, AbortSignal.t
 
 async function getJson(url, { headers = {}, signal, method = 'GET', body, timeoutMs = 12000 } = {}) {
   const response = await fetch(url, { method, headers: { 'user-agent': UA, accept: 'application/json', ...headers }, ...(body ? { body: typeof body === 'string' ? body : JSON.stringify(body) } : {}), signal: timeout(signal, timeoutMs) });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) { const error = new Error(`HTTP ${response.status}`); error.status = response.status; throw error; }
   return response.json();
 }
 
@@ -98,6 +98,11 @@ const PROVIDERS = [
   { id: 'brave-api', api: true, enabled: (env) => Boolean(env.BRAVE_SEARCH_API_KEY), async run(query, { env, signal }) {
     const data = await getJson(`https://api.search.brave.com/res/v1/web/search?${new URLSearchParams({ q: query, count: '10' })}`, { headers: { 'X-Subscription-Token': env.BRAVE_SEARCH_API_KEY }, signal });
     return (data.web?.results || []).map((item) => ({ url: item.url, title: item.title || '', snippet: strip(item.description || '') }));
+  } },
+  // Tavily (https://tavily.com): TAVILY_API_KEY. The key comes from the environment only.
+  { id: 'tavily', api: true, enabled: (env) => Boolean(env.TAVILY_API_KEY), async run(query, { env, signal }) {
+    const data = await getJson('https://api.tavily.com/search', { method: 'POST', headers: { authorization: `Bearer ${env.TAVILY_API_KEY}`, 'content-type': 'application/json' }, body: { query, max_results: 10, search_depth: 'basic' }, signal });
+    return (data.results || []).map((item) => ({ url: item.url, title: item.title || '', snippet: strip(item.content || '') }));
   } },
   { id: 'google-cse', api: true, enabled: (env) => Boolean(env.GOOGLE_CSE_API_KEY && env.GOOGLE_CSE_CX), async run(query, { env, signal }) {
     const data = await getJson(`https://www.googleapis.com/customsearch/v1?${new URLSearchParams({ key: env.GOOGLE_CSE_API_KEY, cx: env.GOOGLE_CSE_CX, q: query, num: '10' })}`, { signal });

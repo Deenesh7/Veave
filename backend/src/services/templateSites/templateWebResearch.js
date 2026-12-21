@@ -60,7 +60,14 @@ function samesOrganisation(organisation, given) {
   const wanted = new Set(words(given));
   const { distance } = require('../ai/intentUnderstandingService');
   // A misspelling ("Riversde" for "Riverside") is corrected by the research, so a close word counts: same first letter, within half its length.
-  return found.some((word) => [...wanted].some((other) => other === word || (Math.min(word.length, other.length) >= 6 && word[0] === other[0] && distance(word, other) <= Math.floor(Math.max(word.length, other.length) * 0.5))));
+  const nameShared = found.some((word) => [...wanted].some((other) => other === word || (Math.min(word.length, other.length) >= 6 && word[0] === other[0] && distance(word, other) <= Math.floor(Math.max(word.length, other.length) * 0.5))));
+  if (!nameShared) return false;
+  // A shared name word is not enough: "Saveetha Engineering College" is not "Saveetha Medical College". When both state their kind
+  // (medical, dental, engineering ...) and the kinds do not overlap, they are different institutions.
+  const { kindsOf } = require('../ai/research/identity');
+  const a = kindsOf(organisation);
+  const b = kindsOf(given);
+  return !(a.size && b.size && ![...a].some((kind) => b.has(kind)));
 }
 
 // Words that describe a KIND of organisation, not one in particular: "a dental clinic" is not something to look up.
@@ -104,23 +111,27 @@ USE THESE FACTS for what the owner asked (${text(ownerPart(instruction), 160)}):
 }
 
 const unavailableBlock = (reason) => `WEB RESEARCH: the owner asked to search the web, but ${text(reason, 200)}. Write the page from what is certainly known and never invent a fee, a date, a duration or any other figure: leave a figure that is not known out (no stand-in text). Do not claim that anything was found online.`;
-const autoUnavailableBlock = (reason) => `WEB RESEARCH: nothing could be found online about the organisation (${text(reason, 200)}). Write complete, general, truthful content for it without invented figures, names or dates.`;
+// Nothing verified: the writer keeps the section's purpose with neutral wording only. Template facts (the old organisation's people, years,
+// figures) are not kept, and nothing stands in for what was not found; the identity gate refuses a page that does either.
+const autoUnavailableBlock = (reason) => `WEB RESEARCH: nothing verified could be found online about the organisation (${text(reason, 200)}). Write only neutral wording about what the organisation is and does, using only what the owner's request says. State no person's name, year, figure, ranking, accreditation or achievement, keep none of the people, dates or figures the section showed before, and add no placeholder or "to be confirmed" text: leave out what is not known.`;
 
 /**
  * @returns {Promise<{ found: boolean, items: object[], sources: object[], block: string, usage: object|null, error?: string }>}
  */
-async function research({ instruction, siteName = '', brand = '', pageName = '', page = null, existing = [], intent = null, signal, deps = {}, auto = false, organisation: named = '', onStep } = {}) {
+async function research({ instruction, siteName = '', brand = '', pageName = '', page = null, existing = [], intent = null, signal, deps = {}, auto = false, organisation: named = '', officialUrl = '', onStep } = {}) {
   const request = ownerPart(instruction);
   const noneBlock = auto ? autoUnavailableBlock : unavailableBlock;
-  const key = crypto.createHash('sha1').update(`${auto ? 'auto|' : ''}${siteName}|${brand}|${request}`).digest('hex');
+  const key = crypto.createHash('sha1').update(`${auto ? 'auto|' : ''}${named}|${officialUrl}|${siteName}|${brand}|${request}`).digest('hex');
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS && !deps.noCache) return { ...hit.value, usage: null, cached: true };
   // The browser research first: a real Chromium searches, opens the organisation's pages and reads them (nothing here depends on the
   // model's built-in web search). When it is off or finds nothing, the model's web search below runs as before.
   if (!deps.askWebResearch) {
     const browser = require('./templateBrowserResearch');
+    // The organisation the owner NAMED is the subject; the brand on the current website (the template's old organisation) is used only when
+    // no organisation was named, and is then never evidence for another one.
     const subject = named || brand || siteName;
-    const browsed = subject ? await browser.research({ organisation: subject, instruction, request, pageName, page, existing, intent, signal, deps: { ...deps, auto }, normalise, blockFor, samesOrganisation, brand: `${brand} ${siteName}`, onStep }) : null;
+    const browsed = subject ? await browser.research({ organisation: subject, target: Boolean(named), officialUrl, instruction, request, pageName, page, existing, intent, signal, deps: { ...deps, auto }, normalise, blockFor, samesOrganisation, brand: named ? '' : `${brand} ${siteName}`, onStep }) : null;
     if (browsed) {
       cache.set(key, { at: Date.now(), value: browsed });
       return browsed;
@@ -131,14 +142,14 @@ async function research({ instruction, siteName = '', brand = '', pageName = '',
   const startedAt = Date.now();
   logger.info(`Web research for the ${pageName || 'page'}: searching the web (${siteName || brand || 'website'}).`);
   try {
-    const answer = await ask([{ role: 'system', content: SYSTEM }, { role: 'user', content: `WEBSITE NAME (the owner's label, may be an abbreviation): ${siteName || '(not named)'}\nBRAND ON THE WEBSITE ITSELF: ${brand || '(not known)'}\nPAGE: ${pageName || '(not named)'}\n\nOWNER REQUEST:\n${request.slice(0, 1500)}` }], { signal });
+    const answer = await ask([{ role: 'system', content: SYSTEM }, { role: 'user', content: `${named ? `TARGET ORGANISATION (research ONLY this one; the website's current brand is a template to be replaced): ${named}${officialUrl ? `\nOFFICIAL WEBSITE: ${officialUrl}` : ''}\n` : ''}WEBSITE NAME (the owner's label, may be an abbreviation): ${siteName || '(not named)'}\nBRAND ON THE WEBSITE ITSELF: ${named ? '(a template; ignore it)' : brand || '(not known)'}\nPAGE: ${pageName || '(not named)'}\n\nOWNER REQUEST:\n${request.slice(0, 1500)}` }], { signal });
     const parsed = parseJson(answer.content);
     if (!parsed) throw new Error('The research answer could not be read.');
     const { items, sources } = normalise(parsed, answer.annotations);
     const organisation = text(parsed.organisation, 160);
     // The facts must be about the organisation the owner means. A different one with a similar name or the same abbreviation is refused,
     // not used: a wrong fee on a college's website is worse than none.
-    if (items.length && !samesOrganisation(organisation, `${request} ${brand}`)) {
+    if (items.length && !samesOrganisation(organisation, named || `${request} ${brand}`)) {
       logger.warn(`Web research for the ${pageName || 'page'}: the results were about a different organisation (${organisation || 'not identified'}) and were not used.`);
       const refused = { found: false, items: [], sources: [], block: noneBlock(`the search matched a different organisation (${organisation || 'not identified'}), so nothing from it can be used`), usage: answer.usage || null, error: `Different organisation: ${organisation || 'not identified'}` };
       cache.set(key, { at: Date.now(), value: refused });

@@ -301,22 +301,27 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   const wantsFacts = webResearch.enabled(deps) && (readByModel ? Boolean(intentResult.intent.web_research) : (Boolean(intentResult?.intent.web_research) || require('../ai/intentUnderstandingService').asksForWebResearch(text)));
   // Said as it is: the facts the owner asked for are still looked up; "text only" only keeps pictures and automatic research out.
   if (textOnly) logger.info(`The ${page.name} page: text only; no pictures${wantsFacts ? '. The facts the owner asked for are still researched' : ' and no automatic web research'}.`);
+  // The organisation this change is FOR, decided once and given to every stage (research, writing, the gates). The brand the website
+  // shows now (the template's organisation, "Meadowvale Hospital") is never the target when the owner named another one: it is what
+  // must disappear from the rewritten content.
+  const target = targetOrganisation({ intent: intentResult?.intent, text, ownerWords: validation.ownerWords(text), siteContext, intentEngine, brand: brandOf(files) });
+  if (target) logger.info(`Target organisation of the ${page.name} change: ${target.name}${target.officialUrl ? ` (official website ${target.officialUrl})` : ''}${target.oldNames.length ? `; replaces ${target.oldNames.join(', ')}` : ''}`);
   if (wantsFacts) {
     onState('generating', 'Searching the web for the facts');
-    research = await timed('web research', () => webResearch.research({ instruction: text, siteName: siteContext?.name || '', brand: brandOf(files), pageName: page.name, page, existing: existingSectionsOf(files, page), intent: intentResult?.intent || null, signal, deps, onStep: (step) => onState('generating', step) }));
+    research = await timed('web research', () => webResearch.research({ instruction: text, siteName: siteContext?.name || '', brand: brandOf(files), pageName: page.name, page, existing: existingSectionsOf(files, page), intent: intentResult?.intent || null, signal, deps, ...(target ? { organisation: target.name, officialUrl: target.officialUrl } : {}), onStep: (step) => onState('generating', step) }));
     usage = sumUsage(usage, research.usage);
     logger.info(`Web research for the ${page.name} page: ${research.found ? `${research.items.length} item(s) from ${research.sources.length} page(s)` : `nothing found${research.error ? ` (${research.error})` : ''}`}`);
     try { onResearch(webResearch.summarize(research)); } catch { /* recording is optional */ }
-  } else if (webResearch.enabled(deps) && webResearch.autoEnabled() && !ticked && !textOnly) {
+  } else if (webResearch.enabled(deps) && webResearch.autoEnabled() && (!ticked || target?.rewrite) && !textOnly) {
     // "Rewrite this page for Saveetha Medical College" names a real organisation: its real facts are looked up, so the page is written
     // from them instead of general wording and [Add ...] placeholders.
     const subject = intentResult?.intent.subject || intentEngine.namedSubject(validation.ownerWords(text)) || '';
-    const rewriting = Boolean(policy?.rewrite) || intentEngine.changesSubject(intentResult?.intent) || siteContext?.mode === 'website';
+    const rewriting = Boolean(policy?.rewrite) || intentEngine.changesSubject(intentResult?.intent) || siteContext?.mode === 'website' || Boolean(target?.rewrite);
     const known = [siteContext?.plan?.identity?.name, siteContext?.name].filter((name) => name && !siteContext?.plan?.identity?.namePlaceholder).join(' ');
-    const organisation = subject || (siteContext?.mode === 'website' ? known : '');
+    const organisation = target?.name || subject || (siteContext?.mode === 'website' ? known : '');
     if (rewriting && organisation && webResearch.namesOrganisation(organisation)) {
       onState('generating', `Searching the web for ${organisation}`);
-      research = await timed('web research', () => webResearch.research({ instruction: webResearch.autoRequest(organisation, page.name), siteName: siteContext?.name || '', brand: brandOf(files), pageName: page.name, page, existing: existingSectionsOf(files, page), intent: intentResult?.intent || null, signal, deps, auto: true, organisation, onStep: (step) => onState('generating', step) }));
+      research = await timed('web research', () => webResearch.research({ instruction: webResearch.autoRequest(organisation, page.name), siteName: siteContext?.name || '', brand: brandOf(files), pageName: page.name, page, existing: existingSectionsOf(files, page), intent: intentResult?.intent || null, signal, deps, auto: true, organisation, officialUrl: target?.officialUrl || '', onStep: (step) => onState('generating', step) }));
       usage = sumUsage(usage, research.usage);
       logger.info(`Web research for the ${page.name} page (${organisation}): ${research.found ? `${research.items.length} item(s) from ${research.sources.length} page(s)` : `nothing found${research.error ? ` (${research.error})` : ''}`}`);
       try { onResearch(webResearch.summarize(research)); } catch { /* recording is optional */ }
@@ -403,7 +408,13 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   const contentHealer = require('./templateContentHealer');
   const gateOn = Boolean(knowledge || policy?.transform || siteContext?.mode === 'website') && !ticked;
   const researchGiven = [research?.block || '', research?.contact ? JSON.stringify(research.contact) : '', validation.ownerWords(text)].join('\n');
-  const gateProblems = (files, changed = null) => (gateOn ? contentGate.problems({ kb: knowledge, architecture, candidate: files, baseline, page, scope, extraCorpus: researchGiven }) : []);
+  // The identity gate: a rewrite for a named organisation (a ticked section included) may state no name, year or figure the research or
+  // the owner did not give, and nothing of the old organisation or of a similarly named one. Its problems are blocking.
+  const identityGate = target?.rewrite ? { target: require('../ai/research/identity').targetOf(target.name, { officialUrl: target.officialUrl }), oldNames: target.oldNames, sectionText: ticked ? sectionContentOf(text) : null, corpus: [ownerRequest(text), research?.block || '', research?.contact ? JSON.stringify(research.contact) : '', research?.researchObject ? (research.researchObject.verifiedFacts || []).map((fact) => `${fact.claim} ${fact.quote || ''}`).join('\n') : '', knowledge ? require('../ai/research/knowledgeBase').corpusOf(knowledge) : ''].join('\n') } : null;
+  const gateProblems = (files, changed = null) => [
+    ...(gateOn ? contentGate.problems({ kb: knowledge, architecture, candidate: files, baseline, page, scope, extraCorpus: researchGiven }) : []),
+    ...(identityGate ? contentGate.identityProblems({ ...identityGate, candidate: files, baseline, page, scope }) : [])
+  ];
   // The facts the page may state: the owner's brief and what the research found (a researched figure is not "a fact nobody provided").
   const briefWithResearch = [siteContext?.brief || '', research?.block || ''].filter(Boolean).join('\n');
   const promptFor = (repair, current = files) => buildPageMessages({
@@ -914,6 +925,37 @@ function gateProgress(onState) {
   };
 }
 
+/**
+ * The organisation a change is FOR, or null: the subject the reading named ("rewrite this section for Saveetha Medical College"), else a
+ * subject named in the owner's words. The official address is the first web address the owner wrote, else the one the site's plan holds;
+ * none is ever made up. `rewrite` says the content is being rewritten for it (a change of subject), `oldNames` the organisation(s) the
+ * website described before (the template brand and the site's earlier identity), which the rewritten content must no longer state.
+ */
+function targetOrganisation({ intent = null, text = '', ownerWords = '', siteContext = null, intentEngine, brand = '' }) {
+  const identity = require('../ai/research/identity');
+  ownerWords = ownerRequest(ownerWords);
+  const named = String(intent?.subject || intentEngine.namedSubject(ownerWords) || '').trim();
+  // An organisation is a proper name ("Saveetha Medical College"), not a thing the words happen to be about ("for each program").
+  if (!named || named.length < 3 || !/\b\p{Lu}[\p{L}&'.-]*/u.test(named) || !require('./templateWebResearch').namesOrganisation(named)) return null;
+  const officialUrl = ((/https?:\/\/[^\s)"'<>]+/i.exec(String(ownerWords || text)) || [''])[0]).replace(/[.,;:!?]+$/, '') || (/^https?:\/\//i.test(siteContext?.plan?.identity?.officialUrl || '') ? siteContext.plan.identity.officialUrl : '');
+  // The name itself: no address after it ("Saveetha Medical College (https://..."), no lowercase words before it ("section to be about ...").
+  const name = named.replace(/\s*\(?\s*https?:?(?:\/\/\S*)?\)?/gi, '').replace(/^(?:[\p{Ll}\d][\p{L}\d'-]*\s+)+(?=\p{Lu})/u, '').replace(/[\s,.;:(]+$/, '').trim();
+  const others = [brand, siteContext?.plan?.identity?.previousName, siteContext?.templateBrand].filter((item) => item && !identity.sameInstitution(item, name) && !identity.sameInstitution(name, item));
+  // A rewrite FOR the organisation: the reading says the subject changes, or the owner's words say so ("rewrite this section for ...").
+  const rewrite = Boolean(intentEngine.changesSubject?.(intent)) || /\b(?:rewrite|re-write|rewirte|convert|change|replace|adapt|turn|make)\b[^.]{0,80}\b(?:for|to|into|about)\b/i.test(ownerWords);
+  return { name, officialUrl, oldNames: [...new Set(others)], rewrite };
+}
+
+/** The owner's own request without the studio's lead ('In section 01 ("About Meadowvale Hospital"): '), which names the OLD content. */
+function ownerRequest(text) {
+  return require('./templateValidationService').ownerWords(text).replace(/^\s*In (?:the website's (?:header|footer)[^:]*|(?:(?:,? ?and )?section \d+ \("[^"]*"\),?\s*)+|the section "[^"]*"[^:]*):\s*/i, '');
+}
+/** The ticked section's own texts as the studio sent them (after "SECTION CONTENT"), or '' when none were sent. */
+function sectionContentOf(text) {
+  const at = String(text || '').search(/\n\s*SECTION CONTENT\b/);
+  return at >= 0 ? String(text).slice(at) : '';
+}
+
 /** The name the website itself shows as its brand (src/data/site.js), which tells an abbreviation like "SMC" which organisation it stands for. */
 function brandOf(files) {
   const source = ((files || []).find((file) => file.path === 'src/data/site.js') || {}).content || '';
@@ -1026,4 +1068,4 @@ function dedupePictures(candidate, baseline, paths) {
   });
 }
 
-module.exports = { baselineFailures, signatureOf, repeatedPictures, dedupePictures, alreadyRewritten, regeneratePage, PageGenerationError, applyAnswer, defaultCallModel, sumUsage, intentContext, brandOf, problemSignature };
+module.exports = { targetOrganisation, ownerRequest, sectionContentOf, baselineFailures, signatureOf, repeatedPictures, dedupePictures, alreadyRewritten, regeneratePage, PageGenerationError, applyAnswer, defaultCallModel, sumUsage, intentContext, brandOf, problemSignature };

@@ -7,6 +7,7 @@
  */
 const { classifyHost, hostOf } = require('./search');
 const { listItemsOf } = require('../listItems');
+const identity = require('../identity');
 
 // Suggested topic labels. They are hints for the agent, not a schema: a finding may carry any short topic label the subject needs.
 const FACT_SECTIONS = ['about', 'history', 'vision_mission', 'programs', 'departments', 'leadership', 'achievements', 'accreditation', 'infrastructure', 'research', 'events', 'admissions', 'contact', 'other'];
@@ -65,7 +66,36 @@ function cleanEntity(entity) {
 }
 
 class FindingsBook {
-  constructor(session) { this.session = session; this.items = []; this.corpusCache = new Map(); this.figureCache = new Map(); this.placeWords = []; }
+  constructor(session) { this.session = session; this.items = []; this.corpusCache = new Map(); this.figureCache = new Map(); this.placeWords = []; this.target = null; this.orgTokens = []; }
+
+  /**
+   * The organisation the research is FOR (identity.targetOf). A fact from a page about another institution of the same family ("Saveetha
+   * Engineering College" when researching Saveetha Medical College), or from such an institution's own website, is not verified.
+   */
+  setIdentity(name, { officialUrl = '', orgTokens = [] } = {}) {
+    this.target = name ? identity.targetOf(name, { officialUrl }) : null;
+    this.orgTokens = Array.isArray(orgTokens) ? orgTokens : [];
+  }
+
+  /** The kind of source a host is: the given official site first, then by its name (search.classifyHost). */
+  sourceType(host) {
+    if (this.target?.officialHost && (host === this.target.officialHost || host.endsWith(`.${this.target.officialHost}`))) return 'official';
+    if (this.target && identity.hostConflicts(host, this.target)) return 'other';
+    return classifyHost(host, this.orgTokens);
+  }
+
+  /** Why a fact from this page is about another institution, or ''. */
+  otherInstitution(page, claim) {
+    if (!this.target?.words?.length) return '';
+    const host = hostOf(page.finalUrl || page.url);
+    if (identity.hostConflicts(host, this.target)) return `the website ${host} belongs to another institution`;
+    const inClaim = identity.otherInstitutionIn(claim, this.target);
+    if (inClaim && !identity.sameInstitution(claim, this.target)) return `it is about ${inClaim}, not ${this.target.name}`;
+    const inTitle = identity.otherInstitutionIn(page.title || '', this.target);
+    // A page titled for another institution of the family: its facts are that institution's, unless the claim itself names the target.
+    if (inTitle && !this.target.words.every((word) => String(claim).toLowerCase().includes(word) && identity.sameInstitution(claim, this.target))) return `the page is about ${inTitle}, not ${this.target.name}`;
+    return '';
+  }
 
   /** The words of the organisation's place (its city, its region): a page of a site that never mentions them is probably about another organisation. */
   setPlace(location, otherNames = []) {
@@ -109,6 +139,8 @@ class FindingsBook {
     if (quoted.length < 12) reason = 'no usable evidence quote was given';
     else if (corpus.includes(quoted) || (quotedParts(evidence).length > 1 && quotedParts(evidence).every((part) => corpus.includes(part))) || nearQuote(quoted, corpus)) status = 'verified';
     else reason = 'the quoted evidence was not found in the page text';
+    const otherInstitution = this.otherInstitution(page, text);
+    if (otherInstitution) { status = 'unverified'; reason = `another institution: ${otherInstitution}`; }
     if (status === 'verified' && !this.mentionsPlace(hostOf(page.finalUrl || sourceUrl))) { status = 'unverified'; reason = `no page of ${hostOf(page.finalUrl || sourceUrl)} mentions ${this.placeWords.join(' / ')}: it may describe another organisation`; }
     if (status === 'verified') {
       // Numbers and years in the claim must be on the page too, or the claim says more than the evidence does.
@@ -130,7 +162,8 @@ class FindingsBook {
     }
     const item = {
       id: `F${this.items.length + 1}`, section: sec, claim: text.slice(0, 600), status, reason, sourceUrl: page.finalUrl || sourceUrl, sourceTitle: page.title,
-      sourceHost: hostOf(page.finalUrl || sourceUrl), tier: null, quote: evidence.slice(0, 400), retrievedAt: page.fetchedAt, corroboratedBy: [], entity: cleanEntity(entity),
+      // Provenance: the kind of source (official site, government, reference, news, other ...) and whose site it is.
+      sourceHost: hostOf(page.finalUrl || sourceUrl), tier: this.sourceType(hostOf(page.finalUrl || sourceUrl)), sourceOrganisation: this.target?.name && this.sourceType(hostOf(page.finalUrl || sourceUrl)) === 'official' ? this.target.name : '', quote: evidence.slice(0, 400), retrievedAt: page.fetchedAt, corroboratedBy: [], entity: cleanEntity(entity),
       // The plan subtopic the agent says this answers: a hint for completeness, which still checks the fact's own words and kind.
       ...(String(subtopic || '').trim() ? { subtopic: String(subtopic).replace(/\s+/g, ' ').trim().slice(0, 80) } : {})
     };
@@ -239,7 +272,7 @@ function buildResearchObject({ prompt, organization = {}, summary = '', missing 
     images: selected,
     rejectedImages: images.rejected.slice(0, 40),
     sources,
-    verifiedFacts: verified.map(({ id, section, claim, sourceUrl, quote, retrievedAt, corroboratedBy, entity, listItems, navigationList, subtopic, origin }) => ({ id, section, claim, sourceUrl, quote, retrievedAt, corroboratedBy, ...(entity ? { entity } : {}), ...(listItems ? { listItems } : {}), ...(navigationList ? { navigationList } : {}), ...(subtopic ? { subtopic } : {}), ...(origin ? { origin } : {}) })),
+    verifiedFacts: verified.map(({ id, section, claim, sourceUrl, sourceHost, tier, sourceOrganisation, quote, retrievedAt, corroboratedBy, entity, listItems, navigationList, subtopic, origin }) => ({ id, section, claim, sourceUrl, sourceHost, sourceType: tier || 'other', ...(sourceOrganisation ? { sourceOrganisation } : {}), verification: 'verified', quote, retrievedAt, corroboratedBy, ...(entity ? { entity } : {}), ...(listItems ? { listItems } : {}), ...(navigationList ? { navigationList } : {}), ...(subtopic ? { subtopic } : {}), ...(origin ? { origin } : {}) })),
     unverifiedFacts: unverified.map(({ id, section, claim, sourceUrl, reason }) => ({ id, section, claim, sourceUrl, reason })),
     missingInformation: [...gaps].slice(0, 30),
     design: designSignals(session, palettes),

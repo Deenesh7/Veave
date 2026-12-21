@@ -122,7 +122,7 @@ function normalizeQuery(query) {
 }
 
 /** Deduplicate, classify, relevance-filter, and prioritize `site:` matches across API and browser results. */
-function finalizeResults(rawItems, { query, sites = [], orgTokens = [], limit = 10, decode = (href) => href, includeQueryTerms = false }) {
+function finalizeResults(rawItems, { query, sites = [], orgTokens = [], limit = 10, decode = (href) => href, includeQueryTerms = false, identity = null }) {
   const seen = new Set();
   const mapped = [];
   for (const item of rawItems) {
@@ -138,7 +138,8 @@ function finalizeResults(rawItems, { query, sites = [], orgTokens = [], limit = 
       title: String(item.title || '').slice(0, 160),
       url: target,
       host,
-      tier: classifyHost(host, orgTokens),
+      // Ranked by the organisation: the given official site is official; a site of another institution of the same family is not.
+      tier: identity?.officialHost && (host === identity.officialHost || host.endsWith(`.${identity.officialHost}`)) ? 'official' : identity && require('../identity').hostConflicts(host, identity) ? 'other' : classifyHost(host, orgTokens),
       snippet: String(item.snippet || '').replace(/\s+/g, ' ').slice(0, 280)
     });
   }
@@ -146,6 +147,13 @@ function finalizeResults(rawItems, { query, sites = [], orgTokens = [], limit = 
   const primary = relevant.filter((item) => !['social', 'stock'].includes(item.tier));
   relevant = [...primary, ...relevant.filter((item) => ['social', 'stock'].includes(item.tier))];
   // A site: request asks for that site's pages: they come first (the rest stays, so a wrong guess of the address still gives results).
+  // The official site first, then the rest; results about another institution of the family (by host or title) last.
+  if (identity?.name) {
+    const { otherInstitutionIn, hostConflicts } = require('../identity');
+    const foreign = (item) => hostConflicts(item.host, identity) || Boolean(otherInstitutionIn(item.title, identity));
+    const own = relevant.filter((item) => item.tier === 'official' && !foreign(item));
+    relevant = [...own, ...relevant.filter((item) => !own.includes(item) && !foreign(item)), ...relevant.filter((item) => !own.includes(item) && foreign(item))];
+  }
   if (sites.length) {
     const onSite = relevant.filter((item) => sites.some((host) => item.host === host || item.host.endsWith(`.${host}`)));
     relevant = [...onSite, ...relevant.filter((item) => !onSite.includes(item))];
@@ -164,23 +172,29 @@ async function searchWeb(session, query, { orgTokens = [], limit = 10, apiProvid
   let lap = Date.now();
   const pushTried = tried.push.bind(tried);
   tried.push = (entry) => { const now = Date.now(); const out = pushTried({ ...entry, ms: now - lap }); lap = now; return out; };
-  const allowApi = !env.RESEARCH_SEARCH_ENGINES || /\b(api|geekflare|serper|brave-api|google-cse|serpapi)\b/i.test(env.RESEARCH_SEARCH_ENGINES);
+  const allowApi = !env.RESEARCH_SEARCH_ENGINES || /\b(api|geekflare|serper|brave-api|tavily|google-cse|serpapi)\b/i.test(env.RESEARCH_SEARCH_ENGINES);
   if (allowApi) {
     const providers = apiProviders || require('../webResearch').API_PROVIDERS;
+    const health = providerHealth(session);
     for (const provider of providers) {
       if (!provider.enabled(env)) continue;
+      // A provider that refused the key or the quota, or failed again and again in this job, is not called again in it (a circuit breaker).
+      const state = health.get(provider.id);
+      if (state.open) { tried.push({ engine: provider.id, outcome: `skipped (${state.reason})` }); continue; }
       const queries = rawQuery !== q ? [rawQuery, q] : [q];
       let bestWeak = null;
       for (const apiQuery of queries) {
-        for (let attempt = 0; attempt < 2; attempt += 1) {
+        for (let attempt = 0, failures = 0; attempt < 2; attempt += 1) {
           try {
             const raw = await provider.run(apiQuery, { env, signal: session.signal });
+            state.consecutive = 0;
             const { mappedCount, results: kept } = finalizeResults(raw, {
               query: q,
               sites: normalized.sites,
               orgTokens,
               limit,
-              includeQueryTerms: true
+              includeQueryTerms: true,
+              identity: session.identity || null
             });
             const usable = kept.filter((item) => !['social', 'stock'].includes(item.tier));
             if (usable.length >= 1) {
@@ -192,10 +206,21 @@ async function searchWeb(session, query, { orgTokens = [], limit = 10, apiProvid
             if (attempt === 0) { await new Promise((resolve) => setTimeout(resolve, 600)); continue; }
           } catch (error) {
             if (session.signal?.aborted) throw error;
-            tried.push({ engine: provider.id, outcome: `failed: ${String(error.message).split('\n')[0].slice(0, 100)}` });
-            break;
+            const kind = failureKind(error);
+            state.failures += 1;
+            state.consecutive += 1;
+            state.lastError = String(error.message).split('\n')[0].slice(0, 100);
+            tried.push({ engine: provider.id, outcome: `failed (${kind}): ${state.lastError}` });
+            if (kind === 'auth' || kind === 'quota' || kind === 'blocked') { state.open = true; state.reason = `${kind === 'auth' ? 'the key was refused' : kind === 'quota' ? 'its quota or rate limit was reached' : 'it answered with a CAPTCHA'} earlier in this job`; break; }
+            if (state.consecutive >= BREAKER_AFTER) { state.open = true; state.reason = `failed ${state.consecutive} times in a row in this job`; break; }
+            // A timeout, a server error or a network error: tried again after an exponentially longer pause (0.5 s, 1 s, 2 s ...).
+            failures += 1;
+            if (failures > RETRIES) break;
+            await new Promise((resolve) => setTimeout(resolve, BACKOFF_MS * 2 ** (failures - 1)));
+            attempt -= 1;
           }
         }
+        if (state.open) break;
       }
       if (bestWeak) return { engine: provider.id, query: q, results: bestWeak, tried };
     }
@@ -230,7 +255,8 @@ async function searchWeb(session, query, { orgTokens = [], limit = 10, apiProvid
           sites: normalized.sites,
           orgTokens,
           limit,
-          decode: engine.decode
+          decode: engine.decode,
+          identity: session.identity || null
         });
         const minKeep = normalized.sites.length ? 1 : 2;
         if (kept.length < minKeep) {
@@ -250,7 +276,31 @@ async function searchWeb(session, query, { orgTokens = [], limit = 10, apiProvid
   }
   const error = new Error(`No search engine returned usable results (${tried.map((item) => `${item.engine}: ${item.outcome}`).join('; ')}).`);
   error.tried = tried;
+  // Every provider and engine failed: the official website (when the owner gave it) is the way on, not the same search again.
+  if (session.identity?.officialUrl) error.useOfficial = session.identity.officialUrl;
+  session.searchFailures = (session.searchFailures || 0) + 1;
   throw error;
+}
+
+/* Search reliability: per-job health of each API provider, exponential backoff for passing failures, a breaker for lasting ones. */
+const RETRIES = 2;
+const BACKOFF_MS = Number.parseInt(process.env.RESEARCH_SEARCH_BACKOFF_MS, 10) >= 0 ? Number.parseInt(process.env.RESEARCH_SEARCH_BACKOFF_MS, 10) : 500;
+const BREAKER_AFTER = 3;
+function providerHealth(session) {
+  if (!session.providerHealth) {
+    const map = new Map();
+    session.providerHealth = { get: (id) => { if (!map.has(id)) map.set(id, { failures: 0, consecutive: 0, open: false, reason: '', lastError: '' }); return map.get(id); }, entries: () => [...map.entries()] };
+  }
+  return session.providerHealth;
+}
+/** What kind of failure an API error is: auth (401/403), quota (402/429), blocked (a CAPTCHA page), or passing (timeout, 5xx, network). */
+function failureKind(error) {
+  const status = Number(error?.status) || Number((/HTTP (\d{3})/.exec(String(error?.message)) || [])[1]) || 0;
+  if (status === 401 || status === 403 || /invalid api key|unauthori[sz]ed|forbidden/i.test(error?.message)) return 'auth';
+  if (status === 402 || status === 429 || /quota|rate limit|too many requests|credits/i.test(error?.message)) return 'quota';
+  if (error?.blocked || /captcha|bot wall|unusual traffic/i.test(error?.message)) return 'blocked';
+  if (error?.name === 'TimeoutError' || /timed? ?out|aborted due to timeout/i.test(error?.message)) return 'timeout';
+  return status >= 500 ? 'server' : 'network';
 }
 
 /** Image search in the browser (Bing Images' public page). Returns candidates with the image address and the page that shows it. */
@@ -286,4 +336,4 @@ async function searchImages(session, query, { limit = 24 } = {}) {
   return { engine: 'bing-images', query: q, results: out };
 }
 
-module.exports = { normalizeQuery, relevantResults, searchWeb, searchImages, classifyHost, decodeDuckDuckGoUrl, decodeBingUrl, hostOf, engineOrder };
+module.exports = { normalizeQuery, relevantResults, searchWeb, searchImages, classifyHost, decodeDuckDuckGoUrl, decodeBingUrl, hostOf, engineOrder, failureKind };
