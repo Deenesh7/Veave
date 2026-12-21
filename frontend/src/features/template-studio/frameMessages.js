@@ -20,9 +20,11 @@ export const SECTION_EDITOR_MESSAGES = {
   'sec-key': { key: T.oneOf('delete', 'duplicate', 'undo', 'redo') },
   'sec-op': { kind: T.oneOf('style', 'attr'), elementId: T.str(200), ref: T.opt(T.obj()) },
   'section-root': { element },
+  'design-group-state': { state: T.obj() },
   'visual-element-selected': { element },
   'visual-element-rect-updated': { elementId: T.str(200), rect: T.opt(T.obj()) },
   'clear-inspect-selection': {},
+  'studio-pending-text': { pendId: T.str(100), text: T.str(5000) },
   'studio-insert-moved': { pendId: T.str(100), ref: T.obj(), placement: T.opt(T.str(30)) },
   'studio-image-edit': { src: T.opt(T.str(4000)), alt: T.opt(T.str(2000)) }
 };

@@ -6,6 +6,7 @@
  * UNVERIFIED (never presented as established). The final object lists verified facts, unverified facts and what was not found.
  */
 const { classifyHost, hostOf } = require('./search');
+const { listItemsOf } = require('../listItems');
 
 // Suggested topic labels. They are hints for the agent, not a schema: a finding may carry any short topic label the subject needs.
 const FACT_SECTIONS = ['about', 'history', 'vision_mission', 'programs', 'departments', 'leadership', 'achievements', 'accreditation', 'infrastructure', 'research', 'events', 'admissions', 'contact', 'other'];
@@ -67,8 +68,11 @@ class FindingsBook {
   constructor(session) { this.session = session; this.items = []; this.corpusCache = new Map(); this.figureCache = new Map(); this.placeWords = []; }
 
   /** The words of the organisation's place (its city, its region): a page of a site that never mentions them is probably about another organisation. */
-  setPlace(location) {
-    this.placeWords = String(location || '').toLowerCase().replace(/\(.*?\)/g, ' ').split(/[^a-z0-9]+/).filter((word) => word.length >= 4 && !['india', 'tamil', 'nadu', 'state', 'district', 'campus', 'verify', 'exact', 'address', 'before', 'publishing', 'associated', 'university'].includes(word)).slice(0, 4);
+  setPlace(location, otherNames = []) {
+    // The place's own words first, then those of its other names (a former or local name); any one of them on a page of the site is enough.
+    const wordsOf = (value) => String(value || '').toLowerCase().replace(/\(.*?\)/g, ' ').split(/[^a-z0-9]+/).filter((word) => word.length >= 4 && !['india', 'tamil', 'nadu', 'state', 'district', 'campus', 'verify', 'exact', 'address', 'before', 'publishing', 'associated', 'university'].includes(word));
+    const own = wordsOf(location).slice(0, 4);
+    this.placeWords = own.length ? [...new Set([...own, ...(Array.isArray(otherNames) ? otherNames : []).flatMap(wordsOf)])].slice(0, 10) : [];
   }
 
   /** Does any page read from this host mention the place? (Checked per site, so a page that never names the city of an organisation that names it elsewhere is fine.) */
@@ -88,7 +92,7 @@ class FindingsBook {
   }
 
   /** Returns { ok, status, id, reason }. A page that was never opened cannot be cited. */
-  add({ section, claim, sourceUrl, quote, entity = null }) {
+  add({ section, claim, sourceUrl, quote, entity = null, subtopic = '' }) {
     const text = String(claim || '').replace(/\s+/g, ' ').trim();
     if (text.length < 8) return { ok: false, reason: 'the claim is too short to be a fact' };
     const page = this.session.getPage(sourceUrl);
@@ -126,11 +130,19 @@ class FindingsBook {
     }
     const item = {
       id: `F${this.items.length + 1}`, section: sec, claim: text.slice(0, 600), status, reason, sourceUrl: page.finalUrl || sourceUrl, sourceTitle: page.title,
-      sourceHost: hostOf(page.finalUrl || sourceUrl), tier: null, quote: evidence.slice(0, 400), retrievedAt: page.fetchedAt, corroboratedBy: [], entity: cleanEntity(entity)
+      sourceHost: hostOf(page.finalUrl || sourceUrl), tier: null, quote: evidence.slice(0, 400), retrievedAt: page.fetchedAt, corroboratedBy: [], entity: cleanEntity(entity),
+      // The plan subtopic the agent says this answers: a hint for completeness, which still checks the fact's own words and kind.
+      ...(String(subtopic || '').trim() ? { subtopic: String(subtopic).replace(/\s+/g, ' ').trim().slice(0, 80) } : {})
     };
+    // A verified claim that lists several things (programmes, divisions, facilities ...): the items the cited page itself shows, each kept.
+    if (status === 'verified') {
+      const list = listItemsOf(text, page, { quote: evidence });
+      if (list.items.length) item.listItems = list.items;
+      else if (list.navigation?.length) item.navigationList = true;
+    }
     this.items.push(item);
     this.corroborate(item);
-    return { ok: true, status, id: item.id, reason };
+    return { ok: true, status, id: item.id, reason, ...(item.listItems ? { listItems: item.listItems.length } : {}) };
   }
 
   corroborate(item) {
@@ -170,7 +182,7 @@ function designSignals(session, palettes = []) {
  * @param input { prompt, organization, summary, missing, findings: FindingsBook, images: ImageBook, session, orgTokens, palettes, stopReason, stats }
  * @returns the structured research object stored on the job and used to write the site.
  */
-function buildResearchObject({ prompt, organization = {}, summary = '', missing = [], findings, images, session, orgTokens = [], palettes = [], stopReason = 'finished', stats = {}, topics = [] }) {
+function buildResearchObject({ prompt, organization = {}, summary = '', missing = [], findings, images, session, orgTokens = [], palettes = [], stopReason = 'finished', stats = {}, topics = [], completeness = null }) {
   const verified = findings.items.filter((item) => item.status === 'verified');
   const unverified = findings.items.filter((item) => item.status === 'unverified');
   const pagesRead = [...new Set([...session.pages.values()])];
@@ -192,7 +204,17 @@ function buildResearchObject({ prompt, organization = {}, summary = '', missing 
   }));
   const gaps = new Set((missing || []).map((item) => String(item).slice(0, 200)));
   // What was planned and found nothing is a gap; so is a picture request nothing answered. Nothing is invented for either.
-  for (const topic of topics) {
+  // With a completeness evaluation, its verdict per planned category says what is missing or only partly known (not a keyword guess).
+  if (completeness?.planned) {
+    for (const row of completeness.categories) {
+      if (row.state === 'missing') gaps.add(`No verified information was found about "${row.label}".`);
+      else if (row.state === 'partial' && row.subtopics) {
+        if (row.open?.length) gaps.add(`Not found about "${row.label}": ${row.open.join(', ')} (no verified fact of the needed kind): do not fill it.`);
+        if (row.unavailable?.length) gaps.add(`Not published by the sources read about "${row.label}" (looked for twice): ${row.unavailable.join(', ')}. Leave it out; never invent it.`);
+      } else if (row.state === 'partial') gaps.add(`Only partial information was found about "${row.label}" (${row.verified} verified fact${row.verified === 1 ? '' : 's'}${row.unverified ? `, ${row.unverified} unverified` : ''}): do not fill the rest.`);
+    }
+  }
+  for (const topic of completeness?.planned ? [] : topics) {
     const slug = topicSlug(topic);
     const words = String(topic).toLowerCase().match(/[a-z]{4,}/g) || [];
     const covered = (sections[slug] || []).length || verified.some((item) => words.some((word) => `${item.section} ${item.claim}`.toLowerCase().includes(word.slice(0, Math.max(4, word.length - 2)))));
@@ -213,10 +235,11 @@ function buildResearchObject({ prompt, organization = {}, summary = '', missing 
     sections,
     sectionLabels: Object.fromEntries(Object.keys(sections).map((key) => [key, labelOf(key)])),
     topics: topics.slice(0, 20),
+    ...(completeness ? { completeness } : {}),
     images: selected,
     rejectedImages: images.rejected.slice(0, 40),
     sources,
-    verifiedFacts: verified.map(({ id, section, claim, sourceUrl, quote, retrievedAt, corroboratedBy, entity }) => ({ id, section, claim, sourceUrl, quote, retrievedAt, corroboratedBy, ...(entity ? { entity } : {}) })),
+    verifiedFacts: verified.map(({ id, section, claim, sourceUrl, quote, retrievedAt, corroboratedBy, entity, listItems, navigationList, subtopic, origin }) => ({ id, section, claim, sourceUrl, quote, retrievedAt, corroboratedBy, ...(entity ? { entity } : {}), ...(listItems ? { listItems } : {}), ...(navigationList ? { navigationList } : {}), ...(subtopic ? { subtopic } : {}), ...(origin ? { origin } : {}) })),
     unverifiedFacts: unverified.map(({ id, section, claim, sourceUrl, reason }) => ({ id, section, claim, sourceUrl, reason })),
     missingInformation: [...gaps].slice(0, 30),
     design: designSignals(session, palettes),

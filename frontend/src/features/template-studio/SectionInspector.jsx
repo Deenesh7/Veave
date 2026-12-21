@@ -96,7 +96,7 @@ const TABS = [['alignment', 'Alignment'], ['content', 'Content'], ['ai', 'AI']];
  * screen-size overrides), Content (every text and picture of the section) and AI (optional instructions for bigger changes).
  * Text styles are changed with the toolbar over the selected text on the canvas.
  */
-export default function SectionInspector({ tab, onTab, alignment, aiPanel, backgroundRow = null, scope, onScope, ...content }) {
+export default function SectionInspector({ tab, onTab, alignment, design, aiPanel, backgroundRow = null, scope, onScope, ...content }) {
   const element = useVisualEditorStore((state) => state.selectedElement);
   return (
     <div className="flex h-full min-h-0 flex-col">

@@ -437,7 +437,7 @@ class ValidationWorker {
    * COMPLETENESS_MAX_REPAIRS times (default 2). This phase is soft: a site that still lacks something after that is
    * kept (it passed nothing worse than being short) and the gaps are recorded on the report for the UI.
    */
-  async completeSite(files, { prompt, spec, prototypeBg, entityAssets = [], entityMissing = [], routeCheck = null, imageContext = null, imageRenderCheck = null, layoutReview = null, compositionPlan = null, documentBound = false, enforceCompleteness = true, baseline = new Set(), model, tokens, signal, localizeImages = false, brokenImageLinks = [], timingScope = null }) {
+  async completeSite(files, { researchCoverage = null, prompt, spec, prototypeBg, entityAssets = [], entityMissing = [], routeCheck = null, imageContext = null, imageRenderCheck = null, layoutReview = null, compositionPlan = null, documentBound = false, enforceCompleteness = true, baseline = new Set(), model, tokens, signal, localizeImages = false, brokenImageLinks = [], timingScope = null }) {
     const scope = timingScope || imageContext?.jobId || '';
     const maxRounds = Number.parseInt(process.env.COMPLETENESS_MAX_REPAIRS, 10);
     const rounds = Number.isFinite(maxRounds) ? maxRounds : 3;
@@ -445,6 +445,8 @@ class ValidationWorker {
     // Completeness (new sites only) plus strict duplicate rules (every candidate; duplicates already in the project are not blamed).
     const findIssues = (candidateFiles) => [
       ...(enforceCompleteness ? checkCompleteness(candidateFiles, context) : []),
+      // Research coverage (opt-in): a required category whose verified records the website does not show is repaired like any other gap.
+      ...(enforceCompleteness && researchCoverage ? require('../research/traceability').coverageIssues(candidateFiles, researchCoverage) : []),
       ...duplicateGuard.findProjectDuplicates(candidateFiles).filter((issue) => !baseline.has(`${issue.kind}|${issue.message}`))
     ];
     // The images the project really has (decoded, one by one), so the check counts working pictures and not <img> tags.

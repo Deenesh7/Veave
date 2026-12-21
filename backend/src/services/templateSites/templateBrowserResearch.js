@@ -158,7 +158,9 @@ async function research({ organisation, instruction, request, pageName, page = n
     if (kb) {
       // The typed, sourced records are the facts of the page: a person stays a person, a figure a figure. They are not flattened into one list of cards.
       parsed = { organisation: result.research.organization.name, official_website: result.research.organization.officialUrl, notes: '' };
-      items = kb.records.slice(0, 80).map((record) => ({ name: record.title, facts: Object.fromEntries(Object.entries(record.fields).filter(([, value]) => ['string', 'number'].includes(typeof value) && value !== '').slice(0, 8).map(([key, value]) => [key, String(value).slice(0, 160)])), source: record.sources[0] || '' }));
+      // Every record (a list's items are one record each now); a very long base is cut with a log line, never silently.
+      if (kb.records.length > 200) logger.info(`[RESEARCH_TRACE] ${organisation}: ${kb.records.length - 200} record(s) beyond the first 200 are not used for this page`);
+      items = kb.records.slice(0, 200).map((record) => ({ name: record.title, facts: Object.fromEntries(Object.entries(record.fields).filter(([, value]) => ['string', 'number'].includes(typeof value) && value !== '').slice(0, 8).map(([key, value]) => [key, String(value).slice(0, 160)])), source: record.sources[0] || '' }));
       sources = [];
     } else {
       parsed = await structure({ result, request, signal, deps });
@@ -203,8 +205,9 @@ async function research({ organisation, instruction, request, pageName, page = n
 function knowledgeFallbackBlock(kb, organisation) {
   const lines = [`VERIFIED RESEARCH about ${organisation}, as typed records (each with its source). Use only these, each in a layout that suits its kind; never invent an entry:`];
   for (const [type, all] of Object.entries(kb.byType)) {
-    const list = all.slice(0, 12);
+    const list = all.slice(0, 40);
     lines.push(`\n${type.replace(/_/g, ' ').toUpperCase()}:`);
+    if (all.length > list.length) lines.push(`(${all.length - list.length} more ${type.replace(/_/g, ' ')} record(s) exist; they are not listed here for space: do not invent stand-ins for them)`);
     for (const record of list) lines.push(`- ${record.title}${record.fields.value !== undefined ? `: ${record.fields.value}${record.fields.unit ? ` ${record.fields.unit}` : ''}` : ''}${record.asOf ? ` (${record.asOf})` : ''} [${record.sources[0]}]`);
   }
   return lines.join('\n');

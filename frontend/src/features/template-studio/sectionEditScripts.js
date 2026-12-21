@@ -1524,6 +1524,7 @@ export function sectionVisualScript() {
     clearTimeout(window.__studioPressTimer);
     var t = e.target && e.target.closest ? e.target.closest('[data-studio-edit]') : null;
     if (!t) { var host = pick(e.target); var inner = host ? host.querySelectorAll(':scope > [data-studio-edit]') : []; if (inner.length === 1) t = inner[0]; }
+    if (!t) { var fresh = e.target && e.target.closest ? e.target.closest('[data-studio-pending-new]') : null; if (fresh && fresh.tagName === 'P') t = fresh; } // a text added in this window
     if (!t) return;
     var owner = pick(t); if (owner && owner !== sel) select(owner);
     startTyping(t, e.clientX, e.clientY);
@@ -1548,6 +1549,7 @@ export function sectionVisualScript() {
     if (e.button !== 0 || !e.target || !e.target.closest) return;
     var made = e.target.closest('[data-studio-pending-new]');
     if (!made) return;
+    if (made.hasAttribute('data-studio-typing')) return; // typing in a new text: the click places the caret
     // Free placement and the resize boxes work on it as on any element; only in the flow is it moved to another place among the others.
     if (snapCfg.place || getComputedStyle(made).position === 'absolute') return;
     e.preventDefault(); e.stopImmediatePropagation();
@@ -1670,6 +1672,16 @@ export function sectionVisualScript() {
           window.parent.postMessage({ type: 'sec-edit-height', height: Math.ceil(window.__secNatural ? window.__secNatural(root) : root.getBoundingClientRect().height) }, '*');
         };
         if (made.complete && made.naturalWidth) fit(); else made.addEventListener('load', fit, { once: true });
+      }
+      if (d.kind !== 'image') {
+        // A double click types in the new text; what is typed is kept with it for Save.
+        made.setAttribute('contenteditable', 'false'); made.setAttribute('spellcheck', 'true');
+        made.addEventListener('input', function () { window.parent.postMessage({ type: 'studio-pending-text', pendId: String(d.pendId || ''), text: String(made.textContent || '').slice(0, 5000) }, '*'); window.parent.postMessage({ type: 'sec-edit-height', height: Math.ceil(window.__secNatural ? window.__secNatural(root) : root.getBoundingClientRect().height) }, '*'); });
+        setTimeout(function () {
+          // Selected and set free where it was added: it can be dragged anywhere in the section at once (Flow in the toolbar puts it back
+          // in the page's flow); a double click types in it.
+          try { select(made); layoutAction(made, { action: 'free-on' }); } catch (err) { /* it can still be clicked and dragged in the flow */ }
+        }, 30);
       }
       try { made.scrollIntoView({ block: 'nearest' }); } catch (err) { /* ignore */ }
       window.parent.postMessage({ type: 'sec-edit-height', height: Math.ceil(window.__secNatural ? window.__secNatural(root) : root.getBoundingClientRect().height) }, '*');

@@ -23,7 +23,7 @@ const MAX_GROUP_MS = Number.parseInt(process.env.TEMPLATE_VERSION_MAX_GROUP_MS, 
 
 const LABEL = {
   'text-edit': 'Edited text', 'replace-image': 'Changed a picture', 'page-add': 'Added a page', 'page-delete': 'Deleted a page', 'page-rename': 'Renamed a page',
-  'page-reorder': 'Reordered the pages', 'section-remove': 'Removed a section', 'section-background': 'Changed a section background', restore: 'Restored an earlier page revision',
+  'page-reorder': 'Reordered the pages', 'section-remove': 'Removed a section', 'image-section-add': 'Added an image section', 'section-add': 'Added a section from the library', 'image-section-layout': 'Changed the layout of an image section', 'section-layout': 'Changed the layout of a section', 'section-background': 'Changed a section background', restore: 'Restored an earlier page revision',
   regenerate: 'Edited with AI', create: 'Created the page'
 };
 

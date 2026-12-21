@@ -7,6 +7,9 @@ const { searchWeb, searchImages, classifyHost, hostOf } = require('./search');
 const { inspectImage, publicView, SECTIONS, words } = require('./images');
 const { FACT_SECTIONS, ENTITY_TYPES } = require('./researchObject');
 const { normalize, ResearchError } = require('./session');
+const completeness = require('../completeness');
+const harvest = require('../harvest');
+const { listItemsOf } = require('../listItems');
 
 const SECOND_LEVEL = new Set(['co', 'ac', 'edu', 'gov', 'org', 'com', 'net', 'nic', 'res']);
 function siteKey(host) {
@@ -15,20 +18,21 @@ function siteKey(host) {
   const keep = SECOND_LEVEL.has(labels[labels.length - 2]) && labels[labels.length - 1].length === 2 ? 3 : 2;
   return labels.slice(-keep).join('.');
 }
+const PDF = /\.pdf(?:[?#]|$)/i;
 const FILE_EXT = /\.(?:pdf|docx?|xlsx?|pptx?|zip|rar|jpe?g|png|gif|webp|svg|ico|mp4|mp3|avi|mov|css|js|json|xml|csv|apk|exe)(?:[?#]|$)/i;
 const SKIP_PATH = /\/(?:login|log-in|signin|sign-in|signup|register|account|cart|checkout|wp-admin|wp-login|wp-json|feed|rss|logout|cdn-cgi)(?:\/|$|\?)/i;
 
 const str = { type: 'string' };
 const TOOL_DEFS = [
   { name: 'search_web', description: 'Search the web in the browser (no API). Returns result titles, addresses, snippets and a source tier (official, government, academic, reference, news, other, social, stock, aggregator). Use varied, specific queries about what is still missing.', parameters: { type: 'object', properties: { query: str }, required: ['query'] } },
-  { name: 'open_page', description: 'Open a page in the browser, let its JavaScript render, scroll for lazy content and read it. Returns a digest: title, headings, the start of the text, navigation links, counts. Use extract_content to read more of the same page.', parameters: { type: 'object', properties: { url: str }, required: ['url'] } },
+  { name: 'open_page', description: 'Open a page in the browser, let its JavaScript render, scroll for lazy content and read it. Returns a digest: title, headings, the start of the text, navigation links, PDF documents linked from it, counts. Use extract_content to read more of the same page. A PDF address (a prospectus, annual report, fee structure, brochure) is read as a document: its text and tables, quotable like any page; it counts as one page.', parameters: { type: 'object', properties: { url: str }, required: ['url'] } },
   { name: 'extract_content', description: 'Read more of a page: its text from an offset, its tables, or only the lines that mention the words in `focus`. Opens the page first if needed.', parameters: { type: 'object', properties: { url: str, offset: { type: 'integer' }, focus: { type: 'string', description: 'words to look for, e.g. "vision mission"' } }, required: ['url'] } },
-  { name: 'get_internal_links', description: 'List the links of a page that stay on the same website (navigation menu first), ranked by how well they match `filter`. Also reports pagination and a few external links.', parameters: { type: 'object', properties: { url: str, filter: { type: 'string', description: 'what you are looking for, e.g. "departments faculty"' }, limit: { type: 'integer' } }, required: ['url'] } },
+  { name: 'get_internal_links', description: 'List the links of a page that stay on the same website (navigation menu first), ranked by how well they match `filter`. Also reports pagination, a few external links, and the PDF documents the page links to (official documents often hold the figures, fees, courses and reports a website needs: open_page reads them).', parameters: { type: 'object', properties: { url: str, filter: { type: 'string', description: 'what you are looking for, e.g. "departments faculty"' }, limit: { type: 'integer' } }, required: ['url'] } },
   { name: 'navigate_to_page', description: 'Follow a link you saw on a page you already read or in search results (including a "next page" link). An address that was not seen anywhere is refused: search for it or find it through links instead.', parameters: { type: 'object', properties: { url: str, from_url: { type: 'string', description: 'the page the link was on' } }, required: ['url'] } },
   { name: 'discover_images', description: 'Find real images. With `query`: a browser image search (add the organisation name). With `source_page_url`: the images of a page you already opened (with alt text, size, section hints). Candidates are NOT yet verified: inspect_image each one you want.', parameters: { type: 'object', properties: { query: str, source_page_url: str } } },
   { name: 'inspect_image', description: `Download and validate one image: reachable, decodable, format, dimensions, not blank, not a duplicate, not a stock-photo site, licence information and a relevance score. section is one of: ${SECTIONS.join(', ')}.`, parameters: { type: 'object', properties: { url: str, section: str, source_page_url: str, subject: { type: 'string', description: 'what it should show, e.g. "anatomy laboratory"' } }, required: ['url', 'section'] } },
   { name: 'capture_screenshot', description: 'Take a screenshot of a page to learn the organisation\'s visual identity (colour palette, style). Use it on the official homepage.', parameters: { type: 'object', properties: { url: str }, required: ['url'] } },
-  { name: 'save_finding', description: `Record one fact you found, with the exact words from the page that prove it. The page must have been opened. Facts whose quote is not on the page are kept as unverified. section is a short topic label of your own choosing that says what the fact is about for THIS subject (for example ${FACT_SECTIONS.slice(0, 6).join(', ')}: only examples, use whatever labels the subject needs). When the fact is about a distinct THING (a person, a figure, a product, a place, an event, a case, a document ...), also give entity_type (a lowercase label you choose, such as the examples ${ENTITY_TYPES.slice(0, 8).join(', ')}, or any other the subject has) and fields (the attributes the page states: a name, a role, a value, a unit, a date, who counted it ...), and relations ([{type, target}] to other things the page links it to) so it is stored as that kind of record and never mixed with the others. A figure keeps its number, unit, who counted it and the date it is valid for. A person's name is never recorded as a figure.`, parameters: { type: 'object', properties: { section: str, claim: { type: 'string', description: 'one self-contained factual statement' }, source_url: str, evidence_quote: { type: 'string', description: 'an exact sentence or phrase copied from that page' }, entity_type: { type: 'string', description: 'a lowercase label for the kind of thing this is' }, fields: { type: 'object', description: 'the attributes the page states (strings and numbers only)' }, relations: { type: 'array', items: { type: 'object', properties: { type: str, target: str } } } }, required: ['section', 'claim', 'source_url', 'evidence_quote'] } },
+  { name: 'save_finding', description: `Record one fact you found, with the exact words from the page that prove it. The page must have been opened. Facts whose quote is not on the page are kept as unverified. section is the name of the research plan category the fact belongs to (when there is a plan and it fits); otherwise a short topic label of your own choosing that says what the fact is about for THIS subject (for example ${FACT_SECTIONS.slice(0, 6).join(', ')}: only examples, use whatever labels the subject needs). When the fact is about a distinct THING (a person, a figure, a product, a place, an event, a case, a document ...), also give entity_type (a lowercase label you choose, such as the examples ${ENTITY_TYPES.slice(0, 8).join(', ')}, or any other the subject has) and fields (the attributes the page states: a name, a role, a value, a unit, a date, who counted it ...), and relations ([{type, target}] to other things the page links it to) so it is stored as that kind of record and never mixed with the others. A figure keeps its number, unit, who counted it and the date it is valid for. A person's name is never recorded as a figure.`, parameters: { type: 'object', properties: { section: str, claim: { type: 'string', description: 'one self-contained factual statement' }, source_url: str, evidence_quote: { type: 'string', description: 'an exact sentence or phrase copied from that page' }, subtopic: { type: 'string', description: 'the research plan subtopic this fact answers, if any (e.g. "Eligibility")' }, entity_type: { type: 'string', description: 'a lowercase label for the kind of thing this is' }, fields: { type: 'object', description: 'the attributes the page states (strings and numbers only)' }, relations: { type: 'array', items: { type: 'object', properties: { type: str, target: str } } } }, required: ['section', 'claim', 'source_url', 'evidence_quote'] } },
   { name: 'select_image', description: 'Choose an inspected, valid image for the website. Only images that passed inspect_image and are relevant are accepted. Never choose an image that does not really show what the caption says.', parameters: { type: 'object', properties: { url: str, section: str, caption: { type: 'string', description: 'an honest caption for what the image shows' }, usage: { type: 'string', description: 'where on the website it should go, e.g. "home hero", "facilities page"' } }, required: ['url', 'section', 'caption'] } },
   { name: 'finish_research', description: 'Declare the research sufficient (or that nothing more can be found). Give the organisation details, a summary and what is still missing.', parameters: { type: 'object', properties: { organization_name: str, official_url: str, organization_type: str, location: str, summary: str, missing: { type: 'array', items: str } }, required: ['organization_name', 'summary'] } }
 ].map((def) => ({ type: 'function', function: def }));
@@ -43,6 +47,8 @@ function digest(page, limits) {
     headings: page.headings.slice(0, 28).map((heading) => `${'#'.repeat(heading.level)} ${heading.text}`),
     text_preview: preview, text_total_chars: page.text.length, text_truncated: page.text.length > preview.length,
     tables: page.tables.length, navigation_links: nav, link_counts: { all: page.links.length, same_site: page.links.filter((link) => siteKey(hostOf(link.url)) === siteKey(hostOf(page.finalUrl || page.url))).length },
+    pdf_documents: (() => { const docs = (page.links || []).filter((link) => PDF.test(link.url)).slice(0, 8).map((link) => ({ text: link.text, url: link.url })); return docs.length ? docs : undefined; })(),
+    ...(page.kind === 'pdf' ? { document: page.document } : {}),
     images_found: page.images.length, structured_data: page.structured.slice(0, 2), contacts: page.contacts, next_page_url: page.nextUrl || undefined, page_links: page.pageLinks.length ? page.pageLinks : undefined, license_hint: page.licenseHint || undefined
   };
 }
@@ -73,12 +79,44 @@ function topicCovered(topic, items = [], missing = []) {
 }
 
 /** Builds the handlers bound to one research job. `ctx` = { session, findings, images, orgTokens, vision, state }. */
+/**
+ * The tables of a page as a focused read needs them: the header and the rows that hold a focus word (dates, fees, eligibility often live
+ * only in a table, and a focused read used to leave every table out). undefined when no table matches.
+ */
+function focusTables(tables, wanted) {
+  const out = [];
+  for (const table of tables || []) {
+    const header = (table.header || []).join(' ').toLowerCase();
+    const headerHit = wanted.some((word) => header.includes(word));
+    const rows = (table.rows || []).filter((row) => headerHit || wanted.some((word) => row.join(' ').toLowerCase().includes(word)));
+    if (rows.length) out.push({ ...table, rows: rows.slice(0, 25) });
+    if (out.length >= 4) break;
+  }
+  return out.length ? out : undefined;
+}
+
 function createToolbox(ctx) {
   const { session, findings, images } = ctx;
   const state = ctx.state;
   const limits = session.limits;
   const emit = (event) => ctx.onEvent?.(event);
   const fail = (error) => ({ error: String(error.message || error).split('\n')[0].slice(0, 300), code: error.code || 'ERROR', ...(error instanceof ResearchError && ['ROBOTS', 'BLOCKED'].includes(error.code) ? { note: 'This was respected and not bypassed. Look for the information elsewhere.' } : {}) });
+
+  // Pages read, by the turn they were read in: a relevant page the agent read and recorded nothing from is pointed out to it, once.
+  const readLog = new Map();
+  let turn = 0;
+  // The statements of a page just read that answer still-open required subtopics, ready to save (harvest.suggestions): the agent read the
+  // right pages and often saved nothing from them.
+  const answersHere = (page) => {
+    const plan = ctx.plan?.source === 'model' && ctx.plan.categories?.length ? ctx.plan : null;
+    if (!plan || !page || state.finished) return {};
+    try {
+      const evaluation = completeness.evaluateCompleteness({ plan, findings: findings.items, missing: [], pages: session.counters.pages, settings: completeness.completenessSettings(ctx.env || process.env) });
+      const found = harvest.suggestions(page, { plan, evaluation, nameWords: [plan.identity?.organization || ''], listItemsOf, limit: 4 });
+      return found.length ? { answers_on_this_page: found, answers_note: 'These statements on this page answer still-open subtopics of the plan: save_finding each one that is right (copy claim and evidence_quote, set subtopic) in this same turn.' } : {};
+    } catch { return {}; }
+  };
+  const noteRead = (page) => { const url = page?.finalUrl || page?.url; if (url && !readLog.has(url)) readLog.set(url, { turn, page, nudged: false }); };
 
   async function ensurePage(url) {
     const known = session.getPage(url);
@@ -111,7 +149,8 @@ function createToolbox(ctx) {
       emit({ type: 'opening', url, tool: 'open_page' });
       try {
         const page = await session.openPage(url, { via: 'open_page' });
-        return { ...digest(page, limits), pages_left: limits.maxPages - session.counters.pages };
+        noteRead(page);
+        return { ...answersHere(page), ...digest(page, limits), pages_left: limits.maxPages - session.counters.pages };
       } catch (error) { return { ...fail(error), pages_left: limits.maxPages - session.counters.pages }; }
     },
 
@@ -120,13 +159,15 @@ function createToolbox(ctx) {
       emit({ type: 'opening', url, tool: 'navigate_to_page' });
       try {
         const page = await session.openPage(url, { via: 'navigate' });
-        return { came_from: from_url || null, ...digest(page, limits), pages_left: limits.maxPages - session.counters.pages };
+        noteRead(page);
+        return { ...answersHere(page), came_from: from_url || null, ...digest(page, limits), pages_left: limits.maxPages - session.counters.pages };
       } catch (error) { return { ...fail(error), pages_left: limits.maxPages - session.counters.pages }; }
     },
 
     async extract_content({ url, offset = 0, focus = '' }) {
       let page;
       try { page = await ensurePage(url); } catch (error) { return fail(error); }
+      noteRead(page);
       const size = Math.max(1500, limits.toolResultChars - 1500);
       const wanted = words(focus);
       let body;
@@ -142,8 +183,10 @@ function createToolbox(ctx) {
         next = start + size < page.text.length ? start + size : null;
       }
       return {
+        ...(offset ? {} : answersHere(page)),
         url: page.finalUrl || page.url, title: page.title, text: body, next_offset: next,
-        tables: !wanted.length && !offset ? page.tables.slice(0, 4) : undefined, structured_data: !wanted.length && !offset ? page.structured.slice(0, 3) : undefined,
+        tables: !wanted.length && !offset ? page.tables.slice(0, 4) : (wanted.length ? focusTables(page.tables, wanted) : undefined), structured_data: !wanted.length && !offset ? page.structured.slice(0, 3) : undefined,
+        ...(wanted.length && page.tables.length && !focusTables(page.tables, wanted) ? { tables_on_page: page.tables.length, note: 'the page has tables and none matches the focus: call extract_content without focus to see them' } : {}),
         next_page_url: page.nextUrl || undefined, page_links: page.pageLinks.length ? page.pageLinks : undefined
       };
     },
@@ -160,8 +203,11 @@ function createToolbox(ctx) {
       };
       const same = [];
       const external = new Map();
+      const documents = [];
       const seen = new Set();
       for (const link of page.links) {
+        // An official document is listed on its own (same site, or a government / academic / the organisation's own host elsewhere).
+        if (PDF.test(link.url) && !seen.has(normalize(link.url))) { seen.add(normalize(link.url)); const tier = classifyHost(hostOf(link.url), ctx.orgTokens); if (siteKey(hostOf(link.url)) === base || ['official', 'government', 'academic'].includes(tier)) documents.push({ url: link.url, text: link.text, read: Boolean(session.getPage(link.url)), _rank: rank(link) }); continue; }
         if (FILE_EXT.test(link.url) || SKIP_PATH.test(link.url)) continue;
         const key = normalize(link.url);
         if (seen.has(key)) continue;
@@ -172,7 +218,8 @@ function createToolbox(ctx) {
       same.sort((a, b) => b._rank - a._rank);
       return {
         page: page.finalUrl || page.url, same_site_links: same.slice(0, Math.min(80, Number(limit) || 40)).map(({ _rank, ...rest }) => rest), total_same_site: same.length,
-        pagination: page.nextUrl || page.pageLinks.length ? { next: page.nextUrl || null, pages: page.pageLinks } : undefined, external_links: [...external.values()].slice(0, 8)
+        pagination: page.nextUrl || page.pageLinks.length ? { next: page.nextUrl || null, pages: page.pageLinks } : undefined, external_links: [...external.values()].slice(0, 8),
+        documents: documents.length ? documents.sort((a, b) => b._rank - a._rank).slice(0, 15).map(({ _rank, ...rest }) => rest) : undefined
       };
     },
 
@@ -222,10 +269,10 @@ function createToolbox(ctx) {
       } catch (error) { return fail(error); }
     },
 
-    save_finding({ section, claim, source_url, evidence_quote, entity_type, fields, relations }) {
-      const result = findings.add({ section, claim, sourceUrl: source_url, quote: evidence_quote, entity: entity_type ? { type: entity_type, fields, relations } : null });
+    save_finding({ section, claim, source_url, evidence_quote, subtopic, entity_type, fields, relations }) {
+      const result = findings.add({ section, claim, sourceUrl: source_url, quote: evidence_quote, subtopic, entity: entity_type ? { type: entity_type, fields, relations } : null });
       if (result.ok) emit({ type: 'finding', status: result.status });
-      return result.ok ? { recorded: true, id: result.id, status: result.status, ...(result.reason ? { note: result.reason } : {}), ...findings.counts() } : { recorded: false, error: result.reason };
+      return result.ok ? { recorded: true, id: result.id, status: result.status, ...(result.reason ? { note: result.reason } : {}), ...(result.listItems ? { list_items_kept: result.listItems } : {}), ...findings.counts() } : { recorded: false, error: result.reason };
     },
 
     select_image({ url, section, caption, usage }) {
@@ -268,12 +315,29 @@ function createToolbox(ctx) {
       if (!session.screenshots.size && own.length) concerns.push('no screenshot of the official homepage was taken for the design (capture_screenshot)');
       // Coverage: the research is not finished while the key topics of an organisation have nothing recorded, no independent source was
       // read, or the typed records (people, figures ...) are missing, as long as budget is left. Nothing is invented to satisfy any of it.
-      const budgetLeft = session.counters.pages < session.limits.maxPages && session.timeLeftMs > 60000;
+      const pagesLeft = session.counters.pages < session.limits.maxPages;
+      const budgetLeft = pagesLeft && session.timeLeftMs > 60000;
+      // With a research plan, the required categories decide (not a share of all topics): each must have verified facts, or be named missing.
+      const plan = ctx.plan?.source === 'model' && ctx.plan.categories?.length ? ctx.plan : null;
+      let planGap = false;
+      if (plan) {
+        const evaluation = completeness.evaluateCompleteness({ plan, findings: findings.items, missing: args.missing, pages: session.counters.pages, settings: completeness.completenessSettings(ctx.env || process.env) });
+        state.evaluation = evaluation;
+        const open = completeness.requiredGaps(evaluation);
+        if (open.length) {
+          planGap = true;
+          // Links already seen on the pages read that look like they hold what is missing (official site first): the cheapest next step.
+          const isRead = (url) => Boolean(session.getPage(url));
+          const official = (url) => ['official', 'government', 'academic'].includes(classifyHost(hostOf(url), ctx.orgTokens));
+          const leads = open.flatMap((gap) => { const category = plan.categories.find((item) => item.id === gap.id); return category ? completeness.relevantLinks([...new Set(session.pages.values())], category, { open: (category.subtopics || []).filter((sub) => (gap.open || []).includes(sub.label)), isRead, official, limit: 3 }) : []; });
+          concerns.push(`these REQUIRED categories of the research plan are not answered yet: ${open.map((gap) => (gap.open?.length ? `${gap.label} (still to find: ${gap.open.join('; ')})` : `${gap.label} (${gap.state === 'partial' ? `${gap.verified} verified` : 'nothing'})`)).join('; ')}. A general statement that a category exists does not answer it.${leads.length ? ` Unopened links on pages you read that look relevant: ${leads.slice(0, 5).map((link) => `"${link.text}" ${link.url}`).join(' ; ')}.` : ''} ${pagesLeft ? `Suggested searches: ${evaluation.suggestedQueries.slice(0, 4).map((query) => `"${query}"`).join(', ')}; or find them through the official site's links (get_internal_links with a filter)` : 'The page budget is used up: record what the pages you already read state about them (reading them again is free: extract_content with a focus), and name in "missing" what they do not state'}. Use the category name as the section of save_finding`);
+        }
+      }
       // Topic coverage comes from the research plan made for THIS subject (analysis.topics, written by the model from the request), never from a fixed list:
       // a planned topic is covered when a verified fact is about it, or when the agent says it could not be found.
       const topics = Array.isArray(ctx.topics) ? ctx.topics : [];
       const share = Number.parseFloat(ctx.minTopicShare);
-      if (topics.length && own.length && Number.isFinite(share) && share > 0) {
+      if (!plan && topics.length && own.length && Number.isFinite(share) && share > 0) {
         const uncovered = topics.filter((topic) => !topicCovered(topic, findings.items, args.missing));
         if ((topics.length - uncovered.length) / topics.length < share) concerns.push(`these planned topics have no verified fact yet: ${uncovered.join('; ')}. Find the pages that cover them (get_internal_links with a filter, or a search) and record what they state; if the subject really has nothing on one, name it in finish_research "missing"`);
       }
@@ -282,7 +346,8 @@ function createToolbox(ctx) {
       const typed = findings.items.filter((item) => item.status === 'verified' && item.entity).length;
       if (intOr(ctx.minTyped, 0) && typed < intOr(ctx.minTyped, 0)) concerns.push(`only ${typed} fact(s) were recorded as typed records (aim for at least ${intOr(ctx.minTyped, 0)}): when you record a person, a figure, a project, a patent, an award, a facility, a collaboration or a milestone give entity_type and fields`);
       state.pushbacks = state.pushbacks || 0;
-      if (concerns.length && state.pushbacks < intOr(ctx.maxPushbacks, 3) && budgetLeft) {
+      // A gap in a required category is worth one more look even at the page cap (pages already read can be read again for free).
+      if (concerns.length && state.pushbacks < intOr(ctx.maxPushbacks, 3) && (budgetLeft || (planGap && session.timeLeftMs > 60000))) {
         state.pushbacks += 1;
         return { accepted: false, error: `Not finished yet: ${concerns.join('; ')}. Budget left: ${session.limits.maxPages - session.counters.pages} pages, ${session.limits.maxSearches - session.counters.searches} searches. Do this now, then call finish_research again.` };
       }
@@ -296,7 +361,35 @@ function createToolbox(ctx) {
     }
   };
 
-  return { handlers, definitions: TOOL_DEFS, emit };
+  /**
+   * Called by the agent loop after each turn. Returns a note when pages read at least one turn ago look relevant to a planned category that
+   * still lacks verified facts, and nothing at all was recorded from them; each page is named once, irrelevant pages never.
+   */
+  function afterTurn() {
+    turn += 1;
+    const categories = ctx.plan?.categories || [];
+    if (!categories.length || state.finished) return null;
+    const settings = completeness.completenessSettings(ctx.env || process.env);
+    // Categories that are not answered yet: by the subtopic verdict when the plan has subtopics, else by the facts-per-category rule.
+    const verdict = new Map(completeness.evaluateCompleteness({ plan: { ...ctx.plan, categories }, findings: findings.items, missing: [], pages: session.counters.pages, settings }).categories.map((row) => [row.id, row]));
+    const short = categories.filter((category) => !['covered', 'declared_missing'].includes(verdict.get(category.id)?.state) && !verdict.get(category.id)?.resolved);
+    if (!short.length) return null;
+    const cited = new Set(findings.items.map((item) => item.sourceUrl));
+    const pages = [];
+    for (const [url, entry] of readLog) {
+      if (entry.nudged || entry.turn >= turn - 1 || cited.has(url)) continue;
+      const about = short.map((category) => ({ category, score: completeness.pageRelevance(entry.page, category) })).filter((item) => item.score > 0).sort((a, b) => b.score - a.score || (a.category.priority === 'required' ? -1 : 1));
+      if (!about.length) continue;
+      entry.nudged = true;
+      pages.push({ url, title: entry.page.title, about: about.slice(0, 3).map((item) => `${item.category.label}${item.category.priority === 'required' ? ' (required)' : ''}`) });
+      if (pages.length >= 4) break;
+    }
+    if (!pages.length) return null;
+    state.extractionNudges = (state.extractionNudges || 0) + pages.length;
+    return `READ BUT NOT RECORDED: you read these pages and recorded nothing from them, but they look relevant to categories that still lack verified facts:\n${pages.map((page) => `- ${page.url}${page.title ? ` ("${String(page.title).slice(0, 60)}")` : ''} -> ${page.about.join(', ')}`).join('\n')}\nBefore opening new pages: record their facts with save_finding, ONE fact per call and several calls per page, each with an exact quote (extract_content re-reads a page from the cache and costs no page budget). If a page has nothing usable after all, move on.`;
+  }
+
+  return { handlers, definitions: TOOL_DEFS, emit, afterTurn };
 }
 
 module.exports = { createToolbox, TOOL_DEFS, siteKey };

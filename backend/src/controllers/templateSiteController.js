@@ -154,6 +154,38 @@ exports.removeSection = wrap(async (req, res) => {
   send(res, result);
 });
 
+exports.imageLayouts = wrap(async (req, res) => {
+  send(res, { layouts: require('../services/templateSites/templateImageLayouts').catalog() });
+});
+
+exports.addImageSection = wrap(async (req, res) => {
+  const result = await require('../services/templateSites/templateImageSections').addImageSection({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, layoutId: req.body?.layoutId, afterSectionId: req.body?.afterSectionId || null, title: req.body?.title || '', ai: req.body?.ai !== false });
+  send(res, result);
+});
+
+exports.sectionLibrary = wrap(async (_req, res) => {
+  const { credits, aiPictures } = require('../services/templateSites/templateSectionLibraryService').catalog();
+  send(res, { credits, aiPictures });
+});
+exports.addLibrarySection = wrap(async (req, res) => {
+  const result = await require('../services/templateSites/templateSectionLibraryService').addSection({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, templateId: req.body?.templateId, afterSectionId: req.body?.afterSectionId || null, ai: req.body?.ai === true });
+  send(res, result);
+});
+exports.changeImageLayout = wrap(async (req, res) => {
+  const result = await require('../services/templateSites/templateImageSections').changeImageLayout({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, sectionId: req.params.sectionId, layoutId: req.body?.layoutId, convert: req.body?.convert === true });
+  send(res, result);
+});
+
+exports.inspectSectionLayout = wrap(async (req, res) => {
+  const result = await require('../services/templateSites/templateSectionLayoutService').inspectSection({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, sectionId: req.params.sectionId, family: req.query?.family || null });
+  send(res, result);
+});
+
+exports.applySectionLayout = wrap(async (req, res) => {
+  const result = await require('../services/templateSites/templateSectionLayoutService').applyLayout({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, sectionId: req.params.sectionId, layoutId: req.body?.layoutId, acceptShared: req.body?.acceptShared === true });
+  send(res, result);
+});
+
 exports.setSectionBackground = wrap(async (req, res) => {
   const result = await require('../services/templateSites/templateSectionBackground').setSectionBackground({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, sectionId: req.params.sectionId, media: req.body?.media || null });
   send(res, result);

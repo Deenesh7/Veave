@@ -671,7 +671,13 @@ async function describeSectionItems(site, page) {
     if (stored) {
       const file = await require('../storage/s3BlobStorage').hydrateFile(stored);
       const source = String(file.content || '');
-      items = extractSections(source);
+      items = extractSections(source, { withRanges: true }).map(({ index, end, ...item }) => {
+        const own = source.slice(index, end ?? index);
+        const imageLayout = /\bdata-image-layout="([a-z0-9-]+)"/.exec(own.slice(0, 600));
+        const pictureCount = (own.match(/<img\b[^>]*\bsrc="[^"]+"/g) || []).length;
+        const sectionLayout = /\bdata-section-layout="([a-z0-9-]+)"/.exec(own);
+        return { ...item, ...(imageLayout ? { imageLayout: imageLayout[1] } : {}), ...(sectionLayout ? { sectionLayout: sectionLayout[1] } : {}), ...(pictureCount ? { pictureCount } : {}) };
+      });
       if (!items.length) items = namesToItems(extractHeadings(source));
     }
   } catch (error) { logger.warn(`Sections of page ${page?._id} could not be read: ${error.message}`); }

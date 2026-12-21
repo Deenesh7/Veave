@@ -1144,6 +1144,83 @@ export const useTemplateStudioStore = create((set, get) => ({
     finally { get().setBusy(`section:${sectionId}`, false); }
   },
 
+  /** Adds a prebuilt image section after `afterSectionId` (the end of the page when null) straight away (no AI, no credits). */
+  addImageSection: async (layoutId, afterSectionId = null, ai = true) => {
+    const { activeSiteId: siteId, activePageId: pageId } = get();
+    if (!siteId || !pageId || !layoutId) return false;
+    try {
+      const res = await templateSiteService.addImageSection(siteId, pageId, layoutId, afterSectionId, ai);
+      set((state) => ({ previewKey: state.previewKey + 1, selectedText: null }));
+      await get().loadSections(pageId);
+      get().loadRevisions(pageId);
+      const { generated = 0, fromLibrary = 0, failed = 0, reason = '' } = res.data || {};
+      get().loadImages?.();
+      get().flash(failed ? 'info' : 'success', `The image section was added${generated ? ` with ${generated} AI picture${generated === 1 ? '' : 's'}` : ''}${fromLibrary ? `${generated ? ' and' : ' with'} ${fromLibrary} from your library` : ''}.${failed ? ` ${failed} place${failed === 1 ? '' : 's'} show a placeholder scene${reason ? ` (${reason})` : ''}.` : ''} Click any picture in the preview to replace it.`);
+      return true;
+    } catch (error) { get().flash('error', apiMessage(error, 'The image section could not be added.')); return false; }
+  },
+
+  /** Adds a library template (any category) after `afterSectionId` (the end of the page when null). AI only when `ai` is true. */
+  addLibrarySection: async (templateId, afterSectionId = null, ai = false) => {
+    const { activeSiteId: siteId, activePageId: pageId } = get();
+    if (!siteId || !pageId || !templateId) return false;
+    try {
+      const res = await templateSiteService.addLibrarySection(siteId, pageId, templateId, afterSectionId, ai);
+      set((state) => ({ previewKey: state.previewKey + 1, selectedText: null }));
+      await get().loadSections(pageId);
+      get().loadRevisions(pageId);
+      get().loadImages?.();
+      const { name = 'The section', generated = 0, fromLibrary = 0, failed = 0, reason = '', textReason = '', textAdapted = false, fromSite = 0, sample = false, textFailed = false } = res.data || {};
+      const used = [fromSite ? 'your own content' : '', fromLibrary ? `${fromLibrary} photo${fromLibrary === 1 ? '' : 's'} from your library` : '', generated ? `${generated} AI picture${generated === 1 ? '' : 's'}` : '', textAdapted ? 'text adapted by AI' : ''].filter(Boolean);
+      const notes = [failed ? `${failed} picture${failed === 1 ? '' : 's'} could not be made${reason ? ` (${reason})` : ''} and show a painted picture` : '', textFailed ? `the text could not be adapted${textReason ? ` (${textReason})` : ''}` : ''].filter(Boolean);
+      get().flash(failed || textFailed ? 'info' : 'success', `${name} was added${used.length ? ` using ${used.join(', ')}` : ''}.${notes.length ? ` ${notes.join('; ')}.` : ''}${sample ? ' It shows sample text: click any text to write your own, and any picture to replace it.' : ''}`);
+      return true;
+    } catch (error) { get().flash('error', apiMessage(error, 'The section could not be added.')); return false; }
+  },
+
+  /** Moves an image section to another layout, keeping its pictures. */
+  changeImageLayout: async (sectionId, layoutId, convert = false) => {
+    const { activeSiteId: siteId, activePageId: pageId } = get();
+    if (!siteId || !pageId || !sectionId || !layoutId) return false;
+    try {
+      const res = await templateSiteService.changeImageLayout(siteId, pageId, sectionId, layoutId, convert);
+      set((state) => ({ previewKey: state.previewKey + 1, selectedText: null }));
+      await get().loadSections(pageId);
+      get().loadRevisions(pageId);
+      const { placeholders = 0, extra = 0, droppedWords = 0 } = res.data || {};
+      const note = [placeholders ? `${placeholders} place${placeholders === 1 ? '' : 's'} need a picture` : '', extra ? `${extra} extra picture${extra === 1 ? ' is' : 's are'} kept in a row below` : ''].filter(Boolean).join('; ');
+      get().flash('success', `The layout was changed. All your pictures were kept${note ? `: ${note}.` : '.'}${droppedWords ? ` ${droppedWords} words of other text were not part of the gallery; use Version history to get them back.` : ''}`);
+      return true;
+    } catch (error) { get().flash('error', apiMessage(error, 'The layout could not be changed.')); return false; }
+  },
+
+  /** What a section holds and which layouts suit it, for the layout picker: { supported, reason?, family, families, records, current, shared, ... }. */
+  inspectSectionLayout: async (sectionId, family = null) => {
+    const { activeSiteId: siteId, activePageId: pageId } = get();
+    if (!siteId || !pageId || !sectionId) return { supported: false, reason: 'Choose a section first.' };
+    try { const res = await templateSiteService.inspectSectionLayout(siteId, pageId, sectionId, family); return res.data; }
+    catch (error) { return { supported: false, reason: apiMessage(error, 'The section could not be read.'), failed: true }; }
+  },
+
+  /** Moves any existing section to another layout template with its own pictures and texts (no AI). Returns { ok, shared?, error? }. */
+  applySectionLayout: async (sectionId, layoutId, acceptShared = false) => {
+    const { activeSiteId: siteId, activePageId: pageId } = get();
+    if (!siteId || !pageId || !sectionId || !layoutId) return { ok: false, error: 'Choose a section and a layout.' };
+    try {
+      const res = await templateSiteService.applySectionLayout(siteId, pageId, sectionId, layoutId, acceptShared);
+      set((state) => ({ previewKey: state.previewKey + 1, selectedText: null }));
+      await get().loadSections(pageId);
+      get().loadRevisions(pageId);
+      const kept = res.data?.kept;
+      get().flash('success', `The layout was changed.${kept ? ` All ${kept} ${kept === 1 ? 'item was' : 'items were'} kept with their pictures and texts.` : ''} Click any picture in the preview to replace it.`);
+      return { ok: true };
+    } catch (error) {
+      const body = error?.response?.data?.error || error?.response?.data || {};
+      if (error?.response?.status === 409 && body.code === 'SHARED_COMPONENT') return { ok: false, shared: body.details?.files || [], error: apiMessage(error, 'This section is shared.') };
+      return { ok: false, error: apiMessage(error, 'The layout could not be changed.') };
+    }
+  },
+
   /** The pictures, videos and YouTube videos that are behind one section now: [{ kind, path | youtubeId, overlay }]. */
   getSectionBackground: async (sectionId) => {
     const { activeSiteId: siteId, activePageId: pageId } = get();

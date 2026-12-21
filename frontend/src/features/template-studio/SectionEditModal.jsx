@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Info, Trash2, History, MessageSquare, SlidersHorizontal, Sparkles, ImagePlus, ImageOff, Film, Layers, ArrowUp, Undo2, Redo2, Type } from 'lucide-react';
+import { X, Info, Trash2, History, MessageSquare, SlidersHorizontal, Sparkles, ImagePlus, ImageOff, Film, Layers, ArrowUp, Undo2, Type, LayoutTemplate } from 'lucide-react';
 import { useTemplateStudioStore, MEDIA_TYPES } from '../../store/templateStudioStore';
 import { templateSiteService, serverReason, apiMessage } from '../../services/templateSiteService';
 import { PrimaryButton, GhostButton, Spinner, ConfirmModal, ink, muted, line } from './ui';
@@ -9,6 +9,7 @@ import SectionInspector, { ElementActions } from './SectionInspector';
 import VoiceInputButton from './VoiceInputButton';
 import { sectionEditScript, sectionVisualScript } from './sectionEditScripts';
 import { sectionResizeScript } from './sectionResizeScript';
+import { sectionDesignScript } from './sectionDesignScript';
 import { sectionOutline, sectionItems } from './sectionOutline';
 import { sectionLayoutScript } from './sectionLayoutScript';
 import TextToolbar, { ImageToolbar } from './TextToolbar';
@@ -23,6 +24,8 @@ import { YOUTUBE_STILL_SCRIPT } from './previewScripts';
 import { frameShimScript, throughShim, openFrameChannel } from '../../utils/frameSecurity';
 import { SECTION_EDITOR_MESSAGES } from './frameMessages';
 import ImageChangeModal, { pathInCode } from './ImageChangeModal';
+import SectionLayoutModal from './SectionLayoutModal';
+import Dropdown from './Dropdown';
 
 const MAX_TEXT = 4000;
 const DESKTOP_WIDTH = 1240;
@@ -36,7 +39,7 @@ const pad = (n) => String(n).padStart(2, '0');
 function buildDocument(payload, { youtube = false } = {}) {
   return `<!doctype html><html class="${esc(payload.htmlClass)}"><head><meta charset="utf-8"><script>(${frameShimScript.toString()})();</script>${payload.head}
 <style>html,body{margin:0;background:transparent;overflow-x:hidden;max-width:100%}#studio-edit-root{max-width:100%}#studio-edit-root :is([class*="min-h-screen"],[class*="h-screen"],[class*="min-h-[100"],[class*="h-[100"],[style*="vh"]){min-height:0!important;height:auto!important}#studio-edit-root img,#studio-edit-root video,#studio-edit-root svg,#studio-edit-root canvas,#studio-edit-root iframe,#studio-edit-root table{max-width:100%}#studio-edit-root :is([class*="overflow-x-auto"],[class*="overflow-x-scroll"],[class*="overflow-auto"],[class*="snap-x"],[style*="overflow-x: auto"],[style*="overflow-x: scroll"],[style*="overflow: auto"],[style*="overflow: scroll"]){overflow-x:visible!important;flex-wrap:wrap!important;max-width:100%}#studio-edit-root :is([class*="snap-x"],[class*="overflow-x-"])>*{scroll-snap-align:none;min-width:0;max-width:100%}[data-studio-edit]{min-width:1ch}[data-studio-hidden]{opacity:.3!important;outline:1px dashed #A4493A}[data-studio-edit]:focus{outline:2px solid #2F7BFF;background:rgba(47,123,255,.08)}[style*="opacity: 0"]:not([data-veave-bg] *){opacity:1!important}${youtube ? 'iframe[src*="youtube"]{display:none!important}' : ''}</style></head>
-<body class="${esc(payload.bodyClass)}"><div id="studio-edit-root">${payload.html}</div><script>(${throughShim(sectionLayoutScript.toString())})();</script><script>(${throughShim(sectionEditScript.toString())})();</script><script>(${throughShim(sectionVisualScript.toString())})();</script><script>(${throughShim(sectionResizeScript.toString())})();</script>${youtube ? '' : YOUTUBE_STILL_SCRIPT}</body></html>`;
+<body class="${esc(payload.bodyClass)}"><div id="studio-edit-root">${payload.html}</div><script>(${throughShim(sectionLayoutScript.toString())})();</script><script>(${throughShim(sectionEditScript.toString())})();</script><script>(${throughShim(sectionVisualScript.toString())})();</script><script>(${throughShim(sectionResizeScript.toString())})();</script><script>(${throughShim(sectionDesignScript.toString())})();</script>${youtube ? '' : YOUTUBE_STILL_SCRIPT}</body></html>`;
 }
 
 /**
@@ -158,9 +161,13 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const [dragEnd, setDragEnd] = useState(null);                       // a drag was released: it waits for Save with every other change
   const [device, setDevice] = useState('desktop');
   const [tab, setTab] = useState('content');
+  const [layoutSwitching, setLayoutSwitching] = useState(false);
+  const [layoutOpen, setLayoutOpen] = useState(false);
+  const [heightChosen, setHeightChosen] = useState(false);
   const [editScope, setEditScope] = useState('instance');   // 'instance' (default: only the selected element) | 'all' (every instance, confirmed)
   const [scopeAsk, setScopeAsk] = useState(null);
   const isGlobal = editScope === 'all';
+  const [groupState, setGroupState] = useState(null);   // what the headings, text, buttons and pictures of the section look like (Design tab)
   const [sectionRoot, setSectionRoot] = useState(null);   // the section's own outermost element: what the section-level controls change
   const [insertPicker, setInsertPicker] = useState(false);
   const deviceRef = useRef('desktop');
@@ -214,10 +221,12 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       }
       if (data.type === 'sec-guides' && data.box) setGuideBox(data.box);
       if (data.type === 'sec-dragging') setDragging(Boolean(data.on));
+      if (data.type === 'studio-pending-text' && data.pendId) setInserts((list) => list.map((item) => (item.id === data.pendId ? { ...item, text: String(data.text || '').trim() ? data.text : 'New text' } : item)));
       if (data.type === 'studio-insert-moved' && data.pendId && data.ref) setInserts((list) => movePending(list, data.pendId, data.ref, data.placement));
       if (data.type === 'sec-edit-height') setHeight(Math.max(120, Math.min(Number(data.height) || 160, 4000)));
       if (data.type === 'sec-edit-ready') { setReady(true); toFrame({ type: 'sec-snap', snap: snapOf(gridRef.current) }); setTimeout(() => toFrame({ type: 'describe-section-root' }), 60); }
-      if (data.type === 'section-root' && data.element) { refs.current.set(data.element.elementId, rekey(data.element.ref)); setSectionRoot(data.element); }
+      if (data.type === 'section-root' && data.element) { refs.current.set(data.element.elementId, rekey(data.element.ref)); setSectionRoot(data.element); toFrame({ type: 'design-group-read' }); }
+      if (data.type === 'design-group-state' && data.state) setGroupState(data.state);
       if (data.type === 'visual-element-selected' && data.element) { refs.current.set(data.element.elementId, rekey(data.element.ref)); useVisualEditorStore.setState({ selectedElement: { ...data.element, ref: rekey(data.element.ref) } }); keyActions.current.afterSelect?.(data.element); }
       if (data.type === 'clear-inspect-selection') useVisualEditorStore.setState({ selectedElement: null });
       if (data.type === 'visual-element-rect-updated') {
@@ -949,6 +958,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   // Section-level controls change the section's own outermost element, nothing inside it.
   const rootPost = (message) => { if (sectionRoot?.elementId) { post({ ...message, elementId: sectionRoot.elementId }); setTimeout(() => post({ type: 'describe-section-root' }), 80); } };
   const onRootStyle = (property, value, bp) => rootPost({ type: 'apply-visual-style', property, value, breakpoint: bp || (device !== 'desktop' ? device : undefined) });
+  const onGroupStyle = (group, property, value) => { toFrame({ type: 'design-group-style', group, property, value, breakpoint: device !== 'desktop' ? device : undefined }); setTimeout(() => toFrame({ type: 'design-group-read' }), 140); };
   const onRootManaged = (property, value) => rootPost({ type: 'apply-visual-style', property, value, breakpoint: 'base' });
   const camel = (name) => name.replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
   const kebab = (name) => name.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`);
@@ -985,7 +995,8 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   }, [height, avail, room, cw, device, doc, layoutW]);
   const fitScale = fit;
   // The white page fills the whole height of the window area; the section itself keeps its own height at the top.
-  const frameHeight = room > 0 ? Math.max(height, Math.floor(room / fitScale)) : height;
+  // The editing canvas normally stretches the section to fill the window. Once the owner picks a height in Design, the section is shown at exactly that height instead.
+  const frameHeight = room > 0 && !heightChosen ? Math.max(height, Math.floor(room / fitScale)) : height;
   useEffect(() => { if (ready) toFrame({ type: 'sec-fill', height: frameHeight }); }, [ready, frameHeight, doc]);
   // The side panel opens only with its button: opening it on a click would narrow the canvas, the section would reflow under the
   // pointer, and the next drag would grab a different element than the one that was clicked.
@@ -1208,29 +1219,24 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       <style>{'@keyframes studio-panel-in{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}@keyframes studio-drawer-out{from{opacity:.7;transform:translateX(-320px)}to{opacity:1;transform:none}}.studio-drawer{animation:studio-panel-in 180ms ease-out}.studio-drawer-close{animation:studio-panel-away 300ms ease-in forwards}@keyframes studio-panel-away{from{opacity:1;transform:none}to{opacity:0;transform:translateX(24px)}}@keyframes studio-drawer-back{from{opacity:1;transform:none}to{opacity:.7;transform:translateX(-320px)}}@media(min-width:768px){.studio-drawer{animation:studio-drawer-out 700ms cubic-bezier(.25,.1,.25,1)}.studio-drawer-close{animation:studio-drawer-back 600ms cubic-bezier(.25,.1,.25,1) forwards}}'}</style>
       <div className={`pointer-events-none relative h-full max-h-[90vh] w-full transition-transform duration-700 ${showPanel && !panelClosing ? 'md:max-w-[min(940px,calc(100vw-420px))] md:-translate-x-[160px]' : 'max-w-[1200px]'}`}>
       <div className="pointer-events-auto relative z-10 flex h-full w-full flex-col overflow-hidden rounded-xl bg-[#FBF9F4] shadow-[0_28px_90px_rgba(0,0,0,0.38)] ring-1 ring-black/10">
-        <div className={`flex flex-nowrap items-center gap-2 border-b ${line} bg-white px-3 py-1.5 [&>*]:shrink-0`}>
+        <div className={`flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b ${line} bg-white px-3 py-1.5 [&>*]:shrink-0`}>
           <div className="!shrink min-w-0 flex-1 basis-0">
             <h3 className={`truncate text-sm font-semibold ${ink}`}>{title}</h3>
             <p className={`truncate text-[11px] ${muted}`}>{applying ? 'The AI is changing this section. The rest of the page is not touched.' : groupCount > 1 ? `${groupCount} elements selected. Drag a box to resize them together, or drag one of them to move them all.` : null}</p>
           </div>
           {onSwitch && sections.length > 1 ? (
-            <label className="flex items-center gap-1.5">
-                            <select aria-label="Edit another section" value={match ? match.number - 1 : ''} disabled={busyAny || switching || dirty} title={dirty ? 'Save or cancel your changes before opening another section' : 'Open another section of this page here'}
-                onChange={(event) => switchTo(Number(event.target.value))} className={`max-w-[9.5rem] rounded-md border ${line} bg-white px-2 py-1 text-xs ${ink} disabled:opacity-50`}>
-                {!match ? <option value="">Choose…</option> : null}
-                {sections.map((item, index) => <option key={item.id} value={index}>{`${pad(index + 1)} · ${item.name}`}</option>)}
-              </select>
+            <div className="flex items-center gap-1.5">
+              <Dropdown compact label="Edit another section" className="w-[9.5rem]" menuWidth={300} menuZ={120}
+                disabled={busyAny || switching || dirty} title={dirty ? 'Save or cancel your changes before opening another section' : 'Open another section of this page here'}
+                value={match ? match.number - 1 : ''} placeholder="Choose…" onChange={(value) => switchTo(Number(value))}
+                options={sections.map((item, index) => ({ value: index, label: `${pad(index + 1)} · ${item.name}` }))} />
               {switching ? <Spinner className="h-3 w-3" /> : null}
-            </label>
+            </div>
           ) : null}
           <div role="group" aria-label="Preview width" className={`flex overflow-hidden rounded-md border ${line} text-[11px]`}>
             {[['desktop', 'Desktop'], ['tablet', 'Tablet'], ['mobile', 'Mobile']].map(([key, label]) => (
               <button key={key} type="button" onClick={() => changeDevice(key)} disabled={busyAny} aria-pressed={device === key} className={`px-2.5 py-1 ${device === key ? 'bg-[#5E7B5F] text-white' : `bg-white ${muted} hover:bg-[#EFEBE1]`}`}>{label}</button>
             ))}
-          </div>
-          <div className="flex items-center gap-0.5">
-            <button type="button" onClick={undo} disabled={!canUndo || busyAny} aria-label="Undo" title="Undo (Ctrl/Cmd+Z)" className={`rounded p-1.5 ${muted} hover:bg-[#EAE5D9] disabled:opacity-40`}><Undo2 className="h-4 w-4" /></button>
-            <button type="button" onClick={redo} disabled={!canRedo || busyAny} aria-label="Redo" title="Redo (Ctrl/Cmd+Shift+Z)" className={`rounded p-1.5 ${muted} hover:bg-[#EAE5D9] disabled:opacity-40`}><Redo2 className="h-4 w-4" /></button>
           </div>
           <div className="flex items-center gap-1">
             <GridMenu grid={grid} onChange={setGrid} />
@@ -1244,6 +1250,11 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
               </div>
             ) : null}
           </div>
+          {match?.item?.id && (match.item.kind === 'section' || match.item.kind === 'component') ? (
+            <button type="button" disabled={busyAny || layoutSwitching} title="Change this section's layout using its own pictures and texts"
+              onClick={() => { if (hasPending) { store.flash('error', 'Save or discard your other edits first, then change the layout.'); return; } setLayoutOpen(true); }}
+              className={`inline-flex items-center gap-1 rounded-md border ${line} bg-white px-2 py-1.5 text-xs font-medium ${ink} hover:bg-[#EFEBE1] disabled:opacity-40`}><LayoutTemplate className="h-3.5 w-3.5" aria-hidden="true" />Layout</button>
+          ) : null}
           <div className="flex items-center gap-1">
             <button type="button" onClick={() => insertNew('text')} disabled={busyAny} title="Add a text below the selected element, or inside the selected container" className={`inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium ${ink} hover:bg-[#EAE5D9] disabled:opacity-40`}><Type className="h-4 w-4" />Text</button>
             <button type="button" onClick={() => setInsertPicker(true)} disabled={busyAny} title="Add a picture next to the selected element, or inside the selected container" className={`inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium ${ink} hover:bg-[#EAE5D9] disabled:opacity-40`}><ImagePlus className="h-4 w-4" />Image</button>
@@ -1345,9 +1356,20 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
         <button type="button" onClick={closePanel} aria-label="Close the side panel" className={`absolute right-2.5 top-2.5 z-30 rounded-md p-1.5 ${muted} hover:bg-[#EAE5D9]`}><X className="h-4 w-4" /></button>
         <SectionInspector scope={editScope} onScope={(next) => { if (next === 'all') setScopeAsk({ pages: (caps?.instance?.shared?.pages || []).map((item) => item.name), component: caps?.instance?.shared?.component || '' }); else setEditScope('instance'); }} tab={tab} onTab={setTab} aiPanel={aiPanel} backgroundRow={bgRow} items={items} caps={caps} capsLoading={capsLoading} busy={busyAny} onStyle={onStyle} onText={onText} onAttr={onAttr} onSelect={onSelect}
           onMove={actions.onMove} onDelete={actions.onDelete} onDuplicate={actions.onDuplicate} onReplaceImage={replaceImage}
+          design={{ root: sectionRoot, device, onRootStyle, groupState, onGroupStyle, onHeightChosen: setHeightChosen, imageLayout: match?.item?.imageLayout || null, pictureCount: match?.item?.pictureCount || 0, imageLayoutBusy: layoutSwitching,
+            onOpenLayouts: match?.item?.id && (match.item.kind === 'section' || match.item.kind === 'component') ? () => { if (hasPending) { store.flash('error', 'Save or discard your other edits first, then change the layout.'); return; } setLayoutOpen(true); } : null,
+            onChangeImageLayout: async (layoutId, convert = false) => {
+              if (hasPending) { store.flash('error', 'Save or discard your other edits first, then change the layout.'); return; }
+              if (!match?.item?.id) return;
+              setLayoutSwitching(true);
+              const ok = await store.changeImageLayout(match.item.id, layoutId, convert);
+              setLayoutSwitching(false);
+              if (ok) onClose();
+            } }}
           alignment={{ onLayout: (message) => post({ type: 'sec-layout', ...message }), onDistribute: (axis) => post({ type: 'sec-distribute', axis }), grouped: groupCount, root: sectionRoot, device, overrides, onStyle, onRootStyle, onRootManaged, onReset: resetOverride, onResetAll: resetAllOverrides }} />
         </aside> : null}
       </div>
+      <SectionLayoutModal zClass="z-[90]" open={layoutOpen && Boolean(match?.item)} section={match?.item || null} onClose={() => setLayoutOpen(false)} onApplied={() => onClose()} />
       <ConfirmModal open={Boolean(sharedAsk)} zClass="z-[90]" title={sharedAsk?.files?.[0]?.allItems ? 'This can only be done for all instances' : 'This changes the shared component'} confirmLabel={sharedAsk?.files?.[0]?.allItems ? 'Change all instances' : 'Change all instances'} danger
         message={sharedAsk ? (sharedAsk.files?.[0]?.allItems ? sharedAsk.files[0].message : `${(sharedAsk.files || []).map((item) => (item.usedBy?.length ? `${item.file} is also used by ${item.usedBy.join(', ')}` : `${item.file} is part of the site layout`)).join('. ')}. Changing it changes it in all of them, not only in this section.`) : ''}
         onConfirm={() => { const retry = sharedAsk?.retry; setSharedAsk(null); retry?.(); }} onClose={() => setSharedAsk(null)} />

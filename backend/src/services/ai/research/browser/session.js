@@ -17,9 +17,11 @@ const { autoScroll, extractInPage } = require('./pageExtractor');
 const int = (value, fallback) => { const n = Number.parseInt(value, 10); return Number.isFinite(n) && n > 0 ? n : fallback; };
 const flag = (value, fallback) => (value === undefined || value === '' ? fallback : String(value).toLowerCase() === 'true');
 
+// The page budget has its own setting: RESEARCH_MAX_PAGES (often 6) belongs to the older subject-research worker (webResearch.js), and
+// reading it here capped the browser agent at 6 pages while its instructions ask for 8-12.
 function researchLimits(env = process.env, overrides = {}) {
   return {
-    maxIterations: int(env.RESEARCH_MAX_ITERATIONS, 28), maxPages: int(env.RESEARCH_MAX_PAGES, 20), maxSearches: int(env.RESEARCH_MAX_SEARCHES, 14),
+    maxIterations: int(env.RESEARCH_MAX_ITERATIONS, 28), maxPages: int(env.BROWSER_RESEARCH_MAX_PAGES, 20), maxSearches: int(env.RESEARCH_MAX_SEARCHES, 14),
     maxImageSearches: int(env.RESEARCH_MAX_IMAGE_SEARCHES, 6), maxImageInspections: int(env.RESEARCH_MAX_IMAGE_INSPECTIONS, 40), maxSelectedImages: int(env.RESEARCH_MAX_SELECTED_IMAGES, 14),
     pageTimeoutMs: int(env.RESEARCH_PAGE_TIMEOUT_MS, 25000), totalTimeoutMs: int(env.RESEARCH_TOTAL_TIMEOUT_MS, 8 * 60 * 1000),
     retries: Math.min(3, int(env.RESEARCH_RETRIES, 1)), hostDelayMs: int(env.RESEARCH_HOST_DELAY_MS, 400), toolResultChars: int(env.RESEARCH_TOOL_RESULT_CHARS, 7000),
@@ -36,6 +38,8 @@ const normalize = (value) => {
     return url.href.replace(/\/$/, '');
   } catch { return String(value || ''); }
 };
+
+const { readPdfText, isPdfUrl, isPdfBytes } = require('./pdfReader');
 
 class ResearchError extends Error {
   constructor(message, code, { retryable = false } = {}) { super(message); this.name = 'ResearchError'; this.code = code; this.retryable = retryable; }
@@ -167,7 +171,15 @@ class ResearchSession {
     for (let attempt = 0; attempt <= this.limits.retries; attempt += 1) {
       try {
         await this.politeness(url);
-        const record = await this.withPage((page) => this.readPage(page, url));
+        // A PDF is read as a document (its text layer), not rendered: by its address, or when the browser turns the page into a download.
+        let record;
+        if (isPdfUrl(url)) record = await this.readPdf(url);
+        else {
+          try { record = await this.withPage((page) => this.readPage(page, url)); } catch (error) {
+            if (!/Download is starting|net::ERR_ABORTED/i.test(error?.message || '')) throw error;
+            try { record = await this.readPdf(url); } catch (pdfError) { if (pdfError?.code === 'NOT_A_DOCUMENT') throw error; throw pdfError; }
+          }
+        }
         if (record.blocked) { this.counters.blocked += 1; this.failures.push({ url, reason: record.blockReason }); throw new ResearchError(record.blockReason, 'BLOCKED'); }
         this.counters.pages += 1;
         record.via = via;
@@ -205,6 +217,45 @@ class ResearchSession {
     const blocked = looksBlocked({ title: data.title, text: data.text, status });
     if (status >= 400 && !blocked.blocked) throw new ResearchError(`The page answered HTTP ${status}.`, 'HTTP_ERROR');
     return { url, finalUrl, status, fetchedAt: new Date().toISOString(), ...data, blocked: blocked.blocked, blockReason: blocked.reason };
+  }
+
+  /**
+   * A PDF read as text: fetched over the public-network rule (every redirect hop checked, robots.txt for the final address), size-limited,
+   * and returned as a page record (kind 'pdf') whose text, headings and tables are what the document's text layer says.
+   */
+  async readPdf(url) {
+    const maxBytes = Number.parseInt(this.env.RESEARCH_PDF_MAX_BYTES, 10) || 15 * 1024 * 1024;
+    let current = url;
+    let response = null;
+    for (let hop = 0; hop < 5; hop += 1) {
+      await this.assertPublic(current);
+      response = await fetch(current, { redirect: 'manual', headers: { 'user-agent': UA, accept: 'application/pdf,*/*;q=0.5' }, signal: this.signal ? AbortSignal.any([this.signal, AbortSignal.timeout(this.limits.pageTimeoutMs)]) : AbortSignal.timeout(this.limits.pageTimeoutMs) });
+      if (response.status >= 300 && response.status < 400 && response.headers.get('location')) { current = new URL(response.headers.get('location'), current).href; response = null; continue; }
+      break;
+    }
+    if (!response) throw new ResearchError('The document redirected too many times.', 'LOAD_FAILED');
+    if (normalize(current) !== normalize(url) && !(await this.robots.allowed(current))) throw new ResearchError('The document redirected to an address that robots.txt does not allow.', 'ROBOTS');
+    if (!response.ok) throw new ResearchError(`The document answered HTTP ${response.status}.`, 'HTTP_ERROR');
+    const declared = Number.parseInt(response.headers.get('content-length'), 10);
+    if (declared > maxBytes) throw new ResearchError(`The document is too large to read (${Math.round(declared / 1048576)} MB; the limit is ${Math.round(maxBytes / 1048576)} MB).`, 'TOO_LARGE');
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > maxBytes) throw new ResearchError(`The document is too large to read (over ${Math.round(maxBytes / 1048576)} MB).`, 'TOO_LARGE');
+      chunks.push(chunk);
+    }
+    const buffer = Buffer.concat(chunks);
+    if (!isPdfBytes(buffer)) throw new ResearchError('The address did not return a PDF document.', 'NOT_A_DOCUMENT');
+    let doc;
+    try { doc = await readPdfText(buffer, { maxPages: Number.parseInt(this.env.RESEARCH_PDF_MAX_PAGES, 10) || 40, signal: this.signal }); } catch (error) { throw new ResearchError(`The document could not be read: ${error.message}.`, 'UNREADABLE'); }
+    const name = decodeURIComponent((() => { try { return new URL(current).pathname.split('/').pop(); } catch { return ''; } })());
+    return {
+      url, finalUrl: current, status: response.status, fetchedAt: new Date().toISOString(), kind: 'pdf',
+      title: doc.title || name || 'PDF document', description: `PDF document, ${doc.pageCount} page(s)${doc.pagesRead < doc.pageCount ? `, the first ${doc.pagesRead} read` : ''}${doc.scanned ? '; it has little or no text layer (a scan), so its contents cannot be read as text' : ''}`,
+      siteName: '', canonical: '', lang: '', headings: doc.headings, paragraphs: [], text: doc.text, tables: doc.tables, links: [], contacts: { emails: doc.emails, phones: [] },
+      images: [], structured: [], nextUrl: null, pageLinks: [], licenseHint: '', copyright: '', blocked: false, blockReason: '', document: { pages: doc.pageCount, pagesRead: doc.pagesRead, scanned: doc.scanned }
+    };
   }
 
   /** Screenshot of a page (viewport JPEG) for the design step. Same checks as any page. */

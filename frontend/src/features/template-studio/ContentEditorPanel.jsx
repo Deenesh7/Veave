@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { ImagePlus, Sparkles, X, ChevronsLeft, ChevronsRight, ChevronLeft, ChevronRight, Pencil, Check, RotateCcw, LayoutList, ArrowRight, Type, Loader2, Trash2, Eye, EyeOff, Plus, FileText, Presentation, Image as ImageLucide, Globe, ScanLine } from 'lucide-react';
 import { useTemplateStudioStore, MEDIA_TYPES, DOCUMENT_TYPES, SCAN_TYPES, CONTENT_MIN, CONTENT_MAX, readUi, writeUi } from '../../store/templateStudioStore';
 import { FAILURE_TITLES } from '../../store/generationJobStore';
@@ -12,6 +12,7 @@ import DocumentPanel from './DocumentPanel';
 import { sectionOutline } from './sectionOutline';
 import { calmMessage, templateSiteService } from '../../services/templateSiteService';
 import { parseYouTubeUrl, pagePhotos, numberPrefix, expandSectionNumbers, tickedNumbers, tickedIds, withContextWithin, resolveBusySections } from './panelLogic';
+const SectionLibrary = lazy(() => import('./SectionLibrary'));
 
 const STEP = { queued: 'Waiting to start', processing: 'Writing the page', validating: 'Building the site and testing every page', repairing: 'Fixing a problem the checks found', committing: 'Saving the new version', completed: 'Saved', failed: 'Failed', cancelled: 'Cancelled' };
 const TERMINAL = ['completed', 'failed', 'cancelled'];
@@ -190,6 +191,15 @@ export default function ContentEditorPanel({ className = '' }) {
   };
 
   const [removing, setRemoving] = useState(null); // the section waiting for the owner's OK
+  const [layoutPicker, setLayoutPicker] = useState(null); // { mode: 'add' | 'change', section? } while the layout library is open
+  const [layoutBusy, setLayoutBusy] = useState(null);
+  const pickLayout = async (gid, ai = false) => {
+    if (!layoutPicker || layoutBusy) return;
+    setLayoutBusy(gid);
+    const ok = layoutPicker.mode === 'change' ? await store.changeImageLayout(layoutPicker.section.id, gid.replace(/^images\//, '')) : await store.addLibrarySection(gid, layoutPicker.afterId || null, ai);
+    setLayoutBusy(null);
+    if (ok) setLayoutPicker(null);
+  };
   // Sections hidden from the preview with the eye button (a view-only switch; the page itself is not changed).
   const [hiddenIds, setHiddenIds] = useState([]);
   const resetKey = useTemplateStudioStore((state) => state.previewKey);
@@ -645,6 +655,9 @@ export default function ContentEditorPanel({ className = '' }) {
                 {expanded ? 'Show fewer sections' : `Show ${hiddenCount} more ${hiddenCount === 1 ? 'section' : 'sections'}`}
               </button>
             ) : null}
+            {!isLoadingSections && !sectionsFailed && sections.length > 0 ? (
+              <button type="button" disabled={running} onClick={() => setLayoutPicker({ mode: 'add', afterId: sections.some((sec) => sec.id === navActiveId) ? navActiveId : null })} className={`mt-2 flex w-full items-center justify-center gap-1.5 rounded-md border border-dashed ${line} px-3 py-2 text-xs font-medium ${ink} hover:border-[#5E7B5F]/60 hover:bg-[#FDFCF9] disabled:opacity-50`}><Plus className="h-3.5 w-3.5" />{sections.some((sec) => sec.id === navActiveId) ? `Add a section below ${String(sections.findIndex((sec) => sec.id === navActiveId) + 1).padStart(2, '0')}` : 'Add a section'}</button>
+            ) : null}
             {isLoadingSections || sectionsFailed || sections.length > 0 ? null : (
               <p className={`rounded-md border border-dashed ${line} p-3 text-center text-xs ${muted}`}>
                 No separate sections were found on this page. It renders as one layout, and the AI instruction below still applies to the whole page.
@@ -833,6 +846,7 @@ export default function ContentEditorPanel({ className = '' }) {
         onKeyDown={(event) => { if (event.key === 'ArrowLeft') setContentWidth(contentWidth - 20); if (event.key === 'ArrowRight') setContentWidth(contentWidth + 20); }}
         className={`absolute inset-y-0 -right-1 z-10 hidden w-2 cursor-col-resize lg:block ${resizing ? 'bg-[#5E7B5F]/40' : 'hover:bg-[#5E7B5F]/30 focus:bg-[#5E7B5F]/30'}`} />
     </section>
+    {layoutPicker ? <Suspense fallback={null}><SectionLibrary open mode={layoutPicker.mode} current={layoutPicker.section?.imageLayout || null} busyId={layoutBusy} onPick={pickLayout} onClose={() => setLayoutPicker(null)} /></Suspense> : null}
     <ConfirmModal open={Boolean(removing)} danger title="Remove this section?" confirmLabel="Remove section" onClose={() => setRemoving(null)} onConfirm={confirmRemove}
       message={<><span className="block rounded-md border border-[#E2DCCF] bg-white px-3 py-2 font-medium">{removing?.name}</span><span className={`mt-3 block ${muted}`}>It disappears from this page right away. Nothing else on the page changes, and no AI or credits are used.</span></>} />
     </>

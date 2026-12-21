@@ -131,6 +131,37 @@ function classify(claim, section = 'other') {
   return { type: SECTION_TYPE[section] || 'other', metric };
 }
 
+/**
+ * The items of a list written into one field of a typed record ("Division of A; Division of B; Division of C"): split at semicolons,
+ * vertical bars or line breaks (never at commas, which names contain), two or more, each item's words all in the finding's verified
+ * claim and quote. Anything else: no items.
+ */
+function typedListItems(entry, fact) {
+  const fields = entry?.fields || {};
+  const value = ['name', 'title', 'label', 'heading'].map((key) => fields[key]).find((item) => typeof item === 'string' && item) || Object.values(fields).find((item) => typeof item === 'string' && /;|\|/.test(item));
+  if (typeof value !== 'string' || !/;|\||\n/.test(value)) return [];
+  const parts = value.split(/\s*(?:;|\||\n)\s*/).map((part) => clean(part, 160).replace(/^(?:and|or)\s+/i, '').replace(/[.,]+$/, '')).filter((part) => part.length >= 2);
+  const haystack = ` ${squash(`${fact.claim} ${fact.quote || ''}`)} `;
+  const grounded = parts.filter((part) => { const words = squash(part).split(' ').filter((word) => word.length >= 2); return words.length && words.every((word) => haystack.includes(` ${word} `) || haystack.includes(word)); });
+  const unique = grounded.filter((part, index) => grounded.findIndex((other) => squash(other) === squash(part)) === index);
+  // Navigation and interface labels ("Research Highlights; Featured Research; About Us") are not records; a list mostly of them is not split.
+  // Semicolons and bars are list separators (names hold commas, not semicolons): two items are already a list.
+  const meaningful = require('./listItems').meaningfulItems(unique);
+  if (meaningful.items.length < 2) return unique.length >= 2 ? Object.assign([], { navigation: true }) : [];
+  // Things have names: a capital, a figure or an acronym ("Biological Sciences", "M.Tech", "Rs. 800"). Phrases of a sentence the model cut at
+  // semicolons ("promotion of innovation; world-class education") are not separate things: such a field is not split.
+  const nameLike = (part) => /^[\p{Lu}\p{N}]/u.test(part) || /\b[A-Z][A-Za-z.]*[A-Z]|\d/.test(part);
+  if (meaningful.items.filter(nameLike).length < Math.ceil(meaningful.items.length * 0.6)) return [];
+  return meaningful.items.length >= Math.ceil(parts.length * 0.6) ? meaningful.items.slice(0, 60) : [];
+}
+
+/** The record type of the items of a list, from the finding's topic: "academic_programmes" -> "academic_programme". */
+const listType = (section) => {
+  const slug = String(section || '').toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+  if (!slug || slug === 'other') return 'item';
+  return slug.replace(/ies$/, 'y').replace(/(?<!s)s$/, '').slice(0, 30) || 'item';
+};
+
 const yearOf = (text) => (/\b(19\d\d|20\d\d)\b/.exec(String(text || '')) || [])[1] || '';
 
 function fieldsFor(type, claim, hints = {}) {
@@ -167,6 +198,8 @@ const titleOf = (record) => {
 
 function mergeKey(record) {
   const f = record.fields;
+  // An item of a list is the same thing whatever type each finding's typing gave it ("division" / "academic_unit": Biological Sciences).
+  if (record.derivedFrom === 'list') return `listitem:${squash(record.title).slice(0, 90)}`;
   switch (record.type) {
     case 'person': return `person:${squash(stripHonorific(f.name)).split(' ').filter((token) => token.length > 1).sort().join(' ')}`;
     case 'metric': return `metric:${squash(`${f.label} ${f.qualifier || ''}`)}`;
@@ -183,29 +216,89 @@ function buildKnowledgeBase({ research, orgTokens = [], typed = {} } = {}) {
   const tierByUrl = new Map((research?.sources || []).map((source) => [source.url, source.tier]));
   const records = [];
   const dropped = [];
-  for (const fact of facts) {
-    const explicit = fact.entity?.type ? fact.entity : (typed[fact.id]?.type ? typed[fact.id] : null);
+  /** One record from one verified fact; `explicit` is a typing of the agent or the model, `list` marks an item of a list the fact states. */
+  const recordOf = (fact, explicit, origin, list = null) => {
     const guess = explicit ? { type: explicit.type } : classify(fact.claim, fact.section);
     const type = explicit ? explicit.type : guess.type;
-    const base = fieldsFor(type, fact.claim, { person: guess.person || parsePerson(fact.claim), metric: guess.metric || parseMetric(fact.claim) });
+    const base = list ? {} : fieldsFor(type, fact.claim, { person: guess.person || parsePerson(fact.claim), metric: guess.metric || parseMetric(fact.claim) });
     const fields = { ...base, ...Object.fromEntries(Object.entries(explicit?.fields || {}).filter(([, value]) => value !== '' && value !== null && value !== undefined)) };
     const tier = tierByUrl.get(fact.sourceUrl) || tierOf(fact.sourceUrl);
     const record = {
       id: '', type, topic: fact.section, fields, summary: clean(fact.claim, 500), quote: clean(fact.quote, 300), context: clean(fact.quote, 300),
       relations: (explicit?.relations || []).slice(0, 6), sources: [fact.sourceUrl].filter(Boolean), tiers: [tier], official: ['official', 'government', 'academic'].includes(tier),
       retrievedAt: fact.retrievedAt || '', lastVerified: fact.retrievedAt || '', publishedAt: clean(fields.publishedAt || fields.date || '', 40), asOf: fields.asOf || fields.year || '',
-      corroborated: (fact.corroboratedBy || []).length > 0, factIds: [fact.id], origin: fact.entity?.type ? 'agent' : (typed[fact.id]?.type ? 'model' : 'rules')
+      corroborated: (fact.corroboratedBy || []).length > 0, factIds: [fact.id], origin,
+      // An item of a list keeps its parent finding: it is exactly as verified as that finding (same page, same quote), never more.
+      ...(list ? { parentFactId: fact.id, listGroup: fact.id, listIndex: list.index, listSize: list.size, derivedFrom: 'list' } : {})
     };
     if (type === 'metric' || fields.value !== undefined) {
       const value = Number(String(fields.value).replace(/,/g, ''));
-      if (!Number.isFinite(value) || (type === 'metric' && !fields.label)) { dropped.push({ claim: record.summary, reason: 'a figure without a number or label' }); continue; }
+      if (!Number.isFinite(value) || (type === 'metric' && !fields.label)) { dropped.push({ claim: record.summary, reason: 'a figure without a number or label' }); return null; }
       fields.value = value;
     }
-    if (type === 'person' && (!fields.name || stripHonorific(fields.name).replace(/[^A-Za-z]/g, '').length < 4)) { dropped.push({ claim: record.summary, reason: 'a person without a name' }); continue; }
-    if (!record.sources.length) { dropped.push({ claim: record.summary, reason: 'no source' }); continue; }
+    if (type === 'person' && (!fields.name || stripHonorific(fields.name).replace(/[^A-Za-z]/g, '').length < 4)) { dropped.push({ claim: record.summary, reason: 'a person without a name' }); return null; }
+    // A person (of any typing: person, leader, faculty_member ...) states its role kind and whether it holds it now, from the finding's own
+    // words: a founder or a former head is never presented as the current one.
+    if (!list && fields.name && (type === 'person' || fields.designation || fields.role || fields.position)) {
+      const person = require('./people').classifyPerson({ claim: fact.claim, fields });
+      if (person && (type === 'person' || person.roleKind !== 'other')) { fields.roleKind = person.roleKind; fields.tenure = person.tenure; record.personEvidence = person.evidence; }
+    }
+    if (!record.sources.length) { dropped.push({ claim: record.summary, reason: 'no source' }); return null; }
     record.title = titleOf(record);
-    if (!record.title) { dropped.push({ claim: record.summary, reason: 'no title' }); continue; }
-    records.push(record);
+    if (!record.title) { dropped.push({ claim: record.summary, reason: 'no title' }); return null; }
+    return record;
+  };
+  for (const fact of facts) {
+    // Every typing the model gave this fact (a fact can state several things), unless the agent typed it itself.
+    const modelTypes = fact.entity?.type ? [] : [].concat(typed[fact.id] || []).filter((entry) => entry?.type);
+    const explicit = fact.entity?.type ? fact.entity : (modelTypes[0] || null);
+    const origin = fact.entity?.type ? 'agent' : (modelTypes.length ? 'model' : 'rules');
+    let items = Array.isArray(fact.listItems) ? fact.listItems.filter(Boolean) : [];
+    // The model (or the agent) may also have written a list into ONE field ("Division of A; Division of B; ..."): the same items, each grounded
+    // in the finding's own verified words, become records too.
+    let listEntry = null;
+    let navigation = Boolean(fact.navigationList);
+    if (items.length < 2) {
+      for (const entry of [...(fact.entity?.type ? [fact.entity] : []), ...modelTypes]) {
+        const parts = typedListItems(entry, fact);
+        if (parts.navigation) { navigation = true; continue; }
+        if (parts.length >= 2) { items = parts; listEntry = entry; break; }
+      }
+    }
+    if (navigation && items.length < 2) {
+      // A menu copied into a sentence ("its research section lists Research Highlights, Featured Research ..."): kept as what it is, an
+      // overview of the site, never as programmes, divisions, people or achievements.
+      dropped.push({ claim: clean(fact.claim, 200), reason: 'navigation labels, not records of their own' });
+      const record = recordOf(fact, { type: 'overview', fields: { topic: fact.section || 'site' } }, 'rules');
+      if (record) records.push(record);
+      continue;
+    }
+    if (items.length >= 2) {
+      // A list: one record per item the page shows. An item the model typed keeps the model's fields; the others are named by the page's words.
+      const named = (entry) => squash(primaryTitle({ fields: entry.fields || {}, summary: '' }));
+      const itemType = listEntry?.type || modelTypes.find((entry) => entry.type !== 'overview')?.type || (explicit && !['metric', 'person', 'overview', 'other', 'milestone'].includes(explicit.type) ? explicit.type : '') || listType(fact.section);
+      const used = new Set(listEntry ? [listEntry] : []);
+      items.forEach((item, index) => {
+        const match = modelTypes.find((entry) => !used.has(entry) && entry.type !== 'overview' && named(entry) === squash(item));
+        if (match) used.add(match);
+        const typing = match ? { ...match, fields: { name: item, ...match.fields } } : { type: itemType, fields: { name: item }, relations: listEntry?.relations || [] };
+        const record = recordOf(fact, typing, origin === 'rules' ? 'list' : origin, { index, size: items.length });
+        if (record) records.push(record);
+      });
+      // What else the model found in the same fact (a thing that is not one of the items) is kept too.
+      for (const entry of modelTypes.filter((entry) => !used.has(entry) && entry.type !== 'overview' && !items.some((item) => squash(item) === named(entry)))) {
+        const record = recordOf(fact, entry, 'model');
+        if (record) records.push(record);
+      }
+      continue;
+    }
+    if (modelTypes.length > 1) {
+      // Several things in one fact, as the model typed them: one record each (the first used to be the only one kept).
+      for (const entry of modelTypes) { const record = recordOf(fact, entry, 'model'); if (record) records.push(record); }
+      continue;
+    }
+    const record = recordOf(fact, explicit, origin);
+    if (record) records.push(record);
   }
 
   // Merge duplicates; a metric whose value differs between sources is a conflict.
@@ -304,7 +397,7 @@ function groundFields(fields, text) {
 
 /**
  * Types the verified findings that the research agent did not type itself, with a model, into records of whatever kinds they are.
- * @returns { [factId]: { type, fields, relations } } (empty without a model; the cue rules then type the findings)
+ * @returns { [factId]: [{ type, fields, relations }, ...] } (every thing the fact states; empty without a model: the cue rules then type the findings)
  */
 async function extractTypes({ research, ask, batch = 30, maxBatches = 4, signal } = {}) {
   const facts = (research?.verifiedFacts || []).filter((fact) => !fact.entity?.type);
@@ -322,11 +415,13 @@ async function extractTypes({ research, ask, batch = 30, maxBatches = 4, signal 
     for (const item of Array.isArray(parsed?.records) ? parsed.records : []) {
       const fact = byId.get(String(item?.fact));
       const type = String(item?.type || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-      if (!fact || !/^[a-z][a-z0-9_]{1,30}$/.test(type) || typed[fact.id]) continue;
+      if (!fact || !/^[a-z][a-z0-9_]{1,30}$/.test(type) || (typed[fact.id] || []).length >= 60) continue;
       const fields = groundFields(item.fields, `${fact.claim} ${fact.quote || ''}`);
       const relations = (Array.isArray(item.relations) ? item.relations : []).slice(0, 6).map((relation) => ({ type: clean(relation?.type, 40), target: clean(relation?.target, 120) })).filter((relation) => relation.type && relation.target && norm(`${fact.claim} ${fact.quote || ''}`).includes(norm(relation.target).split(' ')[0] || '\u0000'));
       if (type !== 'overview' && !Object.keys(fields).length) continue;
-      typed[fact.id] = { type, fields, relations };
+      // A fact can state several things ("two things in one finding are two records"): every one is kept, duplicates aside.
+      const list = typed[fact.id] || (typed[fact.id] = []);
+      if (!list.some((entry) => entry.type === type && JSON.stringify(entry.fields) === JSON.stringify(fields))) list.push({ type, fields, relations });
     }
   }
   return typed;

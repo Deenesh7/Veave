@@ -38,7 +38,7 @@ export function alignmentStyles(element, axis, index) {
   return null;
 }
 
-function Segmented({ options, value, onChange, disabled }) {
+export function Segmented({ options, value, onChange, disabled }) {
   return (
     <div className="flex overflow-hidden rounded-md border border-zinc-200 bg-zinc-50 p-0.5">
       {options.map((option) => (
@@ -51,7 +51,7 @@ function Segmented({ options, value, onChange, disabled }) {
   );
 }
 
-function Slider({ label, value, min = 0, max = 200, step = 1, onChange, disabled }) {
+export function Slider({ label, value, min = 0, max = 200, step = 1, onChange, disabled }) {
   const [local, setLocal] = useState(value);
   useEffect(() => { setLocal(value); }, [value]);
   return (
@@ -88,7 +88,7 @@ function Select({ label, value, options, onChange, disabled }) {
   );
 }
 
-function Block({ title, children }) {
+export function Block({ title, children }) {
   return (
     <section className="space-y-2.5 border-b border-zinc-100 px-4 py-3">
       <h5 className={HEADINGS.section}>{title}</h5>

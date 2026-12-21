@@ -1264,6 +1264,8 @@ class JobManager {
             if (browserResearch.researchBlock) generationPrompt = `${generationPrompt}\n\n${browserResearch.researchBlock}`;
             // The researched copy, arranged into the pages of this organisation's website, with the source of every page.
             if (browserResearch.contentBlock) generationPrompt = `${generationPrompt}\n\n${browserResearch.contentBlock}`;
+            // The verified typed records (people, figures, courses ...), grouped by the research plan's categories, required ones first.
+            if (browserResearch.knowledgeBlock) generationPrompt = `${generationPrompt}\n\n${browserResearch.knowledgeBlock}`;
           }
           const researchRecord = browserResearchWorker.researchRecord(browserResearch);
           if (job.analysis) job.analysis.browserResearch = researchRecord;
@@ -3087,7 +3089,7 @@ class JobManager {
          // threshold), and the repair model is shown what the real page contains.
          ...(cloneCapture ? { visualAdvisory: true, visualThreshold: resolveCloneVisualThresholds().minimum, visualTarget: resolveCloneVisualThresholds().target,
            repairContext: (diagnostics) => buildCloneRepairContext(cloneCapture, clonePromptPages, diagnostics) } : {}),
-         completeness: enforceCompleteness ? { documentBound: Boolean(documentBuild), prompt, spec: job.analysis?.spec || null, prototypeBg: prototypeStyle?.tokens?.bg || null, entityAssets: entityAssetsLocal.length ? entityAssetsLocal : (entityImageReport?.assets || []), entityMissing: (entityImageReport?.missing || []).map((item) => item.name),
+         completeness: enforceCompleteness ? { researchCoverage: browserResearch?.knowledge && !isIncremental && String(process.env.RESEARCH_COVERAGE_REPAIR || 'false').toLowerCase() === 'true' ? { research: browserResearch.research, knowledge: browserResearch.knowledge } : null, documentBound: Boolean(documentBuild), prompt, spec: job.analysis?.spec || null, prototypeBg: prototypeStyle?.tokens?.bg || null, entityAssets: entityAssetsLocal.length ? entityAssetsLocal : (entityImageReport?.assets || []), entityMissing: (entityImageReport?.missing || []).map((item) => item.name),
            imageContext: (imageEligible || entityAssetsLocal.length) ? (() => {
              const assets = [...entityAssetsLocal, ...(imageDiscoveryReport?.assets || [])];
              const files = [...(entityLocal?.files || []), ...(imageDiscoveryReport?.files || []).filter((file) => file.path !== imageDiscovery.MANIFEST_PATH)];
@@ -3156,6 +3158,15 @@ class JobManager {
         for (const issue of report.issues.slice(0, 12)) logger.warn(`Job ${jobId} [CONTENT_VALIDATION] ${issue.severity} ${issue.kind}: ${issue.message}`);
         setStage('content_validation_completed', report.ok, report.ok ? `${report.stats.pages} page(s), ${report.stats.words} words checked against the research${report.stats.advisory ? `; ${report.stats.advisory} advisory note(s)` : ''}` : report.issues.filter((issue) => issue.severity === 'blocking').map((issue) => issue.message).join(' ').slice(0, 380));
         persistJob({ 'analysis.contentValidation': { ok: report.ok, issues: report.issues.slice(0, 40), stats: report.stats } });
+      }
+      if (browserResearch?.knowledge && !isIncremental && !degradedInfo) {
+        // Research coverage: which researched records and required categories really reached the website, and what was found but not used.
+        try {
+          const coverage = require('./research/traceability').auditCoverage({ files: updatedFiles, research: browserResearch.research, knowledge: browserResearch.knowledge });
+          logger.info(`Job ${jobId} [${browserResearch.research.researchId || 'research'}] [RESEARCH_COVERAGE] ${require('./research/traceability').describeAudit(coverage)}`);
+          if (coverage.foundNotUsed.length) logger.info(`Job ${jobId} [RESEARCH_COVERAGE] found but not used: ${coverage.foundNotUsed.slice(0, 12).map((item) => `${item.title} (${item.category})`).join('; ')}`);
+          persistJob({ 'analysis.researchCoverage': { researchId: browserResearch.research.researchId || '', ok: coverage.ok, recordsUsed: coverage.recordsUsed, recordsTotal: coverage.recordsTotal, requiredUnused: coverage.requiredUnused, categories: coverage.categories.map(({ unused, ...row }) => ({ ...row, unused: unused.slice(0, 10) })), foundNotUsed: coverage.foundNotUsed.slice(0, 40), repairEnabled: String(process.env.RESEARCH_COVERAGE_REPAIR || 'false').toLowerCase() === 'true' } });
+        } catch (error) { logger.warn(`Job ${jobId} research coverage audit skipped: ${error.message}`); }
       }
       if (isolatedAssets && !degradedInfo) {
         // Asset validation: every approved picture is a real, decodable file of the project, placed in the website; every picture path the code uses resolves.
