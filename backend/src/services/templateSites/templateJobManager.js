@@ -553,9 +553,13 @@ class TemplateJobManager {
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, limit);
     heartbeat.unref?.();
     timer.unref?.();
+    // The job's execution profile (every stage, model call and research call, attributed to the stage that made it) and its shared
+    // research context (what the picture stage and the page writer research together).
+    const profiler = require('../../utils/jobProfiler');
+    const profile = profiler.create(jobId);
     try {
       // Every OpenRouter call made while this job runs is recorded against the job's user.
-      await require('../../utils/aiContext').run({ userId: claimed.userId, projectId: claimed.projectId || null, feature: require('../ai/openrouterCallLog').featureForJob(claimed.type) }, async () => {
+      await require('../../utils/aiContext').run({ userId: claimed.userId, projectId: claimed.projectId || null, feature: require('../ai/openrouterCallLog').featureForJob(claimed.type), jobId, profile, jobResearch: {} }, async () => {
         if (claimed.pendingCommit) await this.finishCommit(claimed);
         else if (claimed.type === 'site-customize') await this.runCustomize(claimed, controller.signal);
         else await require('../../utils/modelScope').run(process.env.TEMPLATE_EDIT_MODEL, () => this.runRegenerate(claimed, controller.signal)); // the page and section editors use their own model
@@ -566,6 +570,12 @@ class TemplateJobManager {
       clearInterval(heartbeat);
       clearTimeout(timer);
       this.active.delete(jobId);
+      if (profile.stages.length || profile.calls.length) {
+        profile.endedAt = Date.now();
+        const summary = profiler.report(profile);
+        logger.info(`[JOB_PROFILE] ${profiler.format(summary)}`);
+        await TemplateGenerationJob.updateOne({ jobId }, { $set: { profile: summary } }).catch((error) => logger.warn(`The profile of job ${jobId} was not stored: ${error.message}`));
+      }
     }
   }
 
@@ -836,6 +846,7 @@ class TemplateJobManager {
     // What the instruction MEANS, read once for the whole job (with the page, the selection and the earlier turns); every later step works
     // from it. A request that cannot be acted on safely is asked about here, before any picture is made or any token is spent on the page.
     const nlu = await this.readInstruction({ job, site, pages, files, page, signal });
+    this.shareResearch({ job, site, files, nlu });
     // What the request requires is written down now, before anything runs: the end of the job is judged against it, not against "the AI answered".
     const requirements = require('./templateRequirements').extractRequirements({ instruction: job.instruction, intent: nlu?.intent || null });
     await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { requirements: requirements.requirements } }).catch(() => {});
@@ -936,7 +947,7 @@ class TemplateJobManager {
     let cardPictures = [];
     // Content from a document brings its own pictures: none are searched for or made on top of them.
     if (!adapted && !job.rewrite && !job.sourceDocument) {
-      let made = await this.makePagePictures({ job, site, files, page, photos, signal, nlu });
+      let made = await require('../../utils/jobProfiler').stage('image_selection', () => this.makePagePictures({ job, site, files, page, photos, signal, nlu }));
       await this.noteDriveLinks(job).catch((error) => logger.warn(`Website job ${job.jobId}: Drive link summary failed: ${error.message}`));
       if (made.length) ({ site, pages, files, template } = await this.context(job));
       // Card pictures (one per record of a data file) are set by code, exactly: the model never has to edit (or copy) the data file.
@@ -993,10 +1004,12 @@ class TemplateJobManager {
     let lastSignature = '';
     // The research of a try is kept for the next one: a retry never searches the web again for evidence the job already has.
     let priorResearch = null;
+    // The page a failed try wrote and what was still wrong with it: the next try repairs that page instead of writing it again.
+    let priorAttempt = null;
     for (let attemptNo = 1; attemptNo <= HEAL_TRIES; attemptNo += 1) {
       const attemptInstruction = (text) => (lastProblem ? `${text}\n\n(A previous try at this same instruction failed: ${lastProblem}. Take a different, simpler and safer way to make the same change: keep every import and component name valid, make sure every opening tag has its closing tag and the code builds. If the failure was a syntax or build error, return the complete file with "modify" instead of patches. If it was content of the old website, change exactly the file and text it names, or stop rendering that component on this page.)` : text);
       try {
-        result = await generator.regeneratePage({ template, page, pages, files, instruction: attemptInstruction(baseInstruction), sourceMaterial: sourceText, attachments: photos, deps: { ...this.deps, onResearchProgress, ...(priorResearch ? { priorResearch } : {}), onResearchResult: (found) => { priorResearch = found; }, onEvidence: (entry) => { this.recordEvidence(job, page, entry).catch(() => {}); } }, signal, onState: this.onState(job), onTiming: (entry) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $push: { callTimings: { $each: [entry], $slice: -40 } } }).catch(() => {}); }, siteContext: { ...siteContextFor(site, pages, [], { mode: (job.rewrite || adapted) ? 'website' : 'edit' }), pageLocked: Boolean(await siteService.allowedPageIds({ _id: job.userId }, site)) }, history, onIntent, onResearch, onTask, focusSource: job.focusSource || null, focusSection: job.focusSection || '', nlu: adapted ? null : nlu });
+        result = await require('../../utils/jobProfiler').attempt(attemptNo, async () => generator.regeneratePage({ template, page, pages, files, instruction: attemptInstruction(baseInstruction), sourceMaterial: sourceText, attachments: photos, deps: { ...this.deps, onResearchProgress, ...(priorResearch ? { priorResearch } : {}), ...(priorAttempt ? { priorAttempt } : {}), onResearchResult: (found) => { priorResearch = found; }, onEvidence: (entry) => { this.recordEvidence(job, page, entry).catch(() => {}); } }, signal, onState: this.onState(job), onTiming: (entry) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $push: { callTimings: { $each: [entry], $slice: -40 } } }).catch(() => {}); }, siteContext: { ...siteContextFor(site, pages, [], { mode: (job.rewrite || adapted) ? 'website' : 'edit' }), pageLocked: Boolean(await siteService.allowedPageIds({ _id: job.userId }, site)) }, history, onIntent, onResearch, onTask, focusSource: job.focusSource || null, focusSection: job.focusSection || '', nlu: adapted ? null : nlu }));
         break;
       } catch (error) {
         if (signal?.aborted || !isHealable(error) || attemptNo === HEAL_TRIES) throw error;
@@ -1008,6 +1021,7 @@ class TemplateJobManager {
           throw error;
         }
         lastSignature = signature;
+        priorAttempt = error?.carry || null;
         lastProblem = String(error?.message || error).replace(/\s+/g, ' ').slice(0, 400);
         logger.warn(require('./templateJobLog').retryLine({ jobId: job.jobId, attemptNo, tries: HEAL_TRIES, code: error?.code, error }));
         await this.progress(job.jobId, 'processing', `Improving the result (try ${attemptNo + 1} of ${HEAL_TRIES})`);
@@ -1036,12 +1050,57 @@ class TemplateJobManager {
     // unsupported names, years, figures and another organisation's content in what it wrote; a page with those is never saved.)
     const leftBlocking = (result?.contentValidation?.issues || []).filter((issue) => issue.severity === 'blocking').length;
     await this.progress(job.jobId, 'validating', leftBlocking ? `Checks finished: ${leftBlocking} content problem(s) noted for your review` : 'Checks passed');
+    // The website's shared identity (its name, tagline and contact details, the document title and description) follows the change.
+    await this.syncSharedIdentity({ job, page, files, result });
     // From here the result is stored on the job before anything else is written: whatever happens next, saving can be finished.
     const assets = await collectAssets(result.files, result.changedPaths);
-    const pendingCommit = { pageId: String(page._id), changed: result.changed, previous: result.previous, assets, validation: { mode: result.report?.validationMode || null, status: result.report?.status || null, attempts: result.attempts, functional: result.report?.functional || null }, usage: result.usage, entity: result.entity, intent: result.intent || null, research: result.research || null , outcome };
-    await this.progress(job.jobId, 'committing', 'Saving the new version');
-    await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { pendingCommit, usage: result.usage } });
-    await this.finishCommit(await TemplateGenerationJob.findOne({ jobId: job.jobId }));
+    const pendingCommit = { pageId: String(page._id), changed: result.changed, previous: result.previous, assets, pictures: (result.pictures?.placed || []).slice(0, 40), validation: { mode: result.report?.validationMode || null, status: result.report?.status || null, attempts: result.attempts, functional: result.report?.functional || null }, usage: result.usage, entity: result.entity, intent: result.intent || null, research: result.research || null , outcome };
+    await require('../../utils/jobProfiler').stage('persistence', async () => {
+      await this.progress(job.jobId, 'committing', 'Saving the new version');
+      await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { pendingCommit, usage: result.usage } });
+      await this.finishCommit(await TemplateGenerationJob.findOne({ jobId: job.jobId }));
+    });
+  }
+
+  /** The shared identity after the page change (templateSharedIdentity): its files join this change's version; what it cannot fix is told. */
+  async syncSharedIdentity({ job, page, files, result }) {
+    try {
+      const evidenceModule = require('../ai/research/evidence');
+      const data = result.evidence?.data || null;
+      const corpus = data ? evidenceModule.corpusOf(evidenceModule.fromJSON(data)) : '';
+      const synced = require('./templateSharedIdentity').syncSharedIdentity({ files: result.files || files, target: result.target || null, evidence: data, corpus, fullPage: result.scope?.scope === 'full_page', pagePath: page.componentPath });
+      if (synced.changed.length) {
+        const paths = new Set(synced.changed.map((file) => file.path));
+        const language = (path) => (/\.html$/.test(path) ? 'html' : 'javascript');
+        const before = new Set((result.previous || []).map((file) => file.path));
+        result.changed = [...(result.changed || []).filter((file) => !paths.has(file.path)), ...synced.changed.map((file) => ({ ...file, language: language(file.path), deleted: false }))];
+        result.previous = [...(result.previous || []), ...synced.previous.filter((file) => !before.has(file.path)).map((file) => ({ ...file, language: language(file.path), deleted: false }))];
+        result.changedPaths = result.changed.map((file) => file.path);
+        result.files = (result.files || files).map((file) => synced.changed.find((item) => item.path === file.path) ? { ...file, content: synced.changed.find((item) => item.path === file.path).content } : file);
+        logger.info(`Template job ${job.jobId}: shared identity updated (${synced.changes.length} change(s)): ${synced.changes.join(' | ')}`);
+        await addNotice(job, `The website's shared details were updated with the change: ${synced.changes.slice(0, 6).join('; ')}.`);
+      }
+      for (const note of synced.notices) await addNotice(job, note);
+    } catch (error) { logger.warn(`Template job ${job.jobId}: the shared identity was not checked: ${error.message}`); }
+  }
+
+  /**
+   * One research per organisation in a job: when this change will research its organisation in depth (a rewrite for a named organisation),
+   * the picture stage starts that same research (facts and photographs together) and the page writer joins it, instead of a separate
+   * photo research followed by a second, deeper one of the same organisation.
+   */
+  shareResearch({ job, site, files, nlu }) {
+    try {
+      const shared = require('../../utils/aiContext').get().jobResearch;
+      if (!shared) return;
+      const generator = require('./templatePageGenerator');
+      const validation = require('./templateValidationService');
+      const webResearch = require('./templateWebResearch');
+      const target = generator.targetOrganisation({ intent: nlu?.intent || null, text: job.instruction, ownerWords: validation.ownerWords(job.instruction), siteContext: { plan: site.plan, name: site.name }, intentEngine: require('../ai/intentUnderstandingService'), brand: '' });
+      if (!target?.rewrite || nlu?.intent?.text_only) return;
+      Object.assign(shared, { organisation: target.name, officialUrl: target.officialUrl || '', depth: 'comprehensive', request: webResearch.ownerPart(job.instruction) });
+      logger.info(`Template job ${job.jobId}: one shared research of ${target.name} for the pictures and the page.`);
+    } catch (error) { logger.warn(`Template job ${job.jobId}: the shared research context was not set (${error.message}).`); }
   }
 
   /**
@@ -1218,6 +1277,9 @@ class TemplateJobManager {
     for (const asset of pending.assets || []) {
       // The site's own record of the picture: the same bytes are stored once per site.
       await TemplateAsset.updateOne({ siteId: site._id, sha256: asset.sha256 }, { $setOnInsert: { userId: job.userId, pageId: page?._id || null, projectPath: asset.path, sha256: asset.sha256, mime: asset.mime, size: asset.size, jobId: job.jobId } }, { upsert: true }).catch((error) => { if (error?.code !== 11000) throw error; });
+      // A researched picture keeps where it came from: its original address, the page it was found on, and its source and licence evidence.
+      const origin = (pending.pictures || []).find((item) => item.file && `public${item.file}` === asset.path);
+      if (origin) await TemplateAsset.updateOne({ siteId: site._id, sha256: asset.sha256 }, { $set: { sourceUrl: origin.url, sourcePage: origin.sourcePage || null, attribution: [origin.sourceHost, origin.tier && `${origin.tier} source`, origin.license?.detail || (origin.license?.status ? `licence: ${origin.license.status}` : 'licence not stated'), `verified: ${origin.verification}`, origin.retrievedAt && `retrieved ${String(origin.retrievedAt).slice(0, 10)}`].filter(Boolean).join('; ').slice(0, 500), entity: origin.section || '' } }).catch(() => {});
     }
     try {
       if (page) {

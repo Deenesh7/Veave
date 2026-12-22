@@ -136,7 +136,7 @@ export function sectionResizeScript() {
   }
 
   // ---- Sizes and places -------------------------------------------------------------------------------------------------------
-  var TOUCHED = ['width', 'height', 'maxWidth', 'maxHeight', 'minWidth', 'minHeight', 'flexBasis', 'flexShrink', 'flexGrow', 'display', 'marginLeft', 'marginTop', 'left', 'top', 'right', 'bottom', 'gridColumn', 'gridRow', 'objectFit'];
+  var TOUCHED = ['width', 'height', 'maxWidth', 'maxHeight', 'minWidth', 'minHeight', 'flexBasis', 'flexShrink', 'flexGrow', 'display', 'marginLeft', 'marginTop', 'marginRight', 'marginBottom', 'left', 'top', 'right', 'bottom', 'gridColumn', 'gridRow', 'objectFit'];
   var L = window.__studioLayout;
   function shift(el) {
     var parts = String(getComputedStyle(el).translate || '').split(' ');
@@ -147,7 +147,38 @@ export function sectionResizeScript() {
   function unit(el) {
     var prev = {};
     TOUCHED.forEach(function (p) { prev[p] = el.style[p] || ''; });
-    return { el: el, start: el.getBoundingClientRect(), shift: shift(el), prev: prev, changed: {}, info: L.infoOf(el) };
+    // What the layout around it looked like when the gesture started: the next element of the flow and the parent (see keepRoom).
+    var next = el.nextElementSibling;
+    while (next && (L.isAbsolute(next) || getComputedStyle(next).display === 'none' || next.hasAttribute('data-studio-ui'))) next = next.nextElementSibling;
+    var before = el.previousElementSibling;
+    while (before && (L.isAbsolute(before) || getComputedStyle(before).display === 'none' || before.hasAttribute('data-studio-ui'))) before = before.previousElementSibling;
+    var parent = el.parentElement;
+    return { el: el, start: el.getBoundingClientRect(), shift: shift(el), prev: prev, changed: {}, info: L.infoOf(el), next: next, nextStart: next ? pageRect(next) : null, before: before, beforeStart: before ? pageRect(before) : null, parentStart: parent ? pageRect(parent) : null };
+  }
+  // An element made smaller keeps the room it took in the layout: the space it gave up becomes its own margin on the pulled side, so the
+  // elements after it, its parent and everything below the parent stay exactly where they were (only the resized element changes).
+  // Measured, not assumed (margins can collapse with a neighbour's): the margin grows until the next element and the parent are back
+  // where they started. It never shrinks below what the element had: an element made bigger pushes what follows instead of covering it.
+  // A box in page coordinates (the section may scroll during a gesture; the layout is compared, not the view).
+  function pageRect(el) { var r = el.getBoundingClientRect(); return { left: r.left + window.scrollX, top: r.top + window.scrollY, right: r.right + window.scrollX, bottom: r.bottom + window.scrollY }; }
+  function keepRoom(u, axis) {
+    var margin = axis === 'y' ? 'marginBottom' : 'marginRight';
+    var parent = u.el.parentElement;
+    for (var i = 0; i < 8; i += 1) {
+      var need = 0;
+      if (u.next && u.next.isConnected) { var nr = pageRect(u.next); need = axis === 'y' ? u.nextStart.top - nr.top : u.nextStart.left - nr.left; }
+      if (axis === 'y' && parent && u.parentStart) need = Math.max(need, u.parentStart.bottom - pageRect(parent).bottom);
+      // In a row whose items share out the free space (flex-grow), the element before it would grow into the room given up.
+      if (axis === 'x' && u.before && u.before.isConnected) need = Math.max(need, pageRect(u.before).right - u.beforeStart.right);
+      if (need <= 0.5) return;
+      set(u, margin, Math.round((num(getComputedStyle(u.el)[margin]) + need) * 10) / 10 + 'px');
+    }
+  }
+  // Whether the element's width decides where its neighbours are (a row of a flexbox, an inline element); in a block or a grid cell it does not.
+  function inRow(el) {
+    var p = el.parentElement; if (!p) return false;
+    var pcs = getComputedStyle(p);
+    return (/flex/.test(pcs.display) && !/column/.test(pcs.flexDirection)) || /^inline/.test(getComputedStyle(el).display);
   }
   function set(u, prop, value) { u.el.style[prop] = value; u.changed[prop] = true; }
 
@@ -306,6 +337,9 @@ export function sectionResizeScript() {
       }
       if (doX) holdEdge(one, 'marginLeft', 'left', function (r) { return fromLeft ? box.right - r.width : box.left; });
       if (doY) holdEdge(one, 'marginTop', 'top', function (r) { return fromTop ? box.bottom - r.height : box.top; });
+      // Pulled from the right or the bottom (from the left or top the margin above already keeps the far edge, so nothing moves).
+      if (doY && !fromTop) keepRoom(one, 'y');
+      if (doX && !fromLeft && inRow(one.el)) keepRoom(one, 'x');
       return;
     }
     var left = fromLeft ? box.right - box.width * sx : box.left;

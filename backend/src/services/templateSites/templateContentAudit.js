@@ -81,6 +81,16 @@ function visibleSnippets(source) {
   for (const match of code.matchAll(/\{\s*['"`]([^'"`{}$]{3,})['"`]\s*\}/g)) add(match[1], match.index, false);
   // Template literals of titles (title={`Homes in ${n.name}`}): the fixed words are read by the visitor.
   for (const match of code.matchAll(/\b(title|heading|eyebrow|label|alt|placeholder|aria-label)\s*=\s*\{`([^`]+)`\}/g)) add(match[2].replace(/\$\{[^}]*\}/g, ' '), match.index, HEADING_ATTRIBUTE.test(match[1]));
+  // A list of plain strings the page renders item by item: {['Anatomy', 'Biochemistry'].map((item) => <li>{item}</li>)}, or
+  // const departments = ['Anatomy', ...] with {departments.map(...)}. Only arrays that are mapped: class lists and keys are not shown.
+  const STRINGS = /\[\s*((?:(?:'[^'\n]*'|"[^"\n]*")\s*,\s*)+(?:'[^'\n]*'|"[^"\n]*")\s*,?\s*)\]/g;
+  const items = (list, index) => { for (const item of list.matchAll(/'([^'\n]*)'|"([^"\n]*)"/g)) add(item[1] ?? item[2], index, false); };
+  for (const match of code.matchAll(STRINGS)) {
+    const after = code.slice(match.index + match[0].length, match.index + match[0].length + 12);
+    if (/^\s*\.\s*map\s*\(/.test(after)) { items(match[1], match.index); continue; }
+    const name = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*$/.exec(code.slice(Math.max(0, match.index - 80), match.index));
+    if (name && new RegExp(`\\b${name[1].replace(/\$/g, '\\$')}\\s*(?:\\?\\.)?\\s*\\.?map\\s*\\(`).test(code)) items(match[1], match.index);
+  }
   return out;
 }
 

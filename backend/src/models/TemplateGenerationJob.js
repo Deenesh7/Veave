@@ -78,6 +78,8 @@ const templateGenerationJobSchema = new mongoose.Schema({
   // The research evidence of each page (per page id): every verified fact with its source, category and status, what was never found or
   // could not be stored, and the coverage report (found -> passed to the writer -> on the page, or why not).
   evidence: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
+  // The execution profile of the job: every stage with its duration, model calls, tokens and research calls (utils/jobProfiler).
+  profile: { type: mongoose.Schema.Types.Mixed, default: null },
   callTimings: { type: [mongoose.Schema.Types.Mixed], default: [] },
   // What the request REQUIRES (explicit, implied, optional), written down before the work starts, and how the finished work measured up:
   // { state: COMPLETED | PARTIALLY_COMPLETED | FAILED | NEEDS_USER_INPUT, requirements[], failures[], stages[], summary }.

@@ -147,6 +147,7 @@ class OpenRouterService {
 
   async generateCompletion(messages, options = {}) {
     messages = fitMessagesToLimit(messages);
+    const callStarted = Date.now();
     try {
       const targetModel = this.resolveModel(options.model) || this.model;
       const reqPayload = {
@@ -181,8 +182,8 @@ class OpenRouterService {
         ...(options.signal ? { signal: options.signal } : {})
       });
 
-      require('./openrouterCallLog').record({ model: response.data.model || targetModel, provider: response.data.provider, generationId: response.data.id, usage: response.data.usage, durationMs: Date.now() - startedAt });
       const choice = response.data.choices?.[0]?.message;
+      require('./openrouterCallLog').record({ model: response.data.model || targetModel, provider: response.data.provider, generationId: response.data.id, usage: response.data.usage, durationMs: Date.now() - startedAt, empty: !choice?.content && !choice?.tool_calls?.length });
       if (!choice?.content && !choice?.tool_calls?.length) {
         const first = response.data.choices?.[0] || {};
         logger.warn(`OpenRouter returned no content: model=${response.data.model || targetModel} provider=${response.data.provider || 'n/a'} finish=${first.finish_reason || 'n/a'} native_finish=${first.native_finish_reason || 'n/a'} error=${JSON.stringify(first.error || response.data.error || null)} refusal=${JSON.stringify(choice?.refusal || null)} reasoningChars=${String(choice?.reasoning || '').length} usage=${JSON.stringify(response.data.usage || null)}`);
@@ -197,6 +198,7 @@ class OpenRouterService {
         usage: response.data.usage
       };
     } catch (error) {
+      if (!options.signal?.aborted) { try { require('../../utils/jobProfiler').noteCall({ model: this.resolveModel(options.model) || this.model, ok: false, ms: Date.now() - callStarted }); } catch { /* profiling is optional */ } }
       if (error instanceof AIError) throw error;
       // A cancelled job (or a job that ran out of time) aborted the call: that is not a failure of the AI service.
       if (options.signal?.aborted || error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED') {

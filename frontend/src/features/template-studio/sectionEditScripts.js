@@ -541,6 +541,13 @@ export function sectionEditScript() {
       });
       report();
     }
+    if (d.type === 'sec-text-set' && Number.isInteger(d.id) && items[d.id] && typeof d.html === 'string') {
+      var host = items[d.id].el;
+      if (host.hasAttribute('data-studio-typing')) { host.__studioBefore = undefined; host.blur(); }
+      host.innerHTML = d.html;
+      report();
+      height();
+    }
     if (d.type === 'sec-edit-revert') {
       var ids = Array.isArray(d.ids) ? d.ids : null;
       items.forEach(function (item, idx) {
@@ -1109,6 +1116,8 @@ export function sectionVisualScript() {
     var sibs = movers(parent);
     drag = { el: el, freed: freed, parent: parent, info: info, converted: converted, mode: m.mode, axis: m.axis, sibs: sibs, from: sibs.indexOf(el), start: el.getBoundingClientRect(), x: x, y: y, box: info.box, saved: saved, drop: null, align: null, abs: null, cell: null, target: null, blocked: false, moved: false };
     drag.live = m.mode === 'absolute' || m.mode === 'grid';
+    // Grid: the cells every other item of the grid has now, so a drop moves only the dragged item (see keepGridPlaces).
+    if (m.mode === 'grid' && info.grid) drag.gridBefore = sibs.filter(function (k) { return k !== el && !L.isAbsolute(k); }).map(function (k) { return [k, L.placementOf(info.grid, k), k.style.gridColumn || '', k.style.gridRow || '']; });
     if (m.mode !== 'absolute') el.setAttribute('data-studio-dragging', '');
     document.body.setAttribute('data-studio-busy-drag', '');
     try { if (lastPointer !== null) document.documentElement.setPointerCapture(lastPointer); } catch (err) { /* capture is only a help */ }
@@ -1234,6 +1243,13 @@ export function sectionVisualScript() {
     }
     if (Math.abs(now.height - start.height) > 0.5) el.style.height = Math.round(start.height) + 'px';
   }
+  // The item shown swapped during a grid drag gets back exactly the cells it had (before the drop is written, or when the drag is cancelled).
+  function unswapLive(d) {
+    d = d || drag;
+    if (!d || !d.swapLive) return;
+    d.swapLive.el.style.gridColumn = d.swapLive.col; d.swapLive.el.style.gridRow = d.swapLive.row;
+    d.swapLive = null;
+  }
   function moveGrid(e, gx, gy, s, note) {
     var g = drag.info.grid; var p0 = drag.info.placement;
     var hit = L.cellsOf(g, { left: gx, top: gy, right: gx + s.width, bottom: gy + s.height });
@@ -1243,6 +1259,15 @@ export function sectionVisualScript() {
     if (lastRow && gy + s.height > lastRow.b + Math.min(48, s.height / 4)) hit.row = g.rows.length + 1;
     var p = L.clampPlacement(g, { col: hit.col, row: hit.row, colSpan: p0.colSpan, rowSpan: p0.rowSpan });
     var clash = L.conflicts(g, drag.el, p);
+    // Dropped exactly on ONE item of the same size that has its own cells: the two swap (shown live: that item takes the cells the dragged
+    // one left). Anything else that is in the way still blocks the drop.
+    var swap = clash.length === 1 && samePlacement(L.placementOf(g, clash[0]), p) && p.colSpan === p0.colSpan && p.rowSpan === p0.rowSpan ? clash[0] : null;
+    if (drag.swapLive && drag.swapLive.el !== swap) unswapLive();
+    if (swap && !drag.swapLive) {
+      drag.swapLive = { el: swap, col: swap.style.gridColumn || '', row: swap.style.gridRow || '' };
+      var back = L.placementCss(p0); swap.style.gridColumn = back.gridColumn; swap.style.gridRow = back.gridRow;
+    }
+    if (swap) clash = [];
     drag.blocked = clash.length > 0;
     drag.target = L.cellRect(g, p);
     if (!drag.blocked) {
@@ -1343,6 +1368,7 @@ export function sectionVisualScript() {
   }
   function cancelDrag() {
     if (!drag) return;
+    unswapLive();
     if (drag.live) putInline(drag.el, drag.saved);
     if (drag.freed) unfreeLive(drag.freed, drag.el);
     undoConversion(drag);
@@ -1388,6 +1414,7 @@ export function sectionVisualScript() {
   }
   function endDrag() {
     var d = drag; clearDrag(); drag = null; armed = null;
+    unswapLive(d);
     window.__studioGridPulse(false);
     if (d && d.freed && !(d.moved && d.abs && (d.travel || 0) >= FREE_MIN)) {
       // Not really moved: the element goes back to exactly where it was and nothing is saved.
@@ -1426,6 +1453,7 @@ export function sectionVisualScript() {
     if (placeIt) {
       var css = L.placementCss(d.cell);
       plan.push([el, 'gridColumn', css.gridColumn], [el, 'gridRow', css.gridRow]);
+      if (gridMoved) keepGridPlaces(d, css).forEach(function (c) { plan.push(c); });
     }
     if (d.align) {
       var k = d.align.k;
@@ -1448,6 +1476,33 @@ export function sectionVisualScript() {
     refresh();
     window.parent.postMessage({ type: 'visual-element-selected', element: describe(el) }, '*');
     if (changed) window.parent.postMessage({ type: 'sec-drag-end', reorder: reorder }, '*');
+  }
+  // A grid item placed in other cells moves alone. The items the grid places by itself (no cells of their own) would otherwise all be laid
+  // out again around it and shift: each item whose cells the move would change is pinned to the cells it had. The item that was in the
+  // cells the dragged one now takes goes to the cells the dragged one left (they swap), when it is the same size; otherwise it is left to
+  // the grid, so no two items are ever placed on the same cells.
+  function keepGridPlaces(d, css) {
+    if (!d.gridBefore || !d.gridBefore.length) return [];
+    var el = d.el; var held = { col: el.style.gridColumn, row: el.style.gridRow };
+    el.style.gridColumn = css.gridColumn; el.style.gridRow = css.gridRow;
+    var grid = L.gridOf(d.parent);
+    var out = [];
+    var cover = function (a, b) { return a.col < b.col + b.colSpan && b.col < a.col + a.colSpan && a.row < b.row + b.rowSpan && b.row < a.row + a.rowSpan; };
+    var same = function (a, b) { return a.col === b.col && a.row === b.row && a.colSpan === b.colSpan && a.rowSpan === b.rowSpan; };
+    if (grid) d.gridBefore.forEach(function (entry) {
+      var k = entry[0]; var was = entry[1];
+      if (!k.isConnected) return;
+      var to = was;
+      if (cover(was, d.cell)) {
+        var from = d.info.placement;
+        if (!from || was.colSpan !== from.colSpan || was.rowSpan !== from.rowSpan) return;
+        to = from;
+      } else if (same(L.placementOf(grid, k), was)) return;
+      var place = L.placementCss(to);
+      out.push([k, 'gridColumn', place.gridColumn], [k, 'gridRow', place.gridRow]);
+    });
+    el.style.gridColumn = held.col; el.style.gridRow = held.row;
+    return out;
   }
   // The layout actions of the panel and the keyboard, in the element's own mode.
   function layoutAction(el, d) {
@@ -1501,6 +1556,8 @@ export function sectionVisualScript() {
   // Double-click starts typing AND selects the word under the pointer; a third click selects the whole text of the element
   // (the browser's own triple-click only selects one line or paragraph, which stops at a line break such as "learn,<br>live").
   function startTyping(t, x, y) {
+    // The text as it was when this typing started: when the typing ends with another text, that is one step of the window's undo list.
+    if (!t.hasAttribute('data-studio-typing')) t.__studioBefore = t.innerHTML;
     t.setAttribute('contenteditable', 'true'); t.setAttribute('data-studio-typing', ''); t.focus();
     try {
       var sl = window.getSelection();
@@ -1519,7 +1576,28 @@ export function sectionVisualScript() {
     var range = document.createRange(); range.selectNodeContents(t);
     var sl = window.getSelection(); sl.removeAllRanges(); sl.addRange(range);
   }, true);
-  document.addEventListener('focusout', function (e) { var t = e.target; if (window.__studioLinkHold) return; if (t && t.hasAttribute && t.hasAttribute('data-studio-typing')) { t.setAttribute('contenteditable', 'false'); t.removeAttribute('data-studio-typing'); } }, true);
+  function finishTyping(t) { t.setAttribute('contenteditable', 'false'); t.removeAttribute('data-studio-typing'); endTypingStep(t); }
+  document.addEventListener('focusout', function (e) { var t = e.target; if (window.__studioLinkHold) return; if (t && t.hasAttribute && t.hasAttribute('data-studio-typing')) finishTyping(t); }, true);
+  // A press anywhere outside the text being typed ends the typing, even where that press keeps the focus (selecting another element):
+  // otherwise the text stays in typing and Ctrl+Z keeps going to the browser's undo of that text, not to the window's list.
+  // On the window and in the capture phase: the resize script owns presses on the background (selection rectangle) and stops them.
+  window.addEventListener('mousedown', function (e) {
+    if (window.__studioLinkHold) return;
+    var t = document.querySelector('[data-studio-typing]');
+    if (!t || (e.target && t.contains(e.target))) return;
+    t.blur();
+    if (t.hasAttribute('data-studio-typing')) finishTyping(t);
+  }, true);
+  // A typing that changed the text is one undo step (Ctrl+Z after the typing puts the whole text back as it was, Ctrl+Shift+Z / Ctrl+Y
+  // redoes it). Only texts of the section's own list (data-studio-edit) are steps; a text added in this window has its own handling.
+  function endTypingStep(t) {
+    var before = t.__studioBefore;
+    t.__studioBefore = undefined;
+    var raw = t.getAttribute('data-studio-edit');
+    var id = raw === null || raw === '' ? NaN : Number(raw);
+    if (before === undefined || !Number.isInteger(id) || before === t.innerHTML) return;
+    window.parent.postMessage({ type: 'sec-text-op', id: id, prev: before, next: t.innerHTML }, '*');
+  }
   document.addEventListener('dblclick', function (e) {
     clearTimeout(window.__studioPressTimer);
     var t = e.target && e.target.closest ? e.target.closest('[data-studio-edit]') : null;
@@ -1761,6 +1839,8 @@ export function sectionVisualScript() {
     }
     if (!typingNow && sel && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); window.parent.postMessage({ type: 'sec-key', key: 'delete' }, '*'); return; }
     if (!typingNow && mod && (e.key === 'd' || e.key === 'D')) { e.preventDefault(); window.parent.postMessage({ type: 'sec-key', key: 'duplicate' }, '*'); return; }
+    // Typing, but nothing typed since it started: the browser's own undo has nothing to undo, so Ctrl+Z steps back in the window's list.
+    if (typingNow && mod && !e.shiftKey && (e.key === 'z' || e.key === 'Z') && typingNow.__studioBefore === typingNow.innerHTML) { e.preventDefault(); typingNow.blur(); window.parent.postMessage({ type: 'sec-key', key: 'undo' }, '*'); return; }
     if (!typingNow && mod && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); window.parent.postMessage({ type: 'sec-key', key: e.shiftKey ? 'redo' : 'undo' }, '*'); return; }
     if (!typingNow && mod && (e.key === 'y' || e.key === 'Y')) { e.preventDefault(); window.parent.postMessage({ type: 'sec-key', key: 'redo' }, '*'); return; }
     if (e.key !== 'Escape') return;

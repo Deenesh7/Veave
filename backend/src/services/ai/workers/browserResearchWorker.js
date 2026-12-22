@@ -29,6 +29,7 @@ const harvest = require('../research/harvest');
 const identity = require('../research/identity');
 const { listItemsOf } = require('../research/listItems');
 const contentPlanner = require('../research/contentPlanner');
+const profiler = require('../../../utils/jobProfiler');
 const knowledgeBase = require('../research/knowledgeBase');
 const researchPlan = require('../research/researchPlan');
 const completeness = require('../research/completeness');
@@ -56,22 +57,27 @@ function nameTokens(name, extra = []) {
 }
 
 /** Step 1: what is being researched. The model decides; a plain reading of the request is the fallback. */
-async function understandRequest({ prompt, ask, mode = 'create', projectName = '' }) {
+async function understandRequest({ prompt, ask, mode = 'create', projectName = '', organization: knownName = '', log = null }) {
   let data = null;
   const editNote = mode === 'edit'
     ? ` The request is an instruction to EDIT an existing website${projectName ? ` named "${String(projectName).slice(0, 80)}"` : ''}. Name an organization only when carrying it out needs real facts or real pictures about an organisation, person, place or product (for example "add the faculty page", "write our history", "add real photos of the campus"; for "our/the site" use the website's own name). For styling, layout, wording, colour, bug-fix or other generic interface edits, answer with an empty "organization".`
     : '';
-  if (ask) {
+  // The reading is asked again once when its answer cannot be used (an error or a reply that is not JSON): a failed reading must not turn
+  // a request for a named organisation into "nothing to research".
+  for (let attempt = 1; ask && !data && attempt <= 2; attempt += 1) {
     try {
       data = parseJson(await ask(
         `You read a website request and say what must be researched on the web.${editNote} Reply with JSON only: {"organization": "exact name or the main subject", "type": "e.g. medical college, restaurant, law firm, software company", "location": "city/country as written in the request if stated, or well known, else empty", "location_names": ["every other name or spelling of that place, such as a former or local name of a renamed city; empty if none"], "official_url": "only if the request contains an address, else empty", "name_tokens": ["distinctive words of the name, not generic words like college or company"], "topics": ["the kinds of information a visitor of this kind of website needs and that should be looked up"], "wants_images": true}`,
         String(prompt).slice(0, 2500)
       ));
-    } catch (error) { if (/abort|cancel/i.test(error?.message || '')) throw error; }
+    } catch (error) { if (/abort|cancel/i.test(error?.message || '')) throw error; log?.warn(`[RESEARCH] the request could not be read (try ${attempt} of 2): ${error.message}`); }
+    if (!data && attempt === 1) log?.warn('[RESEARCH] the reading of the request was not usable; asking once more');
   }
   const quoted = /["“']([^"”']{3,80})["”']/.exec(prompt)?.[1];
   const capitalised = (String(prompt).match(/\b(?:[A-Z][\w&'.-]+(?:\s+(?:of|and|&|the)\s+|\s+))+[A-Z][\w&'.-]+/g) || []).sort((a, b) => b.length - a.length)[0];
-  const organization = String(data?.organization || (mode === 'edit' ? '' : (quoted || capitalised || ''))).trim().slice(0, 160);
+  // The organisation the caller already resolved (the job's target) comes before any guess from the wording: the first quoted text of a
+  // research prompt is often the page's name ("About"), never the organisation.
+  const organization = String(data?.organization || knownName || (mode === 'edit' ? '' : (quoted || capitalised || ''))).trim().slice(0, 160);
   return {
     organization, type: String(data?.type || '').slice(0, 80), location: String(data?.location || '').slice(0, 120),
     locationNames: (Array.isArray(data?.location_names) ? data.location_names : []).map((name) => String(name || '').slice(0, 60)).filter(Boolean).slice(0, 6),
@@ -204,8 +210,12 @@ async function runBrowserResearch(input, deps = {}) {
   progress.begin('understand', 'reading your request');
   step('Understanding your prompt...');
   // A follow-up run (more pictures, a fresh image search) already knows the organisation: nothing is read or guessed again.
-  const analysis = input.known ? { organization: input.known.organization, type: input.known.type || '', location: '', officialUrl: input.known.officialUrl || '', officialUrlGiven: Boolean(input.known.officialUrl), nameTokens: input.known.nameTokens?.length ? input.known.nameTokens : nameTokens(input.known.organization), topics: [], wantsImages: true } : await understandRequest({ prompt, ask, mode, projectName });
-  if (!worthResearching(analysis)) { progress.skip('understand', 'nothing specific to research'); progress.settleResearch(); return null; }
+  const analysis = input.known ? { organization: input.known.organization, type: input.known.type || '', location: '', officialUrl: input.known.officialUrl || '', officialUrlGiven: Boolean(input.known.officialUrl), nameTokens: input.known.nameTokens?.length ? input.known.nameTokens : nameTokens(input.known.organization), topics: [], wantsImages: true } : await understandRequest({ prompt, ask, mode, projectName, organization: input.organization || '', log });
+  if (!worthResearching(analysis)) {
+    // Never silent: a skipped research is why a page is written without verified facts.
+    log?.warn(`[RESEARCH] skipped: nothing specific to research (organisation read as "${analysis.organization || ''}")`);
+    progress.skip('understand', 'nothing specific to research'); progress.settleResearch(); return null;
+  }
   // The research plan: what THIS website needs to know (categories with priorities, records, image needs, questions), made before browsing.
   // A new website only; an edit or a picture-only run keeps the request's own topics. Its categories become the topics every later check uses.
   let plan;
@@ -419,12 +429,16 @@ ${prompt}`,
   if (input.focus !== 'images' && research.verifiedFacts.length) {
     progress.begin('organize', 'sorting the findings into people, figures, projects, awards and facilities');
     // The findings the agent did not type itself are typed by a model into whatever kinds of record they are (KNOWLEDGE_EXTRACTION=rules keeps the offline cues only).
-    let typed = {};
-    if (String(env.KNOWLEDGE_EXTRACTION || 'auto').toLowerCase() !== 'rules') {
-      try { typed = await knowledgeBase.extractTypes({ research, ask: input.askKnowledge || input.askContent || (ask ? makeContentAsk({ model, maxTokens: 6000, signal }) : null), signal }); }
-      catch (error) { if (signal?.aborted) throw error; log?.warn(`[KNOWLEDGE] the findings could not be typed by a model (${error.message}); the offline cues are used`); }
-    }
-    knowledge = knowledgeBase.buildKnowledgeBase({ research, orgTokens: analysis.nameTokens, typed });
+    knowledge = await profiler.stage('evidence_extraction', async () => {
+      let typed = {};
+      if (String(env.KNOWLEDGE_EXTRACTION || 'auto').toLowerCase() !== 'rules') {
+        try { typed = await knowledgeBase.extractTypes({ research, ask: input.askKnowledge || input.askContent || (ask ? makeContentAsk({ model, maxTokens: 6000, signal }) : null), signal }); }
+        catch (error) { if (signal?.aborted) throw error; log?.warn(`[KNOWLEDGE] the findings could not be typed by a model (${error.message}); the offline cues are used`); }
+      }
+      const built = knowledgeBase.buildKnowledgeBase({ research, orgTokens: analysis.nameTokens, typed });
+      profiler.note({ records: built.records.length });
+      return built;
+    });
     const broken = knowledgeBase.validateKnowledgeBase(knowledge);
     log?.info(`[KNOWLEDGE] ${knowledge.stats.records} record(s) from ${knowledge.stats.facts} verified fact(s): ${Object.entries(knowledge.stats.byType).map(([type, count]) => `${count} ${type}`).join(', ') || 'none'}; ${knowledge.stats.duplicatesMerged} duplicate(s) merged, ${knowledge.stats.conflicts} unresolved conflict(s), ${knowledge.dropped.length} dropped${broken.length ? `; INVALID: ${broken.slice(0, 3).join('; ')}` : ''}`);
   }
@@ -450,7 +464,11 @@ ${prompt}`,
     progress.begin('map', 'writing the pages from the researched material');
     step('Mapping the researched content to website pages...');
     try {
-      contentPlan = await contentPlanner.planContent({ research, captured, verification: checks, ask: input.askContent || (ask ? makeContentAsk({ model, maxTokens: 9000, signal }) : null) });
+      contentPlan = await profiler.stage('content_planning', async () => {
+        const planned = await contentPlanner.planContent({ research, captured, verification: checks, ask: input.askContent || (ask ? makeContentAsk({ model, maxTokens: 9000, signal }) : null) });
+        profiler.note({ records: planned.stats?.facts, sections: planned.stats?.sections });
+        return planned;
+      });
       log?.info(`[RESEARCH] content plan (${contentPlan.source}): ${contentPlan.stats.pages} page(s), ${contentPlan.stats.sections} section(s) from ${contentPlan.stats.facts} fact(s) and ${contentPlan.stats.blocks} text block(s); ${contentPlan.stats.removed} unsupported or repeated item(s) removed; ${contentPlan.missingInformation.length} missing item(s)`);
       progress.complete('map', `${contentPlan.stats.pages} pages, ${contentPlan.stats.sections} sections`);
     } catch (error) {

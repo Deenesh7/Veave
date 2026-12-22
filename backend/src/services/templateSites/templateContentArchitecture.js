@@ -157,6 +157,7 @@ Rules:
 - Decide from what the records MEAN. Each section shows records that belong together; a record is in at most one section. Do not make a section for a group the page has no use for, and do not force different kinds of records into one section.
 - Choose each section's layout from LAYOUTS by what suits THOSE records: how many, how long, whether they carry numbers, dates, names or pictures, how they relate. Vary the layouts: neighbouring sections do not repeat one, and not everything is cards. Use "has picture" only as the records say.
 - "existing": say what happens to EVERY section the page has now, by meaning and by what the owner asked: retain (still right), update (same place, new wording), replace (its content belongs to something else), remove (nothing fits and it would repeat), reorder, split, merge. Do not assume the request means adding a section or replacing everything: read its scope.
+- Consider EVERY kind of record before you plan. What a visitor of this page expects must have a place: what the organisation is, who leads it, what it offers, its facilities (campus, hospital, sports and student facilities), its recognition, its history, how to reach it. Do not leave a whole kind like these out; put it in a section of its own or in the section it fits. Minor, repetitive or low-value records may be omitted: a record is not required merely because it exists.
 - Never invent a record or a section without records. Fewer sections are right when there is little to show.`;
 
 function extractJson(text) { try { return JSON.parse((String(text || '').match(/\{[\s\S]*\}/) || ['{}'])[0]); } catch { return null; } }
@@ -183,16 +184,115 @@ function checkPlan(parsed, { groups, kb, existing, cap }) {
   return { sections: specs, existing: decisions, omitted };
 }
 
+/**
+ * The planner's model call. Structured output (the plan's JSON schema), reasoning switched off: the plan is a short list of record ids,
+ * and hidden reasoning (asked for as effort "low", or by default when the field is left out) used to spend the whole output budget before
+ * a word of it was written (finish=length, 0 characters). The output budget is given per call, from the size of the plan asked for.
+ */
 function defaultAsk() {
   const openrouter = require('../ai/openrouterService');
-  return async (system, user, { signal } = {}) => String((await openrouter.generateCompletion([{ role: 'system', content: system }, { role: 'user', content: user }], { temperature: 0, max_tokens: 3500, response_format: false, reasoning: { effort: 'low', exclude: true }, timeout: 90000, signal }))?.content || '');
+  return async (system, user, { signal, schema = null, maxTokens = 2500 } = {}) => {
+    const messages = [{ role: 'system', content: system }, { role: 'user', content: user }];
+    // Off explicitly: the current models think by default when the field is left out (adaptive thinking), and max_tokens covers the
+    // thinking too. Measured: without the field the planner's 2,264-token budget was all reasoning and the answer empty, twice.
+    const options = { temperature: 0, max_tokens: maxTokens, timeout: 90000, signal, reasoning: { enabled: false } };
+    try {
+      return String((await openrouter.generateCompletion(messages, { ...options, response_format: schema ? { type: 'json_schema', json_schema: { name: 'section_plan', strict: true, schema } } : { type: 'json_object' } }))?.content || '');
+    } catch (error) {
+      // A provider that does not take a JSON schema still gets a JSON answer.
+      if (signal?.aborted || !schema || !/schema|response_format|400|unsupported/i.test(String(error.message))) throw error;
+      logger.warn(`The design planner's model refused the JSON schema (${String(error.message).slice(0, 120)}); asked for a JSON object instead.`);
+      return String((await openrouter.generateCompletion(messages, { ...options, response_format: { type: 'json_object' } }))?.content || '');
+    }
+  };
+}
+
+/** The JSON schema of a section plan (strict: every property required, nothing else allowed). */
+function planSchema({ cap }) {
+  const text = { type: 'string' };
+  return {
+    type: 'object', additionalProperties: false, required: ['sections', 'existing', 'omitted'],
+    properties: {
+      sections: { type: 'array', maxItems: cap, items: { type: 'object', additionalProperties: false, required: ['title', 'purpose', 'recordIds', 'layout', 'why'], properties: { title: text, purpose: text, recordIds: { type: 'array', items: text }, layout: { type: 'string', enum: Object.keys(catalog.LAYOUTS) }, why: text } } },
+      existing: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'operation', 'reason'], properties: { name: text, operation: { type: 'string', enum: OPERATIONS }, reason: text } } },
+      omitted: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['recordIds', 'reason'], properties: { recordIds: { type: 'array', items: text }, reason: text } } }
+    }
+  };
+}
+
+/**
+ * The output budget of a plan, from what it has to hold: per section a title, a purpose, a reason and its record ids; per existing
+ * section a decision; the omitted ids. Generous (x1.6) but bounded: a bigger budget is not what makes a plan arrive.
+ */
+function planBudget({ cap, records, existing }) {
+  const estimate = 120 + cap * 70 + records * 6 + existing * 35;
+  return Math.max(1200, Math.min(6000, Math.round(estimate * 1.6)));
+}
+
+/**
+ * What is wrong with a model's plan, before anything of it is used: not JSON, no sections, records that do not exist or are given
+ * twice, sections without records. A plan with errors that leave nothing usable is invalid (asked again once); minor errors are fixed
+ * by checkPlan and reported.
+ */
+function validatePlan(parsed, { kb, cap }) {
+  const errors = [];
+  if (!parsed || typeof parsed !== 'object') return { ok: false, errors: ['the answer is not a JSON object'] };
+  if (!Array.isArray(parsed.sections)) return { ok: false, errors: ['"sections" is missing or not a list'] };
+  if (!parsed.sections.length) return { ok: false, errors: ['"sections" is empty'] };
+  const ids = new Set((kb.records || []).map((record) => record.id));
+  const seen = new Set();
+  let unknown = 0; let usable = 0; let referenced = 0;
+  parsed.sections.forEach((section, index) => {
+    const list = Array.isArray(section?.recordIds) ? section.recordIds.map(String) : [];
+    if (!list.length) errors.push(`section ${index + 1} has no recordIds`);
+    let own = 0;
+    for (const id of list) {
+      referenced += 1;
+      if (!ids.has(id)) { unknown += 1; continue; }
+      if (seen.has(id)) { errors.push(`record ${id} is in more than one section`); continue; }
+      seen.add(id); own += 1;
+    }
+    if (own) usable += 1;
+    if (section?.layout && !catalog.get(String(section.layout))) errors.push(`section ${index + 1} has an unknown layout "${section.layout}"`);
+  });
+  if (unknown) errors.push(`${unknown} record id(s) do not exist`);
+  if (parsed.sections.length > cap) errors.push(`${parsed.sections.length} sections, at most ${cap}`);
+  const ok = usable > 0 && unknown <= referenced / 2;
+  if (!usable) errors.push('no section has a record that exists');
+  return { ok, errors };
+}
+
+/**
+ * A record no section should be built around: a fragment the extraction left ("per the nirf; beds"), a title without a statement.
+ * The plan made from the shape of the records (no model) keeps these out; they stay in the evidence and the coverage, unused.
+ */
+function fragmentReason(record) {
+  const title = String(record?.title || '').trim();
+  const body = `${record?.summary || ''} ${Object.values(record?.fields || {}).filter((value) => typeof value !== 'object').join(' ')}`.trim();
+  if (!title && !body) return 'empty record';
+  if (title && /^[\p{Ll}]/u.test(title) && !/[\p{L}]{4,}.*\s.*[\p{L}]{4,}/u.test(body)) return 'a fragment, not a statement';
+  if (/^(?:per|of|and|or|the|a|an|in|on|at|for)\b/i.test(title) && title.split(/\s+/).length <= 4) return 'a fragment, not a statement';
+  if (/;\s*\w{1,6}$/.test(title) && title.length < 30) return 'a fragment, not a statement';
+  if ((title + body).replace(/[^\p{L}]/gu, '').length < 4) return 'no words to show';
+  return '';
+}
+
+/** The plan made without a model, checked like a model's: fragments are not built into sections, empty sections are not planned. */
+function validFallback(plan) {
+  const dropped = [];
+  const sections = [];
+  for (const spec of plan.sections) {
+    const keep = spec.records.filter((record) => { const reason = fragmentReason(record); if (reason) dropped.push({ id: record.id, title: String(record.title || '').slice(0, 60), reason }); return !reason; });
+    if (keep.length) sections.push({ ...spec, records: keep });
+  }
+  return { plan: { ...plan, sections }, dropped };
 }
 
 /**
  * @param input { kb, page, instruction, images, existing: [{ name, text }], intent, ask?(system, user), signal }
  * @returns { sections: [spec], dropped: [{ category, reason }], existing: [{ name, operation, reason }], source: 'model'|'shape' }
  */
-async function planArchitecture({ kb, page = {}, instruction = '', images = [], existing = [], intent = null, ask = undefined, signal, cap = Number.parseInt(process.env.TEMPLATE_PLAN_MAX_SECTIONS, 10) || 10 } = {}) {
+async function planArchitecture({ kb, page = {}, instruction = '', images = [], existing = [], intent = null, ask = undefined, verifyPicture = null, signal, cap = Number.parseInt(process.env.TEMPLATE_PLAN_MAX_SECTIONS, 10) || 10 } = {}) {
   if (!kb?.records?.length) return { sections: [], dropped: [], existing: [], source: 'none' };
   const groups = groupsOf(kb);
   assignImages(groups, images);
@@ -200,21 +300,56 @@ async function planArchitecture({ kb, page = {}, instruction = '', images = [], 
   const corpusWords = new Set(words((kb.records || []).map((record) => `${record.title} ${record.summary} ${Object.values(record.fields).join(' ')}`).join(' ')));
   let plan = null;
   let source = 'shape';
+  let attempts = 0;
+  let fallbackReason = '';
+  let validationErrors = [];
+  let fragments = [];
   const model = ask === undefined ? (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key' && String(process.env.TEMPLATE_DESIGN_PLANNER || 'auto').toLowerCase() !== 'shape' ? defaultAsk() : null) : ask;
   if (model) {
     try {
-      const summary = groups.map((group) => `KIND "${group.type}" (${group.records.length}): ${group.records.slice(0, 14).map((record) => `${record.id} ${JSON.stringify({ title: record.title, ...Object.fromEntries(Object.entries(record.fields).filter(([, value]) => value !== '' && typeof value !== 'object').slice(0, 5)), ...(record.image ? { picture: true } : {}), ...(record.status === 'conflict' ? { sourcesDisagree: true } : {}) })}`).join('\n   ')}`).join('\n');
+      const summary = groups.map((group) => `KIND "${group.type}" (${group.records.length}): ${group.records.slice(0, 14).map((record) => `${record.id} ${JSON.stringify({ title: record.title, ...Object.fromEntries(Object.entries(record.fields).filter(([, value]) => value !== '' && typeof value !== 'object').slice(0, 5)), ...(record.image ? { picture: true } : {}), ...(record.status === 'conflict' ? { sourcesDisagree: true } : {}) })}`).join('\n   ')}${group.records.length > 14 ? `\n   more of this kind (ids only, same kind, use them like the others): ${group.records.slice(14).map((record) => record.id).join(' ')}` : ''}`).join('\n');
       const user = `PAGE: ${page.name || ''} ${page.route ? `(${page.route})` : ''}${page.description || page.purpose ? ` - ${page.description || page.purpose}` : ''}\nOWNER REQUEST: ${String(instruction).slice(0, 700)}${intent ? `\nREAD AS: ${intent.intent}, scope ${intent.scope}${replacing ? ', the existing content is to be REPLACED by this subject\'s' : ''}` : ''}\n\nSECTIONS THE PAGE HAS NOW:\n${existing.map((section) => `- ${section.name}: ${String(section.text || '').replace(/\s+/g, ' ').slice(0, 120)}`).join('\n') || '(none known)'}\n\nRECORDS:\n${summary}\n\nLAYOUTS:\n${catalog.describeAll()}`;
-      const answer = await model(PLAN_SYSTEM, user, { signal });
-      plan = checkPlan(extractJson(answer), { groups, kb, existing, cap });
-      if (plan) source = 'model';
-      else logger.warn(`The design planner's answer was not a usable plan (${String(answer || '').length} characters${/\{/.test(String(answer)) ? '' : ', no JSON'}); the plan is made from the shape of the records.`);
+      const options = { signal, schema: planSchema({ cap }), maxTokens: planBudget({ cap, records: kb.records.length, existing: existing.length }) };
+      // One answer, and at most one more when it is empty or invalid (the second time told what was wrong with the first).
+      let feedback = '';
+      for (attempts = 1; attempts <= 2 && !plan; attempts += 1) {
+        const answer = await model(PLAN_SYSTEM, feedback ? `${user}\n\nYOUR PREVIOUS ANSWER WAS NOT USABLE: ${feedback}. Answer again with the JSON plan only, using only record ids listed above.` : user, options);
+        const parsed = extractJson(answer);
+        const verdict = String(answer || '').trim() ? validatePlan(parsed, { kb, cap }) : { ok: false, errors: ['the answer was empty'] };
+        validationErrors = verdict.errors;
+        if (verdict.ok) plan = checkPlan(parsed, { groups, kb, existing, cap });
+        if (plan) { source = 'model'; if (verdict.errors.length) logger.info(`The design planner's plan was used with ${verdict.errors.length} correction(s): ${verdict.errors.slice(0, 4).join('; ')}`); break; }
+        feedback = verdict.errors.slice(0, 4).join('; ') || 'nothing usable';
+        logger.warn(`The design planner's answer ${attempts} was not usable (${feedback}; ${String(answer || '').length} characters)${attempts < 2 ? '; asking once more' : ''}.`);
+      }
+      if (attempts > 2) attempts = 2;
+      if (!plan) fallbackReason = `the planner's answers were not usable (${feedback})`;
     } catch (error) {
       if (signal?.aborted) throw error;
-      logger.warn(`The design planner could not be used (${error.message}); the plan is made from the shape of the records.`);
+      fallbackReason = `the planner could not be used (${String(error.message).slice(0, 160)})`;
+      logger.warn(`The design planner could not be used (${error.message}).`);
     }
+  } else fallbackReason = 'no planner model is configured';
+  if (!plan) {
+    // The fallback is a plan too: checked (no section built around a fragment), marked as a fallback, and never binding on the writer.
+    const checked = validFallback(planByShape({ groups, cap }));
+    plan = checked.plan;
+    fragments = checked.dropped;
+    logger.warn(`[ARCHITECTURE] fallback plan by the shape of the records (${fallbackReason}): ${plan.sections.length} section(s); ${fragments.length} fragment record(s) not planned${fragments.length ? ` (${fragments.slice(0, 4).map((item) => `${item.id} "${item.title}"`).join(', ')})` : ''}. Its sections are a suggestion: a record it leaves out of the page is reported, not refused.`);
   }
-  if (!plan) plan = planByShape({ groups, cap });
+  // The pictures each section may show, before the writer sees them: verified ones only, as many as its layout shows, no portrait outside
+  // a people section; then a section left without one gets the picture that fits its purpose (templateSectionPictures).
+  const pictureStats = { candidates: images.length, given: 0, withheld: 0, visionRejected: 0, visionChecked: false, rejected: [] };
+  if (images.length) {
+    try { const curated = require('./templateSectionPictures').curate(plan.sections, images, { log: (line) => logger.info(line) }); pictureStats.withheld = curated.dropped.length; pictureStats.rejected.push(...curated.dropped.slice(0, 30)); }
+    catch (error) { logger.warn(`[SECTION_PICTURES] not applied: ${error.message}`); }
+    // Each picture confirmed by a vision check (a real photograph of this organisation that fits the section); a rejected one is replaced
+    // by the next best fit, or the section is built without a picture. Without a vision model the pictures are not vision-checked.
+    if (verifyPicture) {
+      try { const checked = await require('./templateSectionPictures').verify(plan.sections, images, { check: verifyPicture, signal, log: (line) => logger.info(line) }); pictureStats.visionChecked = true; pictureStats.visionRejected = checked.rejected.length; pictureStats.rejected.push(...checked.rejected.slice(0, 30)); }
+      catch (error) { if (signal?.aborted) throw error; logger.warn(`[SECTION_PICTURES] vision check not applied: ${error.message}`); for (const spec of plan.sections) spec.images = []; }
+    } else logger.info('[SECTION_PICTURES] no vision check is available: the section pictures are the verified research pictures, not vision-checked.');
+  }
   // Layouts the model did not choose are chosen by shape, with the neighbours avoided; then every spec is completed.
   const used = [];
   // The shape of a section, with the pictures it really has (its records' own and its group's).
@@ -228,7 +363,11 @@ async function planArchitecture({ kb, page = {}, instruction = '', images = [], 
     used.push(spec.layout);
   }
   const decisions = plan.existing.length ? plan.existing : decideExisting({ existing, corpusWords, replacing });
-  return { sections: plan.sections, dropped: (plan.omitted || []).flatMap((item) => item.types.map((type) => ({ category: type, reason: item.reason || 'not used on this page' }))), existing: decisions, source };
+  return {
+    sections: plan.sections, dropped: (plan.omitted || []).flatMap((item) => item.types.map((type) => ({ category: type, reason: item.reason || 'not used on this page' }))), existing: decisions, source,
+    binding: source === 'model', attempts, retries: Math.max(0, attempts - 1), fallbackReason: source === 'model' ? '' : fallbackReason, validationErrors, fragments,
+    pictures: { ...pictureStats, given: plan.sections.reduce((sum, spec) => sum + (spec.images || []).length, 0) }
+  };
 }
 
 /** The plan as text for the page writer (and the reviewer): these sections, in this order, with these records, and what to do with the existing ones. */
@@ -244,18 +383,30 @@ function architectureBlock(plan, { organisation = '' } = {}) {
     lines.push(`- layout: ${spec.layout} (put data-layout="${spec.layout}" on the section's root element). ${catalog.recipeOf(spec.layout)}`);
     lines.push(`- columns ${Object.entries(spec.columns).map(([bp, n]) => `${bp}:${n}`).join(' ')}; spacing ${spec.spacing}; type: ${spec.typography}`);
     lines.push(spec.imageFree ? '- pictures: none are available for this section: build its image-free layout. Do NOT draw an image frame, a placeholder or a stock picture.' : `- pictures (use exactly these, each once, where it fits this section; keep their aspect ratio, crop with object-cover and a sensible object-position, never distort): ${spec.images.map((image) => `${image.url} [${image.role}${image.width && image.height ? `, ${image.width}x${image.height}` : ''}] alt="${image.alt}"`).join('; ')}`);
-    lines.push(`- records (${spec.records.length}${spec.omittedRecords ? `, ${spec.omittedRecords} more exist but are not shown` : ''}; show EVERY one, exactly as given, and no others):`);
-    for (const record of spec.records) lines.push(`  * ${JSON.stringify(present(record))}`);
+    lines.push(`- records (${spec.records.length}${spec.omittedRecords ? `, ${spec.omittedRecords} more exist but are not shown` : ''}; the content of this section):`);
+    // Records read in one source sentence (the items of a list) are given by what each one says; the sentence is stated once, as their
+    // provenance, so it is never printed once per record.
+    const groups = new Map();
+    for (const record of spec.records) { const key = squash(record.sourceSentence || record.summary); if (key) groups.set(key, [...(groups.get(key) || []), record]); }
+    const sharedOf = (record) => { const group = groups.get(squash(record.sourceSentence || record.summary)) || []; return record.derivedFrom === 'list' || group.length > 1 ? group : null; };
+    const told = new Set();
+    for (const record of spec.records) {
+      const group = sharedOf(record);
+      if (!group) { lines.push(`  * ${JSON.stringify(present(record))}`); continue; }
+      const key = squash(record.sourceSentence || record.summary);
+      if (group.length > 1 && !told.has(key)) { told.add(key); lines.push(`  (records ${group.map((item) => item.id).join(', ')} were read in ONE source sentence: "${String(record.sourceSentence || record.summary).slice(0, 300)}". It is their provenance only: show each record as its own item, once, and never print this sentence per record.)`); }
+      lines.push(`  * ${JSON.stringify({ ...present(record), summary: record.itemValue || record.title, item: true })}`);
+    }
   });
   if (plan.dropped.length) lines.push(`\nNOT USED ON THIS PAGE (do not add them, do not write a short stand-in): ${plan.dropped.map((item) => `${item.category}${item.reason ? ` (${item.reason})` : ''}`).join('; ')}.`);
   lines.push(`\nARCHITECTURE RULES:
-1. Build the sections above in this order, each with its layout. Do not add a section that is not listed, and do not turn every record into the same kind of card: each kind of record is shown the way its own attributes suggest.
-2. Show every record exactly once, with its attributes word for word (names, roles, figures with their unit, dates, titles). Never merge records, never move a record into another section, never turn a name into a figure or a figure into a name.
+1. Build the sections above in this order, each with its layout. Do not turn every record into the same kind of card: each kind of record is shown the way its own attributes suggest. IMPORTANT verified evidence that has no planned section (it is marked so in the VERIFIED EVIDENCE list) is added where it fits naturally: in the planned section it belongs to, or in one further section.
+2. Show the records once each, with their names, roles, figures (with unit) and dates exactly as given; the wording around them is yours, in natural language (the source's wording need not be repeated). The main records of every section must be there; a minor detail may be left out. Never turn a name into a figure or a figure into a name.
 3. A record shows its source: a small "Source" link to the first URL (opens in a new tab, rel="noopener noreferrer") and its date when it has one. A record whose status is "sources disagree" shows each value with its source and date.
-4. The number of entries is the number of records. Add NO entry that is not a record: no placeholder, no sample, no "details will be confirmed", no "coming soon".
-5. Text of a section (introductions, transitions) uses only the facts of the records of that section; it adds no number, name, date or claim.
+4. Add NO entry that is not a record or a line of the VERIFIED EVIDENCE: no placeholder, no sample, no "details will be confirmed", no "coming soon".
+5. Text of a section (introductions, transitions) uses only the facts of the records of that section; it adds no number, name, date or claim. No sentence, paragraph, heading, address or figure is written twice on the page: a fact has one place.
 6. ${catalog.DESIGN_BRIEF}`);
   return lines.join('\n');
 }
 
-module.exports = { planArchitecture, planByShape, checkPlan, architectureBlock, assignImages, groupsOf, shapeOf, decideExisting, present, OPERATIONS };
+module.exports = { planArchitecture, planByShape, checkPlan, validatePlan, validFallback, fragmentReason, planSchema, planBudget, architectureBlock, assignImages, groupsOf, shapeOf, decideExisting, present, OPERATIONS };

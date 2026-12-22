@@ -28,8 +28,8 @@ function hostingConfig() {
       : !isProduction(),
     installTimeoutMs: Number.parseInt(process.env.PUBLISH_INSTALL_TIMEOUT_MS, 10) || 5 * 60 * 1000,
     buildTimeoutMs: Number.parseInt(process.env.PUBLISH_BUILD_TIMEOUT_MS, 10) || 5 * 60 * 1000,
-    maxSiteBytes: Number.parseInt(process.env.PUBLISH_MAX_SITE_BYTES, 10) || 200 * 1024 * 1024,
-    maxSiteFiles: Number.parseInt(process.env.PUBLISH_MAX_SITE_FILES, 10) || 5000,
+    maxSiteBytes: Number.parseInt(process.env.PUBLISH_MAX_SITE_BYTES, 10) || 1024 * 1024 * 1024,
+    maxSiteFiles: Number.parseInt(process.env.PUBLISH_MAX_SITE_FILES, 10) || 20000,
     keepVersions: Math.max(2, Number.parseInt(process.env.PUBLISH_KEEP_VERSIONS, 10) || 3),
     verifyPublicUrl: process.env.PUBLISH_VERIFY_PUBLIC_URL !== undefined
       ? process.env.PUBLISH_VERIFY_PUBLIC_URL === 'true'

@@ -26,10 +26,9 @@ import { SECTION_EDITOR_MESSAGES } from './frameMessages';
 import ImageChangeModal, { pathInCode } from './ImageChangeModal';
 import SectionLayoutModal from './SectionLayoutModal';
 import Dropdown from './Dropdown';
+import { desktopFit, DESKTOP_WIDTH, MAX_SECTION_HEIGHT } from './sectionFit';
 
 const MAX_TEXT = 4000;
-const DESKTOP_WIDTH = 1240;
-const MAX_LAYOUT_WIDTH = 2400;
 // What the owner may type: the rest of the 4000 characters is room for the section's name and the notes put around it.
 const TYPED_MAX = MAX_TEXT - 500;
 const esc = (value) => String(value || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -223,7 +222,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       if (data.type === 'sec-dragging') setDragging(Boolean(data.on));
       if (data.type === 'studio-pending-text' && data.pendId) setInserts((list) => list.map((item) => (item.id === data.pendId ? { ...item, text: String(data.text || '').trim() ? data.text : 'New text' } : item)));
       if (data.type === 'studio-insert-moved' && data.pendId && data.ref) setInserts((list) => movePending(list, data.pendId, data.ref, data.placement));
-      if (data.type === 'sec-edit-height') setHeight(Math.max(120, Math.min(Number(data.height) || 160, 4000)));
+      if (data.type === 'sec-edit-height') setHeight(Math.max(120, Math.min(Number(data.height) || 160, MAX_SECTION_HEIGHT)));
       if (data.type === 'sec-edit-ready') { setReady(true); toFrame({ type: 'sec-snap', snap: snapOf(gridRef.current) }); setTimeout(() => toFrame({ type: 'describe-section-root' }), 60); }
       if (data.type === 'section-root' && data.element) { refs.current.set(data.element.elementId, rekey(data.element.ref)); setSectionRoot(data.element); toFrame({ type: 'design-group-read' }); }
       if (data.type === 'design-group-state' && data.state) setGroupState(data.state);
@@ -256,6 +255,8 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
         if (bp && !data.bp) toFrame({ type: 'move-to-bp', elementId: data.elementId, property: data.property, prev: data.prev, next: data.next, bp });
         setLog((current) => appendChange(current, data, { bp }));
       }
+      // A typing that changed a text: one step of the undo list (replayed by 'sec-text-set'; saved from the frame's text report, not as an op).
+      if (data.type === 'sec-text-op' && Number.isInteger(data.id)) setLog((current) => appendChange(current, { kind: 'text', elementId: `text:${data.id}`, property: 'text', prev: String(data.prev ?? ''), next: String(data.next ?? '') }));
       if (data.type === 'studio-image-edit') setImageEdit({ placeholder: Boolean(data.placeholder), src: String(data.src || ''), alt: String(data.alt || ''), width: Number(data.width) || 0, height: Number(data.height) || 0 });
     };
     frameMessage.current = onMessage;
@@ -409,7 +410,21 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   }, []);
   const requestClose = () => { if (dirty) setDiscardAsk(true); else onClose(); };
   useEffect(() => {
-    const onKey = (event) => { if (event.key === 'Escape' && !saving && !applying && !imageEdit && !swapPicker && !insertPicker && !bgPicker && !discardAsk) requestClose(); };
+    const onKey = (event) => {
+      // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y with the focus outside the section (a panel, a button): the section's own undo and redo.
+      // A text field being typed in keeps the browser's undo of its text; inside the section the frame sends these keys itself.
+      const key = String(event.key || '').toLowerCase();
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && (key === 'z' || key === 'y')) {
+        const active = document.activeElement;
+        const tag = String(active?.tagName || '').toLowerCase();
+        if (['input', 'textarea', 'select', 'iframe'].includes(tag) || active?.isContentEditable) return;
+        if (imageEdit || swapPicker || insertPicker || bgPicker || discardAsk) return;
+        event.preventDefault();
+        keyActions.current[key === 'y' || event.shiftKey ? 'redo' : 'undo']?.();
+        return;
+      }
+      if (event.key === 'Escape' && !saving && !applying && !imageEdit && !swapPicker && !insertPicker && !bgPicker && !discardAsk) requestClose();
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, saving, applying, imageEdit, swapPicker, insertPicker, bgPicker, discardAsk, dirty]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -659,6 +674,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   };
   // Undo and redo walk through the style and attribute changes made here; typed text has the browser's own undo while it is being typed.
   const replay = (item, value) => {
+    if (item.kind === 'text') { post({ type: 'sec-text-set', id: Number(String(item.elementId).slice(5)), html: String(value ?? '') }); return; }
     post({ type: item.kind === 'style' ? 'apply-visual-style' : 'apply-visual-attribute', elementId: item.elementId, property: item.name, attr: item.name, value, silent: true, breakpoint: item.bp || undefined });
     setTimeout(() => post({ type: 'refresh-selection' }), 30);
   };
@@ -988,10 +1004,10 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   useEffect(() => {
     if (avail <= 0 || height <= 0 || room <= 0) return;
     if (device !== 'desktop' || cw <= 0) { setFit(1); return; }
-    const wanted = Math.round(Math.min(MAX_LAYOUT_WIDTH, Math.max(DESKTOP_WIDTH, cw / Math.min(1, room / height))));
-    const width = Math.abs(wanted - layoutW) > 24 ? wanted : layoutW;
-    if (width !== layoutW) setLayoutW(width);
-    setFit(Math.max(0.3, Math.min(1, cw / width, room / height)));
+    // A section too tall to fit at a usable size is shown at its normal size and the canvas scrolls (see sectionFit.js).
+    const next = desktopFit({ cw, room, height, layoutW });
+    if (next.layoutW !== layoutW) setLayoutW(next.layoutW);
+    setFit(next.fit);
   }, [height, avail, room, cw, device, doc, layoutW]);
   const fitScale = fit;
   // The white page fills the whole height of the window area; the section itself keeps its own height at the top.

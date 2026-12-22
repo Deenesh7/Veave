@@ -12,10 +12,10 @@ const FONT_RANK = { 'font/woff2': 0, 'application/font-woff2': 0, 'font/woff': 1
 function limits(overrides = {}) {
   const number = (name, fallback) => { const value = Number.parseInt(process.env[name], 10); return Number.isFinite(value) && value > 0 ? value : fallback; };
   return {
-    totalBytes: overrides.totalBytes ?? number('CLONE_ASSET_BUDGET_BYTES', 36 * MB),   // images + fonts that ship in the project
+    totalBytes: overrides.totalBytes ?? number('CLONE_ASSET_BUDGET_BYTES', Number.MAX_SAFE_INTEGER),   // no cap by default: every asset of the source site is kept (set the variable to bring a cap back)
     maxImageEdge: overrides.maxImageEdge ?? number('CLONE_IMAGE_MAX_EDGE', 1920),
     smallImageBytes: overrides.smallImageBytes ?? number('CLONE_IMAGE_KEEP_BELOW_BYTES', 80 * 1024), // already small: left untouched
-    maxSingleBytes: overrides.maxSingleBytes ?? number('CLONE_ASSET_MAX_SINGLE_BYTES', 3 * MB),     // after optimisation
+    maxSingleBytes: overrides.maxSingleBytes ?? number('CLONE_ASSET_MAX_SINGLE_BYTES', 200 * MB),     // after optimisation: only a file that is clearly not a web asset is refused
     quality: overrides.quality ?? number('CLONE_IMAGE_QUALITY', 80),
     heavyImageBytes: overrides.heavyImageBytes ?? number('CLONE_HEAVY_IMAGE_BYTES', 300 * 1024),
     heavyImageEdge: overrides.heavyImageEdge ?? number('CLONE_HEAVY_IMAGE_EDGE', 1280),

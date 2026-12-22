@@ -229,7 +229,8 @@ function buildKnowledgeBase({ research, orgTokens = [], typed = {} } = {}) {
       retrievedAt: fact.retrievedAt || '', lastVerified: fact.retrievedAt || '', publishedAt: clean(fields.publishedAt || fields.date || '', 40), asOf: fields.asOf || fields.year || '',
       corroborated: (fact.corroboratedBy || []).length > 0, factIds: [fact.id], origin,
       // An item of a list keeps its parent finding: it is exactly as verified as that finding (same page, same quote), never more.
-      ...(list ? { parentFactId: fact.id, listGroup: fact.id, listIndex: list.index, listSize: list.size, derivedFrom: 'list' } : {})
+      // Its own value is the item ("100+ bed ICU"); the list's whole sentence is its provenance, kept apart so it is cited, not repeated.
+      ...(list ? { parentFactId: fact.id, listGroup: fact.id, listIndex: list.index, listSize: list.size, derivedFrom: 'list', itemValue: clean(explicit?.fields?.name || '', 200), sourceSentence: clean(fact.claim, 500) } : {})
     };
     if (type === 'metric' || fields.value !== undefined) {
       const value = Number(String(fields.value).replace(/,/g, ''));
@@ -344,14 +345,54 @@ function buildKnowledgeBase({ research, orgTokens = [], typed = {} } = {}) {
     }
     delete record.alternatives;
   }
+  // The same thing found twice in other words ("25-bed PICU" on one page, "25-bed paediatric ICU with ECMO" on another): the record that
+  // says everything the other says carries both, with both sources. Nothing is lost; the page is not asked to show one thing twice.
+  const mergedRecords = [];
+  for (let index = final.length - 1; index >= 0; index -= 1) {
+    const record = final[index];
+    const keeper = final.find((other, at) => other !== record && subsumes(other, record) && (!subsumes(record, other) || at < index));
+    if (!keeper) continue;
+    for (const url of record.sources) if (!keeper.sources.includes(url)) keeper.sources.push(url);
+    keeper.official = keeper.official || record.official;
+    keeper.corroborated = keeper.corroborated || keeper.sources.length > 1;
+    keeper.factIds.push(...record.factIds.filter((id) => !keeper.factIds.includes(id)));
+    (keeper.alsoStatedAs = keeper.alsoStatedAs || []).push(record.title, ...(record.alsoStatedAs || []));
+    mergedRecords.push({ title: record.title, into: keeper.title, sources: record.sources.slice(0, 2) });
+    final.splice(index, 1);
+    duplicates += 1;
+  }
   final.forEach((record, index) => { record.id = `K${index + 1}`; record.confidence = record.status === 'conflict' ? 'low' : (record.corroborated || (record.official && record.quote) ? 'high' : 'medium'); record.verification = record.status === 'conflict' ? 'conflicting' : (record.corroborated ? 'corroborated' : 'single-source'); });
   const byType = {};
   for (const record of final) (byType[record.type] = byType[record.type] || []).push(record);
   const sources = (research?.sources || []).map((source) => ({ url: source.url, title: source.title, tier: source.tier, official: ['official', 'government', 'academic'].includes(source.tier) }));
   return {
-    organisation: research?.organization?.name || '', officialUrl: research?.organization?.officialUrl || '', records: final, byType, conflicts, dropped, sources,
+    organisation: research?.organization?.name || '', officialUrl: research?.organization?.officialUrl || '', records: final, byType, conflicts, dropped, sources, mergedRecords,
     stats: { facts: facts.length, records: final.length, duplicatesMerged: duplicates, dropped: dropped.length, conflicts: conflicts.length, byType: Object.fromEntries(Object.entries(byType).map(([type, list]) => [type, list.length])), pages: sources.length, official: sources.filter((s) => s.official).length, external: sources.filter((s) => !s.official).length }
   };
+}
+
+const MEANING = [[/\bpicu\b/g, 'paediatric icu'], [/\bnicu\b/g, 'neonatal icu'], [/\bpediatric/g, 'paediatric'], [/\bintensive care(?: unit)?s?\b/g, 'icu'], [/\blinac\b/g, 'linear accelerator'], [/\bcenters?\b/g, 'centre'], [/\bbedded\b/g, 'bed'],
+  [/\bone\b/g, '1'], [/\btwo\b/g, '2'], [/\bthree\b/g, '3'], [/\bfour\b/g, '4'], [/\bfive\b/g, '5'], [/\bsix\b/g, '6'], [/\bseven\b/g, '7'], [/\beight\b/g, '8'], [/\bnine\b/g, '9'], [/\bten\b/g, '10']];
+const MEANING_STOP = new Set(['the', 'a', 'an', 'and', 'of', 'with', 'on', 'in', 'at', 'for', 'site', 'more', 'than', 'over', 'its', 'has', 'have']);
+/** What a record states, as words with one spelling per meaning, and the figures it states. */
+function meaningOf(record) {
+  let text = ` ${String([record.title, record.fields?.value ?? '', record.fields?.unit ?? ''].join(' ')).toLowerCase().replace(/(\d),(\d)/g, '$1$2').replace(/[^\p{L}\p{N}.]+/gu, ' ')} `;
+  for (const [pattern, word] of MEANING) text = text.replace(pattern, word);
+  const words = text.split(' ').map((word) => word.replace(/^\.+|\.+$/g, '')).filter((word) => word && !MEANING_STOP.has(word)).map((word) => (/\d/.test(word) ? word : word.replace(/(?:ies|es|s)$/, (end) => (end === 'ies' ? 'y' : ''))));
+  return { words: new Set(words), figures: new Set(words.filter((word) => /^\d/.test(word))) };
+}
+const NEVER_MERGED = /person|people|program|course|degree|fee|contact|address|news|event|award|rank|accredit|publication/i;
+/** `keeper` says everything `record` says: every word and every figure of the record is in it. People, programmes, fees, contacts and dated items are never merged this way. */
+function subsumes(keeper, record) {
+  if (NEVER_MERGED.test(keeper.type) || NEVER_MERGED.test(record.type) || keeper.status === 'conflict' || record.status === 'conflict' || keeper.alternatives?.length || record.alternatives?.length) return false;
+  const one = meaningOf(keeper); const two = meaningOf(record);
+  if (!two.words.size || two.words.size > one.words.size) return false;
+  // A bare figure or a single common word says too little to be "the same thing".
+  if ([...two.words].every((word) => /^\d/.test(word))) return false;
+  if ([...two.figures].some((figure) => !one.figures.has(figure))) return false;
+  // A record with a figure is not carried by one that states a different figure for it.
+  if (two.figures.size === 0 && one.figures.size > 0 && two.words.size === 1 && [...two.words][0].length < 4) return false;
+  return [...two.words].every((word) => one.words.has(word));
 }
 
 /** A person's name is never a statistic, a figure is never a person: returns the violations (empty when the base is sound). */
@@ -433,4 +474,4 @@ const corpusOf = (kb) => (kb?.records || []).map((record) => `${record.summary} 
 /** A short, storable summary (no long texts) for the job record. */
 const summarizeKnowledge = (kb) => kb && ({ organisation: kb.organisation, stats: kb.stats, conflicts: kb.conflicts.slice(0, 10), dropped: kb.dropped.slice(0, 10), records: kb.records.slice(0, 120).map(({ id, type, title, sources, official, confidence, asOf, status }) => ({ id, type, title: String(title).slice(0, 140), sources: sources.slice(0, 3), official, confidence, asOf, ...(status ? { status } : {}) })) });
 
-module.exports = { TYPES, extractTypes, groundFields, buildKnowledgeBase, validateKnowledgeBase, classify, parsePerson, parseMetric, corpusOf, summarizeKnowledge, stripHonorific, squash };
+module.exports = { subsumes, meaningOf, TYPES, extractTypes, groundFields, buildKnowledgeBase, validateKnowledgeBase, classify, parsePerson, parseMetric, corpusOf, summarizeKnowledge, stripHonorific, squash };

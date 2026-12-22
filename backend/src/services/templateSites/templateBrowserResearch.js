@@ -71,16 +71,25 @@ const depthFor = ({ request = '', deps = {} }) => {
 /** One browser research per organisation + request (the page queue asks for several at once: they share it). A deep research is shared by every page of the website. */
 function runOnce({ organisation, request, pageName, signal, deps, onStep, depth = 'focused', officialUrl = '' }) {
   const key = depth === 'comprehensive' ? keyOf(`${organisation} ${officialUrl}`.trim(), 'comprehensive') : keyOf(`${organisation} ${officialUrl}`.trim(), request);
+  const profiler = require('../../utils/jobProfiler');
   const hit = runs.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS && !deps.noCache) { if (hit.progress && deps.onResearchProgress) Promise.resolve(deps.onResearchProgress(hit.progress.snapshot(), { replay: true })).catch(() => {}); return hit.promise; }
-  // The evidence of this organisation already exists: a research of the same organisation (and official site) that finished complete in
-  // this job's window is used again, whatever it was asked for (the picture stage and the page writer used to research it twice).
+  if (hit && Date.now() - hit.at < CACHE_MS && !deps.noCache) {
+    profiler.noteResearch({ kind: hit.done ? 'reused' : 'joined', organisation, key: depth, detail: hit.done ? 'the same research, finished' : 'the same research, still running' });
+    logger.info(`[RESEARCH_REUSE] ${organisation}: ${hit.done ? 'the finished' : 'the running'} ${depth} research of ${Math.round((Date.now() - hit.at) / 1000)}s ago is ${hit.done ? 'reused' : 'joined'}; nothing is searched again.`);
+    if (hit.progress && deps.onResearchProgress) Promise.resolve(deps.onResearchProgress(hit.progress.snapshot(), { replay: true })).catch(() => {});
+    return hit.promise;
+  }
+  // The evidence of this organisation already exists: a research of the same organisation (and official site) with verified facts in this
+  // window is used again when it went at least as deep as this one asks (a focused research is not reused for a comprehensive request: it
+  // would leave out what the deeper one reads, silently). What it did not answer stays in its "not found" list.
   const org = squash(`${organisation} ${officialUrl}`);
   const done = completeByOrganisation.get(org);
-  if (done && Date.now() - done.at < CACHE_MS && !deps.noCache) {
-    logger.info(`[RESEARCH_REUSE] ${organisation}: the complete research of ${Math.round((Date.now() - done.at) / 1000)}s ago is reused (${done.facts} verified fact(s)); nothing is searched again.`);
+  if (done && Date.now() - done.at < CACHE_MS && !deps.noCache && (done.depth === 'comprehensive' || depth !== 'comprehensive')) {
+    profiler.noteResearch({ kind: 'reused', organisation, key: depth, detail: `${done.depth} research with ${done.facts} verified fact(s)` });
+    logger.info(`[RESEARCH_REUSE] ${organisation}: the ${done.depth} research of ${Math.round((Date.now() - done.at) / 1000)}s ago is reused (${done.facts} verified fact(s)); nothing is searched again.`);
     return done.promise;
   }
+  profiler.noteResearch({ kind: 'started', organisation, key: depth, detail: String(request || '').slice(0, 160) });
   const progress = new ResearchProgress({ persist: (snapshot) => (deps.onResearchProgress ? deps.onResearchProgress(snapshot) : null) });
   const worker = deps.browserWorker || require('../ai/workers/browserResearchWorker');
   const { makeAsk, makeVision } = require('../ai/workers/modelClients');
@@ -89,11 +98,15 @@ function runOnce({ organisation, request, pageName, signal, deps, onStep, depth 
   const budget = researchBudget(depth);
   // The official address goes into the request: the research reads it first and treats it as the primary source.
   const official = officialUrl ? ` Its official website is ${officialUrl}.` : '';
+  // A comprehensive research is shared by everything in the job (the picture stage starts it, the page writer joins it): it is asked for
+  // the facts of the whole website AND the organisation's own photographs, with the owner's own request, whoever starts it.
+  const shared = require('../../utils/aiContext').get().jobResearch?.request;
   const prompt = depth === 'comprehensive'
-    ? `Research ${organisation} thoroughly for its whole website (this page: "${pageName || 'main'}").${official} ${request}`.slice(0, 1800)
+    ? `Research ${organisation} thoroughly for its whole website (this page: "${pageName || 'main'}"): verified facts for every part of it, and its own real photographs (campus or premises, buildings, facilities, events).${official} ${shared || request}`.slice(0, 1800)
     : `Research ${organisation} for the "${pageName || 'main'}" page of its website.${official} ${request}`.slice(0, 1800);
   const promise = worker.runBrowserResearch({
-    prompt, mode: 'create', saveImages: false, signal, progress, env: budget.env, onStep,
+    // The organisation is already known here: the worker uses it if its own reading of the prompt fails, instead of guessing from the wording.
+    prompt, organization: organisation, mode: 'create', saveImages: false, signal, progress, env: budget.env, onStep,
     ask: makeAsk({ maxTokens: 900, signal }), vision: cfg.visionEval ? makeVision({ model: cfg.visionModel, signal }) : null,
     limits: budget.limits,
     log: { info: (m) => logger.info(`template research: ${m}`), warn: (m) => logger.warn(`template research: ${m}`), error: (m) => logger.error(`template research: ${m}`) }
@@ -108,10 +121,15 @@ function runOnce({ organisation, request, pageName, signal, deps, onStep, depth 
       const place = result.research.organization.location || result.research.contact?.address || '';
       if (place) { locations.set(squash(organisation), place); locations.set(squash(result.research.organization.name || organisation), place); }
     }
-    if (result?.research?.diagnostics?.status === 'completed' && result.research.verifiedFacts?.length) completeByOrganisation.set(org, { at: Date.now(), promise: Promise.resolve(result), facts: result.research.verifiedFacts.length });
+    if (result?.research?.verifiedFacts?.length) completeByOrganisation.set(org, { at: Date.now(), promise: Promise.resolve(result), facts: result.research.verifiedFacts.length, depth });
+    const entry = runs.get(key);
+    // A research that did not run at all (nothing came back) is not kept: the next stage that asks starts a fresh one instead of
+    // reusing "nothing" for half an hour. A research that ran and found little is kept, so a blocked search is not repeated at once.
+    if (!result) { if (entry && entry.promise === promise) runs.delete(key); logger.warn(`[RESEARCH] ${organisation}: the ${depth} research returned nothing; it is not reused, the next request starts a new one.`); }
+    else if (entry) entry.done = true;
     return result;
   });
-  runs.set(key, { at: Date.now(), promise, progress });
+  runs.set(key, { at: Date.now(), promise, progress, done: false });
   promise.catch(() => runs.delete(key));
   return promise;
 }
@@ -160,7 +178,10 @@ async function research({ organisation, target = false, officialUrl = '', instru
   try {
     const depth = depthFor({ request, deps });
     const result = await runOnce({ organisation, request, pageName, signal, deps, onStep, depth, officialUrl });
-    if (!result || !result.research.verifiedFacts.length) return null;
+    if (!result || !result.research.verifiedFacts.length) {
+      logger.warn(`[RESEARCH] ${organisation}: the browser research found no verified facts${result ? '' : ' (it did not run)'}; the quick web search is used instead.`);
+      return null;
+    }
     // Research that never reached the organisation's own website is not research OF it: nothing of it is used, and the writer is told
     // so (it writes without names, figures or dates instead of filling them from elsewhere).
     if (result.research.identity && result.research.identity.confirmed === false) {
@@ -197,8 +218,13 @@ async function research({ organisation, target = false, officialUrl = '', instru
     if (kb) {
       progress?.begin('structure', 'planning the sections and layouts from the researched records');
       const images = (result.selectedImages || []).concat((result.discoveredImages || []).filter((image) => !(result.selectedImages || []).includes(image) && poolEligible(image, result.analysis?.nameTokens || [])))
-        .map((image) => ({ url: image.url, section: image.section, alt: image.alt, caption: image.caption, note: image.note, title: image.title, nearHeading: image.nearHeading, width: image.width, height: image.height, sourcePage: image.sourcePage, sourceHost: image.sourceHost }));
-      architecture = await architectureModule.planArchitecture({ kb, page: page || { name: pageName || '', route: '' }, instruction: `${instruction || ''} ${request || ''}`.trim(), images, existing, intent, ask: deps.askDesignPlan, signal });
+        .map((image) => ({ url: image.url, section: image.section, alt: image.alt, caption: image.caption, note: image.note, title: image.title, nearHeading: image.nearHeading, width: image.width, height: image.height, sourcePage: image.sourcePage, sourceHost: image.sourceHost, tier: image.tier, relevance: image.relevance, license: image.license || null, sha256: image.sha256 || '', valid: image.valid, retrievedAt: image.inspectedAt || new Date().toISOString() }));
+      architecture = await require('../../utils/jobProfiler').stage('section_planning', async () => {
+        const verifyPicture = sectionPictureCheck({ deps, signal, organisation: found, images: result.discoveredImages || [] });
+        const planned = await architectureModule.planArchitecture({ kb, page: page || { name: pageName || '', route: '' }, instruction: `${instruction || ''} ${request || ''}`.trim(), images, existing, intent, ask: deps.askDesignPlan, verifyPicture, signal });
+        require('../../utils/jobProfiler').note({ records: kb.records.length, sections: planned.sections.length, retries: planned.retries || 0 });
+        return planned;
+      });
       logger.info(`[ARCHITECTURE] ${pageName || 'page'}: ${architecture.sections.length} section(s) planned (${architecture.sections.map((spec) => `${spec.title}:${spec.layout}${spec.imageFree ? '/no-image' : ''}`).join(', ') || 'none'}) planned by ${architecture.source}; not used: ${architecture.dropped.map((item) => item.category).join(', ') || 'none'}`);
       progress?.complete('structure', `${architecture.sections.length} section${architecture.sections.length === 1 ? '' : 's'} planned`);
       block = [
@@ -288,6 +314,36 @@ async function looksRight(looker, entry, image, organisation) {
   } catch { return true; } // an unreadable answer must not discard a picture the metadata already approved
 }
 
+/**
+ * The vision check of a section picture (templateSectionPictures.verify): the picture's own file, shown to the vision model with the
+ * section it is planned for. Accepted only as a real photograph that fits the section, of no other place, not text or a graphic. Unlike
+ * the slot check above it fails closed: no file, no answer or an unreadable answer rejects the picture. null without a vision model.
+ */
+function sectionPictureCheck({ deps = {}, signal, organisation, images = [] }) {
+  const looker = deps.vision !== undefined ? deps.vision : (() => { try { const cfg = require('../ai/images/imageConfig').imageConfig(); return cfg.visionEval ? require('../ai/workers/modelClients').makeVision({ model: cfg.visionModel, signal }) : null; } catch { return null; } })();
+  if (!looker) return null;
+  const byUrl = new Map(images.filter((image) => image?.buffer).map((image) => [image.url, image]));
+  const bySha = new Map(images.filter((image) => image?.buffer && image.sha256).map((image) => [image.sha256, image]));
+  return async (picture, spec) => {
+    const source = byUrl.get(picture.url) || bySha.get(picture.sha256);
+    if (!source?.buffer) return { ok: false, reason: 'its file is not available to check' };
+    try {
+      const preview = await sharp(source.buffer).rotate().resize({ width: 640, height: 640, fit: 'inside' }).jpeg({ quality: 72 }).toBuffer();
+      const raw = await looker({ system: VISION_SYSTEM, user: `The organisation: ${organisation}. The slot: the "${spec.title}" section of its page${spec.purpose ? ` (${String(spec.purpose).slice(0, 160)})` : ''}; the picture must show this organisation's own premises, facilities, people or activity that fit this section.`, image: `data:image/jpeg;base64,${preview.toString('base64')}` });
+      const verdict = JSON.parse((String(raw).match(/\{[\s\S]*\}/) || ['{}'])[0]);
+      const fit = Number(verdict.fit);
+      if (verdict.photograph !== true) return { ok: false, reason: 'not a photograph' };
+      if (verdict.textOrGraphic === true) return { ok: false, reason: 'text or a graphic' };
+      if (verdict.otherPlace === true) return { ok: false, reason: 'shows another place' };
+      if (!Number.isFinite(fit) || fit < minFit()) return { ok: false, reason: `does not fit the section (fit ${Number.isFinite(fit) ? fit : '?'})` };
+      return { ok: true, fit };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return { ok: false, reason: `the vision check failed (${String(error.message).slice(0, 80)})` };
+    }
+  };
+}
+
 /** The pool of researched pictures of an organisation (researching once, when none exist yet). */
 async function poolFor({ organisation, pageName, signal, deps }) {
   const found = await rawPoolFor({ organisation, pageName, signal, deps });
@@ -361,12 +417,19 @@ async function rawPoolFor({ organisation, pageName, signal, deps }) {
     }
   }
   try {
-    await runOnce({ organisation, request: 'Find the organisation\'s own real photographs: its logo is NOT needed, but its campus or premises, buildings, laboratories or workplaces, facilities, people at work and events. Select only photographs that really show the organisation.', pageName, signal, deps });
+    // The job researches this organisation in depth anyway (a rewrite for it): the pictures come from that one shared research, which the
+    // page writer then joins, instead of a photo research of its own followed by a second, deeper research of the same organisation.
+    const job = require('../../utils/aiContext').get().jobResearch;
+    const shared = job?.depth === 'comprehensive' && job.organisation && require('./templateWebResearch').samesOrganisation(job.organisation, organisation);
+    await require('../../utils/jobProfiler').stage('image_research', () => (shared
+      ? runOnce({ organisation: job.organisation, request: job.request, pageName, signal, deps, depth: 'comprehensive', officialUrl: job.officialUrl })
+      : runOnce({ organisation, request: 'Find the organisation\'s own real photographs: its logo is NOT needed, but its campus or premises, buildings, laboratories or workplaces, facilities, people at work and events. Select only photographs that really show the organisation.', pageName, signal, deps })));
   } catch (error) {
     if (signal?.aborted) throw error;
     logger.warn(`Researched photographs for ${organisation} are not available: ${error.message}`);
   }
-  return (pools.get(key)?.images) || [];
+  const job = require('../../utils/aiContext').get().jobResearch;
+  return (pools.get(key)?.images) || (job?.organisation ? pools.get(squash(job.organisation))?.images : null) || [];
 }
 
 const STOP_WORDS = new Set(['a', 'an', 'the', 'with', 'of', 'in', 'on', 'at', 'for', 'and', 'or', 'to', 'by', 'from', 'that', 'this', 'its', 'their', 'photo', 'photograph', 'picture', 'image', 'real', 'natural', 'looking', 'scene', 'showing', 'shows', 'where']);
@@ -523,4 +586,4 @@ async function findPhoto(args) {
   return require('./templatePhotoSearch').findPhoto(args);
 }
 
-module.exports = { poolSummary, slotQuery, searchForSlot, poolEligible, looksRight, realOrganisationOf, isPerson, personAllowed, enabled, photosEnabled, research, findResearchedPhoto, findPhoto, matchScore, poolFor, remember, structure, _reset: () => { runs.clear(); pools.clear(); locations.clear(); } };
+module.exports = { sectionPictureCheck, poolSummary, slotQuery, searchForSlot, poolEligible, looksRight, realOrganisationOf, isPerson, personAllowed, enabled, photosEnabled, research, findResearchedPhoto, findPhoto, matchScore, poolFor, remember, structure, _reset: () => { runs.clear(); pools.clear(); locations.clear(); completeByOrganisation.clear(); } };

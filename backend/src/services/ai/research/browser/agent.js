@@ -146,6 +146,7 @@ async function runResearchAgent({ prompt, analysis, toolbox, ctx, service, model
         }
       }
       toolCalls += 1;
+      if (!BOOKKEEPING.has(name)) { try { require('../../../../utils/jobProfiler').noteResearch({ kind: 'tool', tool: name }); } catch { /* profiling is optional */ } }
       trace.push({ tool: name, target: brief(args), ok: !result?.error });
       // One line per tool call with what it really returned (a page's text length, a finding's verdict, an error): zero findings is explained by these.
       log?.info(`[RESEARCH_TOOL] ${name} ${brief(args)} -> ${result?.error ? `ERROR ${String(result.error).slice(0, 120)}` : summarize(name, result)}`);

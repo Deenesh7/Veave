@@ -108,6 +108,19 @@ function contextAround(files, url) {
   return { alt: '', nearby: '' };
 }
 
+const OPTIMISE_MAX_SIDE = 1920;
+/** A downloaded picture made fit for a page: see above. Returns { body, extension }; the original when optimising fails or does not help. */
+async function optimise(body, extension) {
+  if (!['jpg', 'jpeg', 'png', 'webp', 'avif'].includes(String(extension).toLowerCase())) return { body, extension };
+  try {
+    const sharp = require('sharp');
+    const meta = await sharp(body).metadata();
+    const large = Math.max(meta.width || 0, meta.height || 0) > OPTIMISE_MAX_SIDE;
+    const out = await sharp(body).rotate().resize({ width: OPTIMISE_MAX_SIDE, height: OPTIMISE_MAX_SIDE, fit: 'inside', withoutEnlargement: true }).webp({ quality: 82, alphaQuality: 90 }).toBuffer();
+    return large || out.length < body.length ? { body: out, extension: 'webp' } : { body, extension };
+  } catch { return { body, extension }; }
+}
+
 /**
  * @param beforeFiles  the saved project (URLs it already uses are left alone)
  * @param files        the project after the edit was applied
@@ -143,11 +156,14 @@ async function localizeIntroducedRemoteImages({ beforeFiles = [], files = [], ch
           const verdict = await gate({ url, body, context: contextAround(changed, url) });
           if (verdict && verdict.ok === false) { const error = new Error(`the image was judged unrelated to where it was placed (${verdict.reason || 'it does not match'})`); error.unrelated = true; throw error; }
         }
+        // Named by the original's fingerprint (a planned picture is recognised by it), stored optimised: at most 1920 px on its long side,
+        // WebP when that is smaller (or the original was larger); never cropped, never enlarged; SVG and GIF as they are.
         const hash = createHash('sha256').update(body).digest('hex').slice(0, 10);
-        const filePath = `public/assets/images/added-${hash}.${image.extension}`;
+        const stored = await optimise(body, image.extension);
+        const filePath = `public/assets/images/added-${hash}.${stored.extension}`;
         localPathByUrl.set(url, `/${filePath.slice('public/'.length)}`);
         if (!existingPaths.has(filePath) && !added.some((file) => file.path === filePath)) {
-          added.push({ path: filePath, content: body.toString('base64'), language: 'binary', encoding: 'base64' });
+          added.push({ path: filePath, content: stored.body.toString('base64'), language: 'binary', encoding: 'base64' });
         }
         return;
       } catch (error) {
@@ -195,7 +211,9 @@ async function localizeIntroducedRemoteImages({ beforeFiles = [], files = [], ch
     replaced.push(updated);
     return updated;
   });
-  return { files: [...next, ...added], added, replaced, failed, skipped };
+  // Which address became which file: a picture planned by its address is found on the page by its file (the bytes a CDN serves may differ
+  // from those the research downloaded, so the file's name is no fingerprint of the research's copy).
+  return { files: [...next, ...added], added, replaced, failed, skipped, mapping: [...localPathByUrl] };
 }
 
-module.exports = { contextAround, primeImageCache, findRemoteImageUrls, localizeIntroducedRemoteImages, downloadPublicImage, sniffImage };
+module.exports = { contextAround, primeImageCache, findRemoteImageUrls, localizeIntroducedRemoteImages, downloadPublicImage, sniffImage, optimise };

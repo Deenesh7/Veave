@@ -38,29 +38,76 @@ const compactFields = (fields = {}) => Object.fromEntries(Object.entries(fields)
 /**
  * @param input { research: the research object, knowledge: the knowledge base, target: { name, officialUrl } }
  */
+/** A fact's own value when it shares its source sentence with others: what the record names, with the attributes it carries. */
+function itemValueOf(record) {
+  const title = clean(record.itemValue || record.title, 200);
+  const extra = Object.entries(record.fields || {}).filter(([key, value]) => ['string', 'number'].includes(typeof value) && value !== '' && !/^(?:name|title|label|topic|roleKind|tenure)$/.test(key) && norm(value) !== norm(title) && !norm(title).includes(norm(value)))
+    .slice(0, 5).map(([key, value]) => `${key.replace(/_/g, ' ')}: ${clean(value, 80)}`);
+  return extra.length ? `${title} (${extra.join('; ')})` : title;
+}
+
+const CONTENT_STOP = new Set(['the', 'and', 'for', 'with', 'its', 'has', 'have', 'are', 'was', 'were', 'that', 'this', 'from', 'into', 'more', 'than', 'also', 'which']);
+const contentTokens = (value) => new Set(norm(value).split(' ').filter((word) => word.length >= 3 && !CONTENT_STOP.has(word)).map((word) => word.replace(/(?:ies|es|s)$/, '')));
+const figuresOf = (value) => (String(value).match(/\d[\d,]*(?:\.\d+)?/g) || []).map((item) => item.replace(/,/g, '')).sort().join('|');
+/** Two facts say the same thing: the same normalised words, or nearly all content words shared with the same figures. Different figures never merge. */
+function sameStatement(a, b) {
+  if (a.category !== b.category || figuresOf(a.value) !== figuresOf(b.value)) return false;
+  if (norm(a.value) === norm(b.value)) return true;
+  const one = contentTokens(a.value); const two = contentTokens(b.value);
+  if (one.size < 3 || two.size < 3) return false;
+  const shared = [...one].filter((word) => two.has(word)).length;
+  return shared / (one.size + two.size - shared) >= 0.85;
+}
+
+/**
+ * @param input { research: the research object, knowledge: the knowledge base, target: { name, officialUrl } }
+ *
+ * Each fact has its OWN value and, apart from it, the source sentence it was read in (provenance). Records that share one source sentence
+ * (the items of a list, several things one finding states) each get what they themselves say as the value: the sentence is kept once per
+ * group, for citation, and is never the value of every item (the writer used to print it once per item).
+ */
 function buildEvidence({ research = null, knowledge = null, target = null } = {}) {
   const records = knowledge?.records || [];
   const seen = new Set();
   const facts = [];
+  const bySentence = new Map();
+  for (const record of records) { const key = norm(record.sourceSentence || record.summary); if (key) bySentence.set(key, (bySentence.get(key) || 0) + 1); }
+  const merged = {};
   for (const record of records) {
-    // One fact per statement: the knowledge base merged duplicates already; a record restating another word for word is not kept twice.
-    // The items of one list share the list's statement: the title tells them apart.
+    // One fact per statement: a record restating another word for word is not kept twice.
     const key = `${record.type}|${clean(record.title, 200).toLowerCase()}|${clean(record.summary, 300).toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    facts.push({
-      id: record.id, category: categoryOf(record), type: record.type, title: clean(record.title, 200), value: clean(record.summary || record.title, 500), fields: compactFields(record.fields),
+    const sentence = clean(record.sourceSentence || record.summary || record.title, 500);
+    const shared = record.derivedFrom === 'list' || (bySentence.get(norm(sentence)) || 0) > 1;
+    const fact = {
+      id: record.id, category: categoryOf(record), type: record.type, title: clean(record.title, 200), value: shared ? itemValueOf(record) : sentence, fields: compactFields(record.fields),
+      // Provenance: the sentence of the source this was read in, and the group of facts that share it.
+      sourceSentence: sentence, item: shared, group: shared ? (record.listGroup || record.factIds?.[0] || '') : '',
       sourceUrl: record.sources?.[0] || '', sources: (record.sources || []).slice(0, 4), sourceType: record.official ? 'official' : (record.tiers?.[0] || 'other'),
       verification: record.status === 'conflict' ? 'conflicting' : (record.verification || 'verified'), context: clean(record.quote || record.context, 300),
       conflicts: (record.alternatives || record.superseded || []).slice(0, 4).map((item) => ({ value: item.value, unit: item.unit || '', asOf: item.asOf || '', source: item.sources?.[0] || '' })),
-      asOf: record.asOf || '', factIds: (record.factIds || []).slice(0, 6)
-    });
+      asOf: record.asOf || '', factIds: (record.factIds || []).slice(0, 6), mergedIds: []
+    };
+    // The same statement from another finding or source: one fact, with both sources and both ids (nothing is lost, nothing is said twice).
+    const twin = facts.find((other) => sameStatement(other, fact));
+    if (twin) {
+      twin.mergedIds.push(fact.id);
+      twin.sources = [...new Set([...twin.sources, ...fact.sources])].slice(0, 6);
+      twin.factIds = [...new Set([...twin.factIds, ...fact.factIds])].slice(0, 8);
+      if (fact.sourceType === 'official' && twin.sourceType !== 'official') { twin.sourceType = 'official'; twin.sourceUrl = fact.sourceUrl; }
+      merged[fact.id] = twin.id;
+      continue;
+    }
+    facts.push(fact);
   }
   const organisation = target?.name || research?.organization?.name || '';
   return {
     version: 1, organisation, officialUrl: target?.officialUrl || research?.organization?.officialUrl || '',
     identity: research?.identity ? { confirmed: research.identity.confirmed !== false, reasons: (research.identity.reasons || []).slice(0, 6) } : null,
     facts,
+    // Ids of records that state what another fact states: each points to the fact that carries it.
+    merged,
     // Found by the research but not verified (the quote was not on the page, another institution ...): never used, but reported.
     unverified: (research?.unverifiedFacts || []).slice(0, 80).map((fact) => ({ claim: clean(fact.claim, 300), sourceUrl: fact.sourceUrl || '', reason: clean(fact.reason, 200) })),
     // Verified, but the knowledge base could not store it as a record (no number for a figure, no name for a person ...).
@@ -72,7 +119,8 @@ function buildEvidence({ research = null, knowledge = null, target = null } = {}
   };
 }
 
-const factLine = (fact) => `- [${fact.id}] (${fact.category}) ${fact.value}${fact.conflicts.length ? ` [SOURCES DISAGREE: ${fact.conflicts.map((item) => `${item.value}${item.unit ? ` ${item.unit}` : ''}${item.asOf ? ` (${item.asOf})` : ''}`).join(' / ')}; show both with their sources or leave the figure out]` : ''} [source: ${fact.sourceUrl || 'unknown'}]`;
+const factLine = (fact) => `- [${fact.id}] (${fact.category}) ${fact.value}${fact.conflicts.length ? ` [SOURCES DISAGREE: ${fact.conflicts.map((item) => `${item.value}${item.unit ? ` ${item.unit}` : ''}${item.asOf ? ` (${item.asOf})` : ''}`).join(' / ')}; show both with their sources or leave the figure out]` : ''} [${fact.sourceKey || `source: ${fact.sourceUrl || 'unknown'}`}]`;
+const HIGH_VALUE = new Set(['overview', 'people', 'programmes', 'facilities', 'accreditations', 'contact', 'history', 'metrics']);
 const wordsOf = (value) => new Set((String(value || '').toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || []));
 
 /**
@@ -80,26 +128,45 @@ const wordsOf = (value) => new Set((String(value || '').toLowerCase().match(/[\p
  * that does not fit the budget is held back with the reason (never silently): the coverage report shows it as "not passed to generation".
  * @param options { planned: ids already given in the planned sections, budget: characters, focus: words of the page or section }
  */
-function evidenceBlock(evidence, { planned = [], budget = Number.parseInt(process.env.TEMPLATE_EVIDENCE_CHARS, 10) || 6000, focus = '' } = {}) {
+function evidenceBlock(evidence, { planned = [], budget = Number.parseInt(process.env.TEMPLATE_EVIDENCE_CHARS, 10) || 10000, focus = '' } = {}) {
   if (!evidence?.facts?.length) return { block: '', passed: [...planned], notPassed: [] };
   const inPlan = new Set(planned);
   const focusWords = wordsOf(focus);
   const rest = evidence.facts.filter((fact) => !inPlan.has(fact.id));
   // Retrieval by relevance: facts that share words with the page or section first, official facts before others, then in research order.
-  const score = (fact) => [...wordsOf(`${fact.title} ${fact.value} ${fact.category}`)].filter((word) => focusWords.has(word)).length * 2 + (fact.sourceType === 'official' ? 1 : 0);
+  // A high-value kind of information that no planned section carries (the planner left the facilities out, say) is not silently
+  // lost: its facts come first and are marked, so the writer gives them a place. Nothing becomes mandatory by this.
+  const plannedCategories = new Set(evidence.facts.filter((fact) => inPlan.has(fact.id)).map((fact) => fact.category));
+  const important = (fact) => HIGH_VALUE.has(fact.category) && !plannedCategories.has(fact.category);
+  const sporty = (fact) => HIGH_VALUE.has(fact.category) && /\b(?:sport|gym|swimming|tennis|playground|stadium|hostel|librar|auditorium)/i.test(`${fact.title} ${fact.value}`) && planned.length > 0;
+  const marked = (fact) => important(fact) || sporty(fact);
+  const score = (fact) => (marked(fact) ? 100 : 0) + [...wordsOf(`${fact.title} ${fact.value} ${fact.category}`)].filter((word) => focusWords.has(word)).length * 2 + (fact.sourceType === 'official' ? 1 : 0);
   const ordered = rest.map((fact, index) => ({ fact, index, score: score(fact) })).sort((a, b) => b.score - a.score || a.index - b.index).map((item) => item.fact);
-  const head = `VERIFIED EVIDENCE about ${evidence.organisation || 'the organisation'} that is not in a planned section above (id, category, statement, source). Use each where it belongs on this page, in its own words or faithfully reworded; never change a name, figure or date, and add nothing that is not here:`;
+  const head = `VERIFIED EVIDENCE about ${evidence.organisation || 'the organisation'} that is not in a planned section above (id, category, statement, source). Lines marked IMPORTANT have no planned section: give them a place on this page. Use the others where they belong, in natural wording; never change a name, figure or date, and add nothing that is not here. Each line is ONE fact: state it once:`;
   const lines = [head];
   let used = head.length;
   const passed = [...planned];
   const notPassed = [];
+  // Each source is written once (S1 = https://...) and every fact cites its key: the same traceability in a third less space.
+  const sources = new Map();
+  const keyOf = (url) => { if (!url) return 'source: unknown'; if (!sources.has(url)) sources.set(url, `S${sources.size + 1}`); return sources.get(url); };
+  const chosen = [];
   for (const fact of ordered) {
-    const line = factLine(fact);
-    if (used + line.length + 1 > budget) { notPassed.push({ id: fact.id, category: fact.category, reason: 'beyond the writer\'s evidence budget (TEMPLATE_EVIDENCE_CHARS)' }); continue; }
-    lines.push(line);
-    used += line.length + 1;
+    const fresh = fact.sourceUrl && !sources.has(fact.sourceUrl);
+    const sourceKey = keyOf(fact.sourceUrl);
+    const line = marked(fact) ? factLine({ ...fact, sourceKey }).replace(/^- /, '- IMPORTANT ') : factLine({ ...fact, sourceKey });
+    const legendCost = fresh ? `${sourceKey} = ${fact.sourceUrl}`.length + 3 : 0;
+    if (used + line.length + 1 + legendCost > budget) {
+      if (fresh) sources.delete(fact.sourceUrl);
+      notPassed.push({ id: fact.id, category: fact.category, reason: 'beyond the writer\'s evidence budget (TEMPLATE_EVIDENCE_CHARS)' });
+      continue;
+    }
+    chosen.push(line);
+    used += line.length + 1 + legendCost;
     passed.push(fact.id);
   }
+  if (sources.size) lines.push(`SOURCES: ${[...sources.entries()].map(([url, key]) => `${key} = ${url}`).join(' ; ')}`);
+  lines.push(...chosen);
   if (notPassed.length) lines.push(`(${notPassed.length} further verified fact(s) were held back for space; they are reported, not lost. Do not invent stand-ins for them.)`);
   if (evidence.missing.length) lines.push(`NOT FOUND BY THE RESEARCH (leave out; never fill with invented or generic content): ${evidence.missing.slice(0, 12).join('; ')}`);
   return { block: lines.length > 1 ? lines.join('\n') : '', passed, notPassed };
@@ -113,6 +180,14 @@ const norm = (value) => String(value || '').toLowerCase().replace(/[^\p{L}\p{N}]
  * proves nothing, so its words are not counted.
  */
 function factUsed(fact, corpus, orgWords = []) {
+  // An item of a shared source sentence is on the page when the item itself is (its own words and figures), not when the sentence's are.
+  if (fact.item && fact.type !== 'person') {
+    const phrase = norm(fact.title);
+    if (!phrase) return false;
+    if (corpus.includes(` ${phrase} `)) return true;
+    const tokens = phrase.split(' ').filter((word) => word.length >= 3 || /\d/.test(word));
+    return tokens.length > 0 && tokens.every((word) => corpus.includes(` ${/\d/.test(word) ? word : word.slice(0, Math.max(4, word.length - 2))}`));
+  }
   if (fact.type === 'person' || (fact.fields?.value !== undefined && Number.isFinite(Number(fact.fields.value)))) return recordUsed({ type: fact.type, title: fact.title, fields: fact.fields }, corpus);
   const ignore = new Set(orgWords.map((word) => word.slice(0, 5)));
   // Reworded statements: most of the statement's distinctive words, and every figure it states.
@@ -135,8 +210,10 @@ function coverageReport({ evidence, files = [], passed = [], planned = [], notPa
   const removed = ` ${norm(removedTexts.join(' '))} `;
   const orgWords = norm(evidence?.organisation).split(' ').filter((word) => word.length >= 4);
   const used = (item, text) => factUsed(item, text, orgWords);
-  const passedSet = new Set(passed);
-  const plannedSet = new Set(planned);
+  // A record merged into the fact that states the same thing counts as that fact.
+  const alias = (id) => evidence?.merged?.[id] || id;
+  const passedSet = new Set(passed.map(alias));
+  const plannedSet = new Set(planned.map(alias));
   const heldBack = new Map(notPassed.map((item) => [item.id, item.reason]));
   const facts = (evidence?.facts || []).map((fact) => {
     if (used(fact, corpus)) return { id: fact.id, category: fact.category, status: 'used' };
@@ -168,6 +245,6 @@ function fromJSON(value) {
 }
 
 /** Every fact as text, for the validation corpus (the complete dataset, never the writer's budgeted view). */
-const corpusOf = (evidence) => (evidence?.facts || []).map((fact) => `${fact.title} ${fact.value} ${Object.values(fact.fields).join(' ')} ${fact.context} ${fact.conflicts.map((item) => item.value).join(' ')}`).join('\n');
+const corpusOf = (evidence) => (evidence?.facts || []).map((fact) => `${fact.title} ${fact.value} ${fact.sourceSentence || ''} ${Object.values(fact.fields).join(' ')} ${fact.context} ${fact.conflicts.map((item) => item.value).join(' ')}`).join('\n');
 
 module.exports = { buildEvidence, evidenceBlock, coverageReport, describeCoverage, factUsed, categoryOf, corpusOf, toJSON, fromJSON, CATEGORIES };

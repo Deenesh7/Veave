@@ -13,6 +13,8 @@ export function foldDraft({ log, refs, toCode = (value) => value, elementLinks =
   // One entry per element and property: the value it has now compared with the value that is already in the source.
   const props = new Map();
   log.items.forEach((item, index) => {
+    // A text step is saved from the frame's report of the texts (it is in the list only for undo and redo).
+    if (item.kind === 'text') return;
     const key = `${item.elementId}|${item.kind}|${item.name}|${item.bp || ''}`;
     // A screen-size override may already exist in the source (the frame cannot know it), so its starting value is "unknown", never "empty".
     const entry = props.get(key) || { elementId: item.elementId, kind: item.kind, name: item.name, bp: item.bp || null, original: item.bp && item.bp !== 'base' ? undefined : (item.prev ?? ''), saved: null, now: null };

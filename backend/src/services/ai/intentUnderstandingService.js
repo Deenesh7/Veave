@@ -111,6 +111,8 @@ function readWords(text) {
 
 /* ------------------------------------------------ the structured intent ------------------------------------------------ */
 
+// A reading states its confidence as a number above 0 (or a numeric string); missing, null, 0 or words are an incomplete answer.
+const confidenceGiven = (raw) => { const value = raw?.confidence; return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) && Number(value) > 0 && Number(value) <= 1; };
 const clamp01 = (value) => Math.max(0, Math.min(1, Number.isFinite(Number(value)) ? Number(value) : 0));
 const str = (value, max = 200) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
@@ -602,7 +604,25 @@ async function understand({ instruction, context = {}, deps = {}, signal } = {})
   if (!ask) return { ...fallback(null), error: 'No model is configured.' };
   const startedAt = Date.now();
   try {
-    const answer = await ask([{ role: 'system', content: SYSTEM }, { role: 'user', content: contextBlock(instruction, context) }], { signal });
+    const messages = [{ role: 'system', content: SYSTEM }, { role: 'user', content: contextBlock(instruction, context) }];
+    let answer = await ask(messages, { signal });
+    // An incomplete answer (valid JSON with no confidence: live run 25 had neither a confidence nor a subject) is not a reading the model
+    // was unsure of: its confidence would be read as 0, every policy dropped and a full rewrite held to "keep 70% of the wording". It is
+    // asked for once more, with what was missing; a second incomplete answer is used as it is (the existing low-confidence rules apply).
+    const first = parseJson(answer.content);
+    if (first && !confidenceGiven(first)) {
+      logger.warn(`Intent understanding: the answer had no usable confidence (${JSON.stringify(first.confidence ?? null)})${first.subject ? '' : ' and no subject'}; asked once more.`);
+      try {
+        const again = await ask([...messages, { role: 'assistant', content: String(answer.content).slice(0, 6000) }, { role: 'user', content: 'Your answer is incomplete: "confidence" must be a number above 0 and at most 1 saying how sure you are of this reading, and every field of the schema must be given (with "subject" when the instruction names one). Answer again with the complete JSON object only.' }], { signal });
+        const second = parseJson(again.content);
+        const spent = require('./jobSupport/usage').mergeRawOpenRouterUsage(answer.usage, again.usage);
+        if (second && confidenceGiven(second)) answer = { ...again, usage: spent };
+        else answer = { ...answer, usage: spent }, logger.warn('Intent understanding: the second answer had no usable confidence either; the first is used (low-confidence rules apply).');
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        logger.warn(`Intent understanding: asking again failed (${error.message}); the first answer is used.`);
+      }
+    }
     const read = validateIntent(parseJson(answer.content));
     if (!read) throw new Error('The answer was not a valid intent.');
     const modelIntent = validateIntent(auditReading(read, instruction, context)) || read;

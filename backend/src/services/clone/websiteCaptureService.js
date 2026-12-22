@@ -1024,11 +1024,11 @@ const DOCUMENT_EXTENSIONS = /\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z|csv|png|jpe?g|w
 // Downloads the files that the source site links to (PDFs, Office files, archives...), including
 // files opened by clicking an image, so the clone can link to local copies instead of dead links.
 async function captureLinkedDocuments(context, pages = [], { startIndex = 0, validateUrl = validatePublicUrl, signal } = {}) {
-  // Documents are bundled only while they fit a small budget; the rest stay links to the original file on the source site
-  // (a university's 158 PDFs were 116 MB). Override with CLONE_MAX_DOCUMENTS / _BYTES / CLONE_DOCUMENT_BUDGET_BYTES.
-  const maxDocuments = Math.max(0, Number.parseInt(process.env.CLONE_MAX_DOCUMENTS, 10) || 40);
-  const maxBytes = Math.max(1024, Number.parseInt(process.env.CLONE_MAX_DOCUMENT_BYTES, 10) || 2 * 1024 * 1024);
-  const totalBudget = Math.max(maxBytes, Number.parseInt(process.env.CLONE_DOCUMENT_BUDGET_BYTES, 10) || 4 * 1024 * 1024);
+  // Every linked document is downloaded and stored with the clone, so the clone keeps working when the source site is down.
+  // A cap can be set again with CLONE_MAX_DOCUMENTS / CLONE_MAX_DOCUMENT_BYTES / CLONE_DOCUMENT_BUDGET_BYTES.
+  const maxDocuments = Math.max(0, Number.parseInt(process.env.CLONE_MAX_DOCUMENTS, 10) || 100000);
+  const maxBytes = Math.max(1024, Number.parseInt(process.env.CLONE_MAX_DOCUMENT_BYTES, 10) || 200 * 1024 * 1024);
+  const totalBudget = Math.max(maxBytes, Number.parseInt(process.env.CLONE_DOCUMENT_BUDGET_BYTES, 10) || Number.MAX_SAFE_INTEGER);
   let documentBytes = 0;
   const crawled = new Set(pages.map((page) => page.url));
   const candidates = new Map();

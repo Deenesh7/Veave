@@ -8,11 +8,13 @@ const mongoose = require('mongoose');
 const idOrNull = (value) => (value && mongoose.isValidObjectId(value) ? value : null);
 const num = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
 
-function record({ model, provider = '', generationId = '', kind = 'chat', usage = null, durationMs = 0, ok = true, userId = undefined, projectId = undefined, feature = undefined }) {
+function record({ model, provider = '', generationId = '', kind = 'chat', usage = null, durationMs = 0, ok = true, empty = false, userId = undefined, projectId = undefined, feature = undefined }) {
   try {
     const context = aiContext.get();
     const input = num(usage?.prompt_tokens ?? usage?.promptTokens ?? usage?.input_tokens);
     const output = num(usage?.completion_tokens ?? usage?.completionTokens ?? usage?.output_tokens);
+    // The running job's execution profile counts the call under the stage that made it.
+    require('../../utils/jobProfiler').noteCall({ model, input, output, ms: durationMs, ok, empty });
     OpenRouterCall.create({
       userId: idOrNull(userId ?? context.userId), projectId: idOrNull(projectId ?? context.projectId), feature: String(feature ?? context.feature ?? '').slice(0, 120),
       model: String(model || '').slice(0, 160), provider: String(provider || '').slice(0, 80), generationId: String(generationId || '').slice(0, 80), kind,
