@@ -242,6 +242,14 @@ function isHealable(error) {
 }
 // What the owner reads when every try failed: plain words, never a build log. The technical text stays in the server log.
 const FRIENDLY_CODES = new Set(['PAGE_VALIDATION_FAILED', 'BUILD_VALIDATION_FAILED', 'FINAL_CHECK_FAILED', 'MODEL_ANSWER_UNUSABLE', 'NO_USABLE_CHANGES']);
+/** What the owner is shown: the reason in plain words, never a stack trace, a file of the build machine or a message of our own tooling. */
+const INTERNAL_TEXT = /\bat\s+[\w$.<>]+\s+\(|\/runner\/|\/opt\/veave|node_modules|veave\.validation|validatePlan|browserValidation|script\/eval|plan-schema|Playwright|\bTypeError\b|\bReferenceError\b|\bSyntaxError\b/i;
+function plainReason(text) {
+  const flat = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!flat) return '';
+  const cut = flat.split(/\s+at\s+[\w$.<>]+\s+\(/)[0].replace(/^(?:[A-Z]\w*)?Error:\s*/, '').trim();
+  return INTERNAL_TEXT.test(cut) ? '' : cut.slice(0, 260);
+}
 const FRIENDLY_MESSAGE = 'The AI tried several times but could not apply this change safely, so your page is exactly as it was. Please try again, describe the change in smaller steps, or tick the section you mean.';
 
 /** What a finished job tells the owner besides "done": a part that was skipped and why (a picture that could not be made, the menu kept). */
@@ -598,10 +606,10 @@ class TemplateJobManager {
     const message = timedOut ? `The generation took longer than ${limit >= 60000 ? `${Math.round(limit / 60000)} minutes` : `${Math.round(limit / 1000)} seconds`} and was stopped. The page is unchanged.`
       : leaseLost ? `The generation was interrupted (${leaseLost}). The page is unchanged.`
       : error?.code === 'OPENROUTER_CONTEXT_TOO_LONG' ? 'This page is too large for the AI to change in one go, so nothing was changed. Tick only the section you want to change, or ask for a smaller change.'
-      : String(error?.message || error).slice(0, 1500);
+      : (plainReason(error?.message || error) || 'Something went wrong while checking the result, so nothing was changed.').slice(0, 1500);
     const code = leaseLost && !timedOut ? 'JOB_LEASE_LOST' : failureCode(error, { timedOut });
     // The owner is told the real reason in plain words (the checks' own sentences are written to be read), not only "could not apply safely".
-    const reason = String(error?.issues?.[0]?.message || '').replace(/\s+/g, ' ').trim().slice(0, 260);
+    const reason = plainReason(error?.issues?.[0]?.message);
     const shown = !timedOut && !leaseLost && FRIENDLY_CODES.has(code) ? `${FRIENDLY_MESSAGE}${reason ? ` What stopped it: ${reason}` : ''}` : message;
     try {
       const fresh = await TemplateGenerationJob.findOne({ jobId: job.jobId }).lean();

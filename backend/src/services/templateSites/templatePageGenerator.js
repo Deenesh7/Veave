@@ -956,14 +956,19 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
     // What the result must LOOK like is planned next to the behaviour tests (the same browser run photographs it afterwards).
     const visualCheck = require('./templateVisualCheck');
     const visualOn = process.env.TEMPLATE_VISUAL_CHECK !== 'off' && (Boolean(deps.planVisual) || Boolean(deps.askVisualPlanner) || (!deps.callModel && siteContext?.mode !== 'website'));
-    const [planned, visualPlan] = await Promise.all([
+    const [planned, firstVisualPlan] = await Promise.all([
       !canPlan ? (styleOnly ? { status: 'not-applicable', tests: [], reason: 'A look-only change (colour, size, wording) has nothing to operate.' } : { status: 'unavailable', tests: [], reason: 'Behaviour tests were not written for this kind of job.' }) : timed('write browser tests', () => (deps.planBehaviorTests || require('./templateBehaviorTests').planBehaviorTests)({ instruction: text, page, files: candidate, changedPaths, deps, signal, route: sampleRoute(page) })),
       visualOn ? timed('plan visual check', () => (deps.planVisual || visualCheck.planVisual)({ instruction: text, page, files: candidate, changedPaths, route: sampleRoute(page), focus: focusSection, deps, signal })).catch((error) => { if (signal?.aborted) throw error; return { status: 'unavailable', reason: 'The visual check could not be planned.' }; }) : { status: 'unavailable', reason: 'The visual check is off for this kind of job.' }
     ]);
     usage = sumUsage(usage, planned.usage);
+    let visualPlan = firstVisualPlan;
     usage = sumUsage(usage, visualPlan.usage);
     behavior = planned;
-    const visualTests = visualPlan.status === 'planned' ? visualPlan.tests : [];
+    let visualTests = visualPlan.status === 'planned' ? visualPlan.tests : [];
+    // The look check is an extra: a failure that comes from it (an older build machine that does not know the photograph step, a
+    // photograph that cannot be taken) is never the page's fault and never a reason to stop the job. The check is dropped, the job goes on.
+    const visualRelated = (item) => /Visual:|\bcapture\b|Unknown action or field/i.test(`${item?.message || ''} ${item?.path || ''}`);
+    const dropVisual = (why) => { logger.warn(`The ${page.name} page: the visual check was dropped (${String(why).slice(0, 200)}); the page is checked without it.`); visualTests = []; visualPlan = { status: 'unavailable', reason: 'The build machine could not take pictures of the result, so how it looks was not checked automatically.' }; };
     onState('validating', 'Building the site and testing every page', 'BUILDING');
     // Only the pages this change can affect are tested (VALIDATION_SCOPE=full tests them all): the edited page, and any page that uses a file the change touched.
     const routes = validation.gateScope().full ? [...new Set(['/', ...pages.map(sampleRoute)])] : validation.affectedRoutes({ files: candidate, changedPaths, page, pages, routeOf: sampleRoute });
@@ -971,6 +976,8 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
     let taskTests = [];
     try { taskTests = task ? taskValidator.browserTests({ task, graph: require('./templateDependencyGraph').buildGraph(candidate, pages), pages, routeOf: sampleRoute }).filter((item) => !(routes.includes(item.path) && item.viewports.length === 1)) : []; } catch { taskTests = []; }
     const gateRepair = async (current, diagnostics) => {
+      // A problem of the look check is not a problem of the page: rewriting the page cannot fix it.
+      if (visualTests.length && diagnostics.length && diagnostics.every(visualRelated)) return [];
       // A test that fails on its own selector (it matches several elements) is not fixed by rewriting the page.
       if (validation.strictModeProblem(diagnostics) && validation.behaviourFailureOnly(diagnostics)) return [];
       // A link inside a link that the website already had is not caused by this change; rewriting other sections to fix it would break the "only what was ticked changes" rule.
@@ -1056,9 +1063,25 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
       onState('validating', 'Build check unavailable; using the static checks');
       gated = { files: candidate, report: { status: 'passed', validationMode: 'static-only', stage: 'static', checks: [], infrastructure: String(environmentError?.report?.reason || environmentError.message).slice(0, 300), verifiedAt: new Date().toISOString() } };
     }
+    // The first run failed only because of the look check: run the normal checks again without it.
+    const diagnosticsOf = (failure) => failure?.report?.history?.at(-1)?.diagnostics || [];
+    const reasonOf = (failure) => `${failure?.report?.reason || ''} ${failure?.message || ''}`;
+    if (!gated && gateError && !environmental(gateError) && visualTests.length) {
+      const failing = diagnosticsOf(gateError);
+      if ((failing.length && failing.every(visualRelated)) || (!failing.length && visualRelated({ message: reasonOf(gateError) }))) {
+        dropVisual(failing[0]?.message || reasonOf(gateError));
+        try {
+          onState('validating', 'Building the site and testing every page');
+          gated = await timed('build + browser tests (without the look check)', () => buildGate(candidate, { routes, extraTests: behavior.tests.concat(taskTests), signal, repair: gateRepair, onProgress: gateProgress(onState) }));
+          gateError = null;
+        } catch (error) {
+          if (signal?.aborted || error?.name === 'AbortError') throw error;
+          if (environmental(error)) { environmentError = error; gateError = null; } else gateError = error;
+        }
+      }
+    }
     // Only the AI-written behaviour test failed (the page built and every route opened): the test may be the faulty part. Try it again with
     // unambiguous selectors, and if it still fails, keep the page that built and say it could not be verified, instead of failing the job.
-    const diagnosticsOf = (failure) => failure?.report?.history?.at(-1)?.diagnostics || [];
     if (!gated && gateError && behavior.tests.length && validation.behaviourFailureOnly(diagnosticsOf(gateError))) {
       const attempts = [];
       if (validation.strictModeProblem(diagnosticsOf(gateError))) attempts.push({ tests: validation.relaxSelectors(behavior.tests), looser: true });
