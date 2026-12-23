@@ -40,7 +40,8 @@ function validatePlan(plan) {
         fill: ['action', 'selector', 'value'],
         select: ['action', 'selector', 'value'],
         check: ['action', 'selector', 'checked'],
-        assert: ['action', 'selector', 'text', 'targetText', 'visible', 'style', 'count']
+        assert: ['action', 'selector', 'text', 'targetText', 'visible', 'style', 'count'],
+        capture: ['action', 'selector', 'label']
       };
       if (!Object.hasOwn(allowed, step.action) || !keys(step, allowed[step.action])) {
         throw new Error(`Unknown action or field in test ${test.name}. No script/eval actions are supported.`);
@@ -48,6 +49,10 @@ function validatePlan(plan) {
       if (['fill', 'select'].includes(step.action) &&
           (typeof step.value !== 'string' || step.value.length > 4096)) throw new Error('A string value is required.');
       if (step.action === 'check' && typeof step.checked !== 'boolean') throw new Error('A boolean checked is required.');
+      if (step.action === 'capture') {
+        assertions++;
+        if (step.label !== undefined && (typeof step.label !== 'string' || step.label.length > 120)) throw new Error('A capture label must be a short string.');
+      }
       if (step.action === 'assert') {
         assertions++;
         if ((step.text === undefined && step.visible === undefined && step.style === undefined && step.count === undefined) ||
@@ -64,6 +69,74 @@ function validatePlan(plan) {
   }
   if (steps > 2000) throw new Error('A plan may contain at most 2000 steps.');
   return plan;
+}
+
+
+const MAX_CAPTURES = 4;
+const MAX_CAPTURE_HEIGHT = 2200;
+const MAX_CAPTURE_BYTES = 420000;
+
+// Measured in the page, read-only: how the element and its repeated items are really painted (not what the code says).
+function measureElement(root) {
+  const px = (value) => Math.round(parseFloat(value) || 0);
+  const paint = (node) => {
+    const style = getComputedStyle(node);
+    const rect = node.getBoundingClientRect();
+    const sides = ['Top', 'Right', 'Bottom', 'Left'].map((side) => px(style['border' + side + 'Width']));
+    return {
+      tag: node.tagName.toLowerCase(), w: Math.round(rect.width), h: Math.round(rect.height), x: Math.round(rect.x), y: Math.round(rect.y),
+      background: style.backgroundColor, backgroundImage: style.backgroundImage === 'none' ? '' : 'yes',
+      border: sides.some(Boolean) ? sides.join('/') + ' ' + style.borderTopColor : 'none', radius: style.borderTopLeftRadius,
+      shadow: style.boxShadow === 'none' ? 'none' : style.boxShadow.slice(0, 80), padding: ['Top', 'Right', 'Bottom', 'Left'].map((side) => px(style['padding' + side])).join('/')
+    };
+  };
+  const box = (node) => (node.getBoundingClientRect().width > 40 && node.getBoundingClientRect().height > 40);
+  let best = null;
+  for (const parent of [root, ...root.querySelectorAll('*')]) {
+    const kids = [...parent.children].filter(box);
+    if (kids.length < 2) continue;
+    const sign = (node) => node.tagName + '|' + [...node.classList].sort().join('.');
+    const groups = new Map();
+    for (const kid of kids) groups.set(sign(kid), (groups.get(sign(kid)) || []).concat(kid));
+    for (const group of groups.values()) if (group.length >= 2 && (!best || group.length > best.items.length || (group.length === best.items.length && group[0].getBoundingClientRect().width * group[0].getBoundingClientRect().height > best.area))) best = { parent, items: group, area: group[0].getBoundingClientRect().width * group[0].getBoundingClientRect().height };
+  }
+  const section = paint(root);
+  if (!best) return { section, items: [] };
+  const items = best.items.slice(0, 8).map((node, index, all) => {
+    const own = paint(node);
+    const next = all[index + 1] ? all[index + 1].getBoundingClientRect() : null;
+    const rect = node.getBoundingClientRect();
+    own.gapToNext = next ? Math.round(Math.max(next.x - (rect.x + rect.width), next.y - (rect.y + rect.height), -1)) : null;
+    return own;
+  });
+  return { section, container: paint(best.parent), count: best.items.length, items };
+}
+
+async function capture(page, step, viewportName, coverage) {
+  const label = String(step.label || step.selector).slice(0, 120);
+  const record = { label, viewport: viewportName, selector: step.selector.slice(0, 200) };
+  coverage.captures = coverage.captures || [];
+  try {
+    if (coverage.captures.filter((item) => item.viewport === viewportName).length >= MAX_CAPTURES) throw new Error('Capture limit reached.');
+    const locator = page.locator(step.selector).first();
+    await locator.waitFor({ state: 'attached', timeout: 4000 });
+    await locator.scrollIntoViewIfNeeded({ timeout: 4000 });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const box = await locator.boundingBox();
+    if (!box || box.width < 10 || box.height < 10) throw new Error('The element has no visible size.');
+    const top = await page.evaluate(() => window.scrollY);
+    const clip = { x: Math.max(0, box.x), y: Math.max(0, box.y + top), width: box.width, height: Math.min(box.height, MAX_CAPTURE_HEIGHT) };
+    let quality = 70;
+    let image = await page.screenshot({ type: 'jpeg', quality, fullPage: true, clip, animations: 'disabled' });
+    if (image.length > MAX_CAPTURE_BYTES) { quality = 45; image = await page.screenshot({ type: 'jpeg', quality, fullPage: true, clip, animations: 'disabled' }); }
+    if (image.length > MAX_CAPTURE_BYTES) throw new Error('The picture is too large.');
+    record.image = image.toString('base64');
+    record.facts = await locator.evaluate(measureElement).catch(() => null);
+    record.height = Math.round(box.height);
+  } catch (error) {
+    record.error = String(error.message || error).split('\n')[0].slice(0, 200);
+  }
+  coverage.captures.push(record);
 }
 
 // This code is fixed by the runner, never supplied by a project/test plan.
@@ -541,6 +614,7 @@ async function validateBrowser(url, options = {}) {
             await visit(new URL(test.path || '/', base).href, `plan: ${test.name}`);
             for (const step of test.steps) {
               if (expired) throw new Error('Browser validation deadline exceeded.');
+              if (step.action === 'capture') { await capture(page, step, viewportName, coverage); continue; }
               let locator = page.locator(step.selector);
               if (step.targetText !== undefined) locator = locator.filter({ hasText: step.targetText });
               if (step.action === 'click') await locator.click();
@@ -624,6 +698,7 @@ async function validateBrowserParallel(url, options = {}) {
     routes: parts.flatMap((part) => part.coverage.routes),
     interactions: parts.flatMap((part) => part.coverage.interactions),
     plannedTests: parts.flatMap((part) => part.coverage.plannedTests),
+    captures: parts.flatMap((part) => part.coverage.captures || []),
     skips: parts.flatMap((part) => part.coverage.skips).slice(0, 500),
     network: {
       completedRequests: parts.reduce((sum, part) => sum + (part.coverage.network?.completedRequests || 0), 0),

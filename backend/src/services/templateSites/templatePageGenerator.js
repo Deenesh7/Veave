@@ -953,9 +953,17 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
     const sampleRoute = (item) => { try { return require('./templateDataContract').sampleRoute(candidate, item) || item.route; } catch { return item.route; } };
     const canPlan = (Boolean(deps.planBehaviorTests) || (!deps.callModel && siteContext?.mode !== 'website'));
     if (canPlan) onState('validating', 'Writing browser tests for what you asked', 'BEHAVIORAL_VALIDATION');
-    const planned = !canPlan ? (styleOnly ? { status: 'not-applicable', tests: [], reason: 'A look-only change (colour, size, wording) has nothing to operate.' } : { status: 'unavailable', tests: [], reason: 'Behaviour tests were not written for this kind of job.' }) : await timed('write browser tests', () => (deps.planBehaviorTests || require('./templateBehaviorTests').planBehaviorTests)({ instruction: text, page, files: candidate, changedPaths, deps, signal, route: sampleRoute(page) }));
+    // What the result must LOOK like is planned next to the behaviour tests (the same browser run photographs it afterwards).
+    const visualCheck = require('./templateVisualCheck');
+    const visualOn = process.env.TEMPLATE_VISUAL_CHECK !== 'off' && (Boolean(deps.planVisual) || Boolean(deps.askVisualPlanner) || (!deps.callModel && siteContext?.mode !== 'website'));
+    const [planned, visualPlan] = await Promise.all([
+      !canPlan ? (styleOnly ? { status: 'not-applicable', tests: [], reason: 'A look-only change (colour, size, wording) has nothing to operate.' } : { status: 'unavailable', tests: [], reason: 'Behaviour tests were not written for this kind of job.' }) : timed('write browser tests', () => (deps.planBehaviorTests || require('./templateBehaviorTests').planBehaviorTests)({ instruction: text, page, files: candidate, changedPaths, deps, signal, route: sampleRoute(page) })),
+      visualOn ? timed('plan visual check', () => (deps.planVisual || visualCheck.planVisual)({ instruction: text, page, files: candidate, changedPaths, route: sampleRoute(page), focus: focusSection, deps, signal })).catch((error) => { if (signal?.aborted) throw error; return { status: 'unavailable', reason: 'The visual check could not be planned.' }; }) : { status: 'unavailable', reason: 'The visual check is off for this kind of job.' }
+    ]);
     usage = sumUsage(usage, planned.usage);
+    usage = sumUsage(usage, visualPlan.usage);
     behavior = planned;
+    const visualTests = visualPlan.status === 'planned' ? visualPlan.tests : [];
     onState('validating', 'Building the site and testing every page', 'BUILDING');
     // Only the pages this change can affect are tested (VALIDATION_SCOPE=full tests them all): the edited page, and any page that uses a file the change touched.
     const routes = validation.gateScope().full ? [...new Set(['/', ...pages.map(sampleRoute)])] : validation.affectedRoutes({ files: candidate, changedPaths, page, pages, routeOf: sampleRoute });
@@ -1005,6 +1013,27 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
       }
       return [];
     };
+    // One targeted repair of how the section looks: the reviewer's problems and the owner's words, the page's own files, patches only.
+    // It may not cost the page its content (the same guard as the build repair); an answer that cannot be applied simply ends the repair.
+    const visualRepair = async (current, judged, plan) => {
+      try {
+        const gateScope = validation.pageScope({ files: current, page, pages, template, siteWide, task, graph: dependencyGraph, includeSharedContent: Boolean(policy?.rewrite), sectionNames: validation.namedSections(text), sectionPhrases });
+        const ownFiles = gateScope.ownedList.map((path) => current.find((file) => file.path === path)).filter(Boolean);
+        if (!ownFiles.length || ownFiles.reduce((total, file) => total + file.content.length, 0) > 90000) return [];
+        const response = await (callText || callModel)(require('./templateVisualCheck').repairMessages({ instruction: text, verdict: judged, outcomes: plan.outcomes, target: plan.target, files: ownFiles }), { signal, maxTokens: 12000 });
+        usage = sumUsage(usage, response.usage);
+        const result = applyAnswer(current, response, gateScope, page, { allowPatch: true });
+        const fixed = freeFixes(result.files, baseline, gateScope, page);
+        const before = gateProblems(current).filter((item) => !advisory(item)).length;
+        const after = gateProblems(fixed).filter((item) => !advisory(item));
+        if (after.length > before) { logger.info(`The ${page.name} page: the visual repair changed the page's content, so it was refused (${String(after[0].message).slice(0, 160)}).`); return []; }
+        return result.changedPaths.map((path) => fixed.find((file) => file.path === path)).filter(Boolean);
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError' || error?.permanent || error?.name === 'OpenRouterAuthError') throw error;
+        logger.warn(`The ${page.name} page: the visual repair answer could not be used: ${String(error.message).slice(0, 200)}`);
+        return [];
+      }
+    };
     let gated;
     // A problem of the build machine (permissions, disk, Docker busy) is not a problem of the page: the build is tried again after a
     // short wait. If the machine still cannot build, the page is accepted on the strength of the static checks it already passed, so the
@@ -1014,7 +1043,7 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
     let environmentError = null;
     let gateError = null;
     for (let tryNumber = 1; tryNumber <= 3 && !gated; tryNumber += 1) {
-      try { gated = await timed('build + browser tests', () => buildGate(candidate, { routes, extraTests: behavior.tests.concat(taskTests), signal, repair: gateRepair, onProgress: gateProgress(onState) })); }
+      try { gated = await timed('build + browser tests', () => buildGate(candidate, { routes, extraTests: behavior.tests.concat(taskTests, visualTests), signal, repair: gateRepair, onProgress: gateProgress(onState) })); }
       catch (error) {
         if (signal?.aborted || error?.name === 'AbortError') throw error;
         if (!environmental(error)) { environmentError = null; gateError = error; break; }
@@ -1114,7 +1143,48 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
       const reason = `${error?.report?.reason || error.message}${detail ? ` Last error: ${detail}` : ''}`;
       throw new PageGenerationError(`The new version of the ${page.name} page failed the build or browser test: ${reason}`, { code: 'BUILD_VALIDATION_FAILED', report: error?.report || null, issues: (error?.report?.history?.at(-1)?.diagnostics || []).slice(0, 6).map((item) => validation.issue('code', `${item.path || ''} ${String(item.message || '').slice(0, 200)}`.trim(), { path: item.path })) });
     }
-    report = { ...gated.report, intent: { status: verdict.met === true ? 'met' : 'unchecked' }, functional: { status: behavior.status === 'planned' ? 'verified' : behavior.status === 'not-applicable' ? 'not-applicable' : 'unverified', tests: behavior.tests.map((test) => test.name), reason: behavior.reason || null } };
+    // The result is looked at: the browser photographed the changed part during the run above. A build that passes only proves the code
+    // runs; whether it looks as asked is judged from the photographs, and one targeted repair is tried when it does not.
+    let appearance = null;
+    const photos = visualCheck.takeCaptures(gated.report);
+    if (visualPlan.status === 'planned') {
+      try {
+        onState('validating', 'Looking at the finished page');
+        let judged = await timed('visual review', () => (deps.judgeVisual || visualCheck.judgeVisual)({ instruction: text, outcomes: visualPlan.outcomes, captures: photos, deps, signal }));
+        usage = sumUsage(usage, judged.usage);
+        let repaired = false;
+        if (judged.status === 'unmet') {
+          onState('repairing', 'Improving how it looks');
+          const fixedFiles = await visualRepair(gated.files, judged, visualPlan);
+          if (fixedFiles.length) {
+            try {
+              const merged = gated.files.map((file) => fixedFiles.find((item) => item.path === file.path) || file);
+              const again = await timed('build + visual re-check', () => buildGate(merged, { routes, extraTests: behavior.tests.concat(taskTests, visualTests), signal, maxRepairs: 0, onProgress: gateProgress(onState) }));
+              const photosAgain = visualCheck.takeCaptures(again.report);
+              onState('validating', 'Looking at the finished page again');
+              const second = await timed('visual review (after repair)', () => (deps.judgeVisual || visualCheck.judgeVisual)({ instruction: text, outcomes: visualPlan.outcomes, captures: photosAgain, deps, signal }));
+              usage = sumUsage(usage, second.usage);
+              // The corrected page replaces the first one only when it really looks as asked.
+              if (second.status === 'met') { gated = again; judged = second; repaired = true; }
+              else logger.info(`The ${page.name} page: the visual repair was not kept (${second.status}: ${second.problems.join(' ').slice(0, 200) || second.reason || ''}).`);
+            } catch (error) {
+              if (signal?.aborted || error?.name === 'AbortError') throw error;
+              logger.warn(`The ${page.name} page: the visual repair could not be built, so the first version is kept: ${String(error?.report?.reason || error.message).slice(0, 200)}`);
+            }
+          }
+        }
+        appearance = { status: judged.status, repaired, outcomes: visualPlan.outcomes, target: visualPlan.target.label, problems: judged.problems || [], reason: judged.reason || null, checked: (judged.outcomes || []).map((item) => ({ outcome: item.outcome, met: item.met })) };
+        const line = visualCheck.summarize({ status: judged.status, verdict: judged, repaired, reason: judged.reason });
+        if (line && judged.status !== 'met') notices.push(line);
+        logger.info(`The ${page.name} page: visual review ${judged.status}${repaired ? ' after one repair' : ''}${judged.problems?.length ? `: ${judged.problems.join(' ').slice(0, 300)}` : ''}`);
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error;
+        logger.warn(`The ${page.name} page: the visual review failed and was skipped: ${error.message}`);
+        appearance = { status: 'unchecked', repaired: false, reason: 'The visual review could not be completed.' };
+      }
+    } else if (visualPlan.status === 'unavailable') appearance = { status: 'unchecked', reason: visualPlan.reason || null };
+    else appearance = { status: 'not-applicable' };
+    report = { ...gated.report, appearance, intent: { status: verdict.met === true ? 'met' : 'unchecked' }, functional: { status: behavior.status === 'planned' ? 'verified' : behavior.status === 'not-applicable' ? 'not-applicable' : 'unverified', tests: behavior.tests.map((test) => test.name), reason: behavior.reason || null } };
     // The gate's own deterministic fixes may only add what the page needs; anything else outside the page is put back.
     // The lockfile is a build artifact regenerated by the gate; it is never part of a page change.
     const baselineLock = baseline.find((file) => file.path === 'package-lock.json');
