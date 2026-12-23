@@ -7,11 +7,8 @@ import { PrimaryButton, GhostButton, Spinner, ConfirmModal, ink, muted, line } f
 import { useVisualEditorStore } from '../visual-editor/visualEditorStore';
 import SectionInspector, { ElementActions } from './SectionInspector';
 import VoiceInputButton from './VoiceInputButton';
-import { sectionEditScript, sectionVisualScript } from './sectionEditScripts';
-import { sectionResizeScript } from './sectionResizeScript';
-import { sectionDesignScript } from './sectionDesignScript';
+import { buildSectionDocument } from './sectionDocument';
 import { sectionOutline, sectionItems } from './sectionOutline';
-import { sectionLayoutScript } from './sectionLayoutScript';
 import TextToolbar, { ImageToolbar } from './TextToolbar';
 import { GridGuide, GridMenu, DEFAULT_GRID, snapOf } from './SectionGuides';
 
@@ -20,8 +17,7 @@ import { noteRename, rekey, sequenceSources } from './identityAliases';
 import { foldDraft, appendChange, createTracker } from './draftOps';
 import { imageFilesOf, pagePhotos, matchSection, parseYouTubeUrl, cleanSource, pageAnchorLine, PENDING_FILE, applyPendingOp, movePending, codePathOfImage } from './panelLogic';
 import { useImageSrc } from './imageUtils';
-import { YOUTUBE_STILL_SCRIPT } from './previewScripts';
-import { frameShimScript, throughShim, openFrameChannel } from '../../utils/frameSecurity';
+import { openFrameChannel } from '../../utils/frameSecurity';
 import { SECTION_EDITOR_MESSAGES } from './frameMessages';
 import ImageChangeModal, { pathInCode } from './ImageChangeModal';
 import SectionLayoutModal from './SectionLayoutModal';
@@ -33,13 +29,6 @@ const MAX_TEXT = 4000;
 const TYPED_MAX = MAX_TEXT - 500;
 const esc = (value) => String(value || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 const pad = (n) => String(n).padStart(2, '0');
-
-// The page of the popup: the real styles of the website and only this section, with its text editable in place.
-function buildDocument(payload, { youtube = false } = {}) {
-  return `<!doctype html><html class="${esc(payload.htmlClass)}"><head><meta charset="utf-8"><script>(${frameShimScript.toString()})();</script>${payload.head}
-<style>html,body{margin:0;background:transparent;overflow-x:hidden;max-width:100%}#studio-edit-root{max-width:100%}#studio-edit-root :is([class*="min-h-screen"],[class*="h-screen"],[class*="min-h-[100"],[class*="h-[100"],[style*="vh"]){min-height:0!important;height:auto!important}#studio-edit-root img,#studio-edit-root video,#studio-edit-root svg,#studio-edit-root canvas,#studio-edit-root iframe,#studio-edit-root table{max-width:100%}#studio-edit-root :is([class*="overflow-x-auto"],[class*="overflow-x-scroll"],[class*="overflow-auto"],[class*="snap-x"],[style*="overflow-x: auto"],[style*="overflow-x: scroll"],[style*="overflow: auto"],[style*="overflow: scroll"]){overflow-x:visible!important;flex-wrap:wrap!important;max-width:100%}#studio-edit-root :is([class*="snap-x"],[class*="overflow-x-"])>*{scroll-snap-align:none;min-width:0;max-width:100%}[data-studio-edit]{min-width:1ch}[data-studio-hidden]{opacity:.3!important;outline:1px dashed #A4493A}[data-studio-edit]:focus{outline:2px solid #2F7BFF;background:rgba(47,123,255,.08)}[style*="opacity: 0"]:not([data-veave-bg] *){opacity:1!important}${youtube ? 'iframe[src*="youtube"]{display:none!important}' : ''}</style></head>
-<body class="${esc(payload.bodyClass)}"><div id="studio-edit-root">${payload.html}</div><script>(${throughShim(sectionLayoutScript.toString())})();</script><script>(${throughShim(sectionEditScript.toString())})();</script><script>(${throughShim(sectionVisualScript.toString())})();</script><script>(${throughShim(sectionResizeScript.toString())})();</script><script>(${throughShim(sectionDesignScript.toString())})();</script>${youtube ? '' : YOUTUBE_STILL_SCRIPT}</body></html>`;
-}
 
 /**
  * The popup for ONE section: it shows only that section, its text can be typed over, and under it is the AI instruction bar.
@@ -208,7 +197,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const youtubeId = bgItems.find((item) => item.kind === 'youtube')?.youtubeId || '';
   // The page itself is only rebuilt for a background that is already saved; a waiting one is drawn into the open page (see previewBackground).
   const savedYoutubeId = bgSaved.find((item) => item.kind === 'youtube')?.youtubeId || '';
-  const doc = useMemo(() => buildDocument(current, { youtube: Boolean(savedYoutubeId) }), [current, savedYoutubeId]);
+  const doc = useMemo(() => buildSectionDocument(current, { youtube: Boolean(savedYoutubeId) }), [current, savedYoutubeId]);
 
   useEffect(() => {
     const onMessage = (data) => {

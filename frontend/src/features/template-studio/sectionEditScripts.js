@@ -259,6 +259,24 @@ export function penScript() {
       if (at.length) n.setAttribute('data-veave-at', JSON.stringify(at));
     });
   }
+  // Parts of the section that the live page keeps hidden only until a scroll animation or a "loaded" handler shows them (cards that fade in,
+  // photos that appear once loaded) would stay hidden in the pop-up, which has none of the page's scripts. They are marked, so the pop-up shows them.
+  // Hidden on purpose (hover or focus menus, overlays that ignore the pointer, aria-hidden parts) are left as they are.
+  function markHidden(live, clone) {
+    var originals = [live].concat(Array.prototype.slice.call(live.querySelectorAll('*')));
+    [clone].concat(Array.prototype.slice.call(clone.querySelectorAll('*'))).forEach(function (n, i) {
+      var o = originals[i];
+      if (!o || /^(SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE|HEAD)$/i.test(o.tagName)) return;
+      var cs = window.getComputedStyle(o);
+      if (cs.display === 'none' || cs.pointerEvents === 'none') return;
+      if (cs.opacity !== '0' && cs.visibility !== 'hidden') return;
+      if (o.closest('[aria-hidden="true"],[hidden],[inert],[data-veave-bg]')) return;
+      if (/(?:hover|focus|group-|peer-|aria-|data-\[|sr-only|invisible)/.test(String(n.getAttribute('class') || ''))) return;
+      var box = o.getBoundingClientRect();
+      if (box.width < 2 || box.height < 2) return;
+      n.setAttribute('data-veave-reveal', '');
+    });
+  }
   function openEditor() {
     if (!cur) return;
     var heading = cur.querySelector('h1,h2,h3,h4');
@@ -266,6 +284,7 @@ export function penScript() {
     var live = withBackground(cur);
     var clone = restoreYoutube(live.cloneNode(true));
     try { markCopies(live, clone); } catch (err) { /* the copy marks are optional */ }
+    try { markHidden(live, clone); } catch (err) { /* the marks are optional */ }
     Array.prototype.forEach.call(clone.querySelectorAll('script,[data-studio-pen]'), function (n) { n.remove(); });
     [clone].concat(Array.prototype.slice.call(clone.querySelectorAll('*'))).forEach(function (n) {
       Array.prototype.slice.call(n.attributes).forEach(function (a) { if (/^data-studio-/.test(a.name)) n.removeAttribute(a.name); });
@@ -1741,7 +1760,11 @@ export function sectionVisualScript() {
       if (d.kind === 'image' && !d.compact) {
         var fit = function () {
           var nw = made.naturalWidth; var nh = made.naturalHeight; if (!nw || !nh || !made.parentNode) return;
-          var host = made.parentNode; var hw = host.clientWidth || root.clientWidth;
+          // The room is the container's CONTENT width: clientWidth includes its padding, and a picture as wide as that sticks out of the
+          // container (on a phone a section's 32px padding made the picture overflow the window and its handles go off-screen).
+          var host = made.parentNode;
+          var hcs = window.getComputedStyle(host);
+          var hw = (host.clientWidth || root.clientWidth) - (parseFloat(hcs.paddingLeft) || 0) - (parseFloat(hcs.paddingRight) || 0);
           var room = Math.max(160, Math.min(320, Math.round(root.getBoundingClientRect().height - (made.getBoundingClientRect().height || 0)) || 320));
           var w = Math.min(480, nw, hw || 480); var h = w * nh / nw;
           if (h > room) { w = Math.round(room * nw / nh); }
