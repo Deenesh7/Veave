@@ -22,7 +22,7 @@ const TOPICS = [
 
 const EXTRACT_SYSTEM = `You read ONE web page of an organisation's website and list the facts a new website about the organisation needs. Answer JSON only:
 {"findings":[{"section":"about|history|vision_mission|programs|departments|leadership|achievements|accreditation|infrastructure|research|events|admissions|contact|other","claim":"one self-contained statement","quote":"the exact words from the page that prove it"}]}
-Rules: use ONLY what the page text says; copy the quote exactly (a sentence or phrase from the text, at least 40 characters); never add a number, name, date or rule that is not in the quote; skip navigation, menus and boilerplate; at most 12 findings, the most important first. If the page has no useful facts, answer {"findings":[]}.`;
+Rules: use ONLY what the page text says; copy the quote exactly (a sentence or phrase from the text, at least 40 characters); never add a number, name, date or rule that is not in the quote; skip navigation, menus and boilerplate; at most 12 findings, the most important first. If the page has no useful facts, answer {"findings":[]}. ${require('../../../context/untrustedText').READER_RULE}`;
 
 const parse = (text) => { try { return JSON.parse((String(text).match(/\{[\s\S]*\}/) || ['{}'])[0]); } catch { return {}; } };
 

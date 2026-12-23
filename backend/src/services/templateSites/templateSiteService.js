@@ -234,16 +234,20 @@ async function updateTheme(user, siteId, themeInput) {
   await versions.snapshotBefore(site, user, 'Before changing the theme', { operation: 'change-theme' });
   let written = null;
   let read = null;
+  let touchedPaths = new Set(); let touchedContent = new Map();
   for (let attempt = 0; attempt < 3 && written == null; attempt += 1) {
     read = await store.readSite(site);
     const touched = new Map(themes.applyTheme(read.files.filter((file) => file.path === 'src/index.css' || file.path === 'index.html'), theme, template).map((file) => [file.path, file]));
+    touchedPaths = new Set(touched.keys()); touchedContent = new Map([...touched].map(([path, file]) => [path, file.content]));
     if (!touched.has('src/index.css')) throw new ValidationError('This site has no src/index.css to apply a theme to.');
     const next = (read.project.files || []).map((file) => (touched.has(file.path) ? { path: file.path, content: touched.get(file.path).content, language: file.language, encoding: 'utf8' } : file));
     try { written = await store.writeSite(site, next, read.projectRevision); } catch (error) { if (!(error instanceof ConflictError) || attempt === 2) throw error; }
   }
   const updated = await bumpSite(site._id, { theme, typography: theme?.typography || null });
   await versions.createVersion({ site: updated, user, kind: 'snapshot', name: 'Theme changed', origin: 'user', operation: 'change-theme', dedupe: true });
-  return { site: updated, adjusted };
+  // The owner chose this theme, so it stays applied; a lasting rule that it touches is reported with the result.
+  const memoryNotices = await require('../context/projectMemoryStage').advise({ projectId: site.projectId, before: read.files.filter((file) => touchedPaths.has(file.path)), after: [...touchedPaths].map((path) => ({ path, content: touchedContent.get(path) })), action: 'this theme change' });
+  return { site: updated, adjusted, memoryNotices };
 }
 
 async function deleteSite(user, siteId) {

@@ -82,6 +82,20 @@ function statusOf(record, view, lines, researchNumbers = new Set()) {
   return STATUS.MISSING;
 }
 
+/** Where a record comes from and how far it can be relied on. Kept with the entry, never shown to a repair. */
+function provenanceOf(record, page) {
+  const sources = (record.sources || []).filter(Boolean);
+  return {
+    sourceUrl: sources[0] || '', sources: sources.slice(0, 4), sourceType: record.official ? 'official' : (record.tiers?.[0] || 'other'), retrievedAt: record.retrievedAt || '', asOf: record.asOf || '',
+    confidence: require('../ai/research/evidence').confidenceOf(record),
+    contradictions: (record.alternatives || record.superseded || []).slice(0, 4).map((item) => ({ value: item.value, unit: item.unit || '', asOf: item.asOf || '', sourceUrl: item.sources?.[0] || '' })),
+    page: { name: page?.name || '', route: page?.route || '', baseRevision: page?.currentRevision ?? null }
+  };
+}
+
+/** The ledger as it is stored with the job: every fact, its status on the page and its provenance. */
+const recordOfLedger = (ledger) => (ledger?.entries || []).slice(0, 200).map(({ line, ...entry }) => entry);
+
 /**
  * The ledger of a page draft: one entry per record of the section plan.
  * @param input { architecture, candidate, page, scope, baseline }
@@ -100,7 +114,7 @@ function ledgerOf({ architecture, candidate, page, scope = null, baseline = [] }
       const tokens = nameTokens(record);
       const numbers = numbersOf(record);
       const line = SATISFIED.has(status) ? (lines.find((text) => tokens.length && tokens.every((token) => squash(text).includes(token)) && (!numbers.length || numbers.some((value) => text.includes(value)))) || lines.find((text) => tokens.length && tokens.every((token) => squash(text).includes(token))) || '').trim() : '';
-      entries.push({ id: record.id, title: String(record.title || '').slice(0, 160), section: spec.title, layout: spec.layout, status, line: line.slice(0, 240) });
+      entries.push({ id: record.id, title: String(record.title || '').slice(0, 160), section: spec.title, layout: spec.layout, status, line: line.slice(0, 240), ...provenanceOf(record, page) });
     }
   }
   const counts = {};
@@ -126,4 +140,4 @@ function keepBlock(ledger, sections = null, limit = 60) {
 const satisfied = (entry) => SATISFIED.has(entry?.status);
 const describeCounts = (ledger) => Object.entries(ledger?.counts || {}).map(([status, count]) => `${status} ${count}`).join(', ');
 
-module.exports = { STATUS, ledgerOf, statusOf, regressions, keepBlock, numbersOf, satisfied, describeCounts };
+module.exports = { recordOfLedger, STATUS, ledgerOf, statusOf, regressions, keepBlock, numbersOf, satisfied, describeCounts };

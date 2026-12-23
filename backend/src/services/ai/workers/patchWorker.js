@@ -26,6 +26,7 @@ async function requestPatch(ctx) {
 
   try {
     completion = await billedCompletion(incrementalPrompt.messages, options);
+    ctx.onFirstCall?.(completion);
     if (completion?.finishReason === 'length' && !aiProtocol.hasCompleteStructuredResponse(completion)) {
       throw new Error('The AI response was truncated at the configured token limit.');
     }
@@ -88,7 +89,7 @@ async function requestPatch(ctx) {
       // The compact retry shows the complete target files, so the partial-view plan no longer applies.
       structuralPlan = null;
       structuralMetrics.fullFileRetry = true;
-      const compactPrompt = incrementalEditor.buildIncrementalPrompt({ prompt, targetFiles, projectFiles: compactedProject.files, conversation: null, projectProvenance: null, selectedElement: contextualSelectedElement, uploadedFiles, sourceContext: (sourceRefresh?.context || '') + spacingContext, compact: true });
+      const compactPrompt = incrementalEditor.buildIncrementalPrompt({ prompt, targetFiles, projectFiles: compactedProject.files, conversation: null, projectProvenance: null, selectedElement: contextualSelectedElement, uploadedFiles, sourceContext: (sourceRefresh?.context || '') + spacingContext, compact: true, memoryContext: ctx.memoryRules || '', editPlan: incrementalPrompt.editPlan || null });
       const compactMessages = [
         { role: 'system', content: aiProtocol.DELIMITER_INSTRUCTIONS + '\n\nReturn ONLY <PATCH path="..."><SEARCH>..</SEARCH><REPLACE>..</REPLACE></PATCH> blocks for existing files (and <FILE path="..."> only for new files). Do not think out loud, do not explain, no code fences. Copy SEARCH text verbatim from the files shown.' },
         compactPrompt.messages[1]
@@ -145,12 +146,12 @@ async function applyPatchWithCorrection(ctx) {
       content: `${incrementalPrompt.systemPrompt}\n\n${/changed nothing/i.test(applyError.message) ? 'PATCH CORRECTION: Your previous patch changed nothing, so the request was NOT done. Make the requested change for real: the REPLACE text must differ from the SEARCH text and must add/alter exactly what the user asked for (for an image: an <img> with the attached image token or a real image link, with alt text, in the place they named).' : 'PATCH CORRECTION: A prior patch did not match the current project.'} Return only corrected PATCH delimiters. Copy each SEARCH block verbatim from the authoritative file content below. Do not reuse or approximate the failed search text.`
     }, {
       role: 'user',
-      content: `USER REQUEST:\n${prompt}\n\nAPPLICATION ERROR:\n${applyError.message}\n\nAUTHORITATIVE CURRENT FILES:\n${authoritativeFiles.map((file) => `--- FILE: ${file.path} ---\n${file.content}`).join('\n\n')}\n\nReturn only the minimal corrected <PATCH> operation(s).`
+      content: `USER REQUEST:\n${prompt}\n\n${ctx.memoryRules ? `${ctx.memoryRules}\n\n` : ''}APPLICATION ERROR:\n${applyError.message}\n\nAUTHORITATIVE CURRENT FILES:\n${authoritativeFiles.map((file) => `--- FILE: ${file.path} ---\n${file.content}`).join('\n\n')}\n\nReturn only the minimal corrected <PATCH> operation(s).`
     }];
 
     logger.warn(`Job ${jobId} retrying an unmatched OpenRouter patch against authoritative file contents.`);
     if (sourceRefresh?.context) {
-      correctionMessages[1].content += `\n\n${sourceRefresh.context}`;
+      correctionMessages[1].content += `\n\n${require('../../context/untrustedText').asData(sourceRefresh.context)}`;
     }
     let correctionError = null;
     for (let correctionAttempt = 1; correctionAttempt <= 3; correctionAttempt++) {

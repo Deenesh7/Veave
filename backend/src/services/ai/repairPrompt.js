@@ -29,7 +29,7 @@ function layoutHint(issues = []) {
 /**
  * @returns {{ messages: Array, editablePaths: Set<string>, related: Array<{path:string, snippets:number}> }}
  */
-function buildRepairMessages({ prompt, attempt, issues = [], files = [], changedPaths = [], diagnostics = [], history = [], widen = false, previousError = '', delimiterInstructions = '', viewOf = (text) => text, sourceContext = '' }) {
+function buildRepairMessages({ rules = '', prompt, attempt, issues = [], files = [], changedPaths = [], diagnostics = [], history = [], widen = false, previousError = '', delimiterInstructions = '', viewOf = (text) => text, sourceContext = '' }) {
   const changed = files.filter((file) => changedPaths.includes(file.path) && file.encoding !== 'base64' && typeof file.content === 'string');
   const editablePaths = new Set(changed.map((file) => file.path));
 
@@ -73,6 +73,7 @@ function buildRepairMessages({ prompt, attempt, issues = [], files = [], changed
   const plainIssues = issues.slice(0, 12).map(({ diagnostic, ...rest }) => rest);
   const parts = [
     `ORIGINAL REQUEST:\n"${prompt}"`,
+    ...(rules ? [rules] : []),
     `VALIDATION ATTEMPT ${attempt}. Issues found by rendering the page (each has the element and what is wrong):\n${JSON.stringify(plainIssues, null, 2)}`
   ];
   if (diagnostics.length) parts.push(`DIAGNOSTICS (structured, measured in the browser; one per failing image):\n${JSON.stringify(diagnostics.slice(0, 6).map(slimDiagnostic), null, 1).slice(0, 14000)}`);

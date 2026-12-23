@@ -41,6 +41,17 @@ function createEditEngines(ctx) {
   let spacingEngineFixed = false; // the engine verified a fix in the browser
   const engineChangedPaths = new Set(); // files the engine edited: already verified, so the scope guard must not revert them
   const currentFiles = () => project.files.map(incrementalEditor.normalizeFile).filter(Boolean);
+  // The engines edit the page themselves, so the model is not asked and its prompt (which carries the lasting rules) is never read. Their
+  // result is judged against the rules that apply to this edit instead; one that breaks a rule is dropped and the request goes on to the model.
+  const memory = ctx.memory || null;
+  const vetted = async (label, result) => {
+    if (!result || !memory?.applicable?.length) return result;
+    const verdict = await memory.gate({ before: currentFiles(), after: result.updatedFiles, attempts: 0, signal });
+    if (!verdict.blocked) return result;
+    for (const change of result.generatedChanges || []) engineChangedPaths.delete(change.path);
+    logger.warn(`Job ${jobId} ${label} engine result dropped: it would break a lasting rule (${verdict.violations.map((item) => item.rule).join('; ').slice(0, 200)}).`);
+    return null;
+  };
 
   const runSpacingEngine = async (files) => {
     spacingEngineRan = true;
@@ -88,7 +99,7 @@ function createEditEngines(ctx) {
     const { files: _omit, ...summary } = report;
     await GenerationJob.updateOne({ jobId }, { $set: { 'analysis.duplicateRegionEngine': summary } }).catch(() => {});
     logger.info(`Job ${jobId} duplicate-region engine on ${editTarget.route}: ${report.status}${report.reason ? ` - ${report.reason}` : ''}`);
-    if (report.status === 'fixed') return editEngineResult.applyEngineFiles({ originalFiles: project.files, engineFiles: report.files, previousAppCode });
+    if (report.status === 'fixed') return vetted('duplicate-region', editEngineResult.applyEngineFiles({ originalFiles: project.files, engineFiles: report.files, previousAppCode }));
     if (report.status !== 'not-a-duplicate-request') throw new AIResponseValidationError(report.reason || 'The duplicate could not be removed safely, so the project was not changed.');
     return null;
   };
@@ -105,7 +116,7 @@ function createEditEngines(ctx) {
     if (!styleIntent) return null;
     try {
       const styleReport = await runStyleEngine(currentFiles(), styleIntent);
-      if (styleReport.status === 'fixed' && styleReport.changes.length) return editEngineResult.applyEngineFiles({ originalFiles: project.files, engineFiles: styleReport.files, previousAppCode });
+      if (styleReport.status === 'fixed' && styleReport.changes.length) return await vetted('restyle', editEngineResult.applyEngineFiles({ originalFiles: project.files, engineFiles: styleReport.files, previousAppCode }));
     } catch (styleError) {
       if (signal.aborted || styleError?.name === 'AbortError') throw styleError;
       logger.warn(`Job ${jobId} style engine skipped: ${styleError.message}`);
@@ -121,7 +132,9 @@ function createEditEngines(ctx) {
     try {
       const engineReport = await runSpacingEngine(currentFiles());
       if (engineReport.changes.length && ['fixed', 'partially-fixed'].includes(engineReport.status)) {
-        return editEngineResult.applyEngineFiles({ originalFiles: project.files, engineFiles: engineReport.files, previousAppCode });
+        const applied = await vetted('blank-space', editEngineResult.applyEngineFiles({ originalFiles: project.files, engineFiles: engineReport.files, previousAppCode }));
+        if (applied) return applied;
+        spacingEngineFixed = false;
       }
       spacingEngineRan = false; // nothing verified: let the model try, then run the engine on its result
     } catch (autoSpacingError) {
@@ -176,8 +189,8 @@ function createEditEngines(ctx) {
           const verdict = incrementalValidation.verifyLayoutRequest(layoutAsk, measured, after);
           logger.info(`Job ${jobId} arrangement engine on ${route}: ${verdict.ok ? 'verified' : 'rejected'} (${verdict.detail.slice(0, 200)}).`);
           if (verdict.ok) {
-            result.applied = editEngineResult.applyEngineFiles({ originalFiles: project.files, engineFiles: arranged.files, previousAppCode });
-            for (const change of result.applied.generatedChanges) engineChangedPaths.add(change.path);
+            result.applied = await vetted('arrangement', editEngineResult.applyEngineFiles({ originalFiles: project.files, engineFiles: arranged.files, previousAppCode }));
+            for (const change of result.applied?.generatedChanges || []) engineChangedPaths.add(change.path);
           }
         }
       }

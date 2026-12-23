@@ -1319,7 +1319,7 @@ function selectTargetFiles(prompt = '', files = [], conversation = null) {
  * LSP-assisted selection. Same contract as selectTargetFiles plus evidence for the prompt. Never throws: when the
  * language server cannot help (disabled, crashed, unresolved) it returns the heuristic selection and says why.
  */
-async function selectTargetFilesLsp({ prompt = '', files = [], conversation = null, selectedElement = null, projectKey = null, buffers = null, signal, lsp = null } = {}) {
+async function selectTargetFilesLsp({ prompt = '', files = [], conversation = null, selectedElement = null, projectKey = null, buffers = null, signal, lsp = null, existingPage = false } = {}) {
   const heuristic = () => selectTargetFiles(prompt, files, conversation);
   const manager = lsp || require('../lsp/lspManager');
   if (!manager.isEnabled() || !projectKey) {
@@ -1334,7 +1334,7 @@ async function selectTargetFilesLsp({ prompt = '', files = [], conversation = nu
         selectTargetFiles,
         selectTargetFilesRaw,
         isElementScoped: isElementScopedRequest,
-        isBroadRequest: (text, normalized) => PROJECT_WIDE_REQUEST.test(String(text || '')) || isSiteWideRequest(text) || isPageCreationRequest(text) || isProjectWideColorReplacement(text, normalized)
+        isBroadRequest: (text, normalized) => PROJECT_WIDE_REQUEST.test(String(text || '')) || isSiteWideRequest(text) || (!existingPage && isPageCreationRequest(text)) || isProjectWideColorReplacement(text, normalized)
       }
     });
     return resolved;
@@ -1347,7 +1347,7 @@ async function selectTargetFilesLsp({ prompt = '', files = [], conversation = nu
  * Hybrid-search selection (exact + lexical + semantic + structural). Same result shape as selectTargetFilesLsp, plus read-only
  * source `blocks`. Never throws: any failure returns the heuristic selection with the reason.
  */
-async function selectTargetFilesHybrid({ prompt = '', files = [], conversation = null, selectedElement = null, viewingRoute = null, projectKey = null, signal, manager = null, embedder = null } = {}) {
+async function selectTargetFilesHybrid({ prompt = '', files = [], conversation = null, selectedElement = null, viewingRoute = null, projectKey = null, signal, manager = null, embedder = null, existingPage = false } = {}) {
   const codeSearch = manager || require('../search/projectIndex');
   const fallback = (reason) => ({ targets: selectTargetFiles(prompt, files, conversation), readOnly: [], blocks: [], source: 'heuristic', reasons: [], fallbackReason: reason, sharedImpact: [], constraints: [], strictScope: false, unresolved: null, outline: '', metrics: { ms: 0, lspCalls: 0, symbols: 0 }, search: null });
   if (!codeSearch.isEnabled() || !projectKey) return fallback(codeSearch.isEnabled() ? 'no project key' : 'code search disabled');
@@ -1357,7 +1357,7 @@ async function selectTargetFilesHybrid({ prompt = '', files = [], conversation =
       embedder: embedder || require('../search/embedder'),
       deps: {
         normalizeFile, resolveImportPath, selectTargetFiles, selectTargetFilesRaw, isElementScoped: isElementScopedRequest,
-        isBroadRequest: (text, normalized) => PROJECT_WIDE_REQUEST.test(String(text || '')) || isSiteWideRequest(text) || isPageCreationRequest(text) || isProjectWideColorReplacement(text, normalized)
+        isBroadRequest: (text, normalized) => PROJECT_WIDE_REQUEST.test(String(text || '')) || isSiteWideRequest(text) || (!existingPage && isPageCreationRequest(text)) || isProjectWideColorReplacement(text, normalized)
       }
     });
   } catch (error) {
@@ -1964,7 +1964,8 @@ function enforceEditScope(beforeFiles = [], changedFiles = [], targetFiles = [],
     && importedBy(file.path).every((importer) => /^src\/(?:App|main)\.(?:jsx?|tsx?)$/.test(importer));
   const targetPaths = new Set(targetFiles.filter((file) => !routerOnly(file)).map((file) => file.path));
   // The router/entry file imports every page, so it must not widen the scope to all of them.
-  const focus = new Set([...targetPaths].filter((filePath) => !/^src\/(?:App|main)\.(?:jsx?|tsx?)$/.test(filePath)));
+  const supporting = new Set(options?.supporting || []); // may change themselves, but do not bring the files that import them into scope
+  const focus = new Set([...targetPaths].filter((filePath) => !supporting.has(filePath) && !/^src\/(?:App|main)\.(?:jsx?|tsx?)$/.test(filePath)));
   const related = new Set(protocol.relatedRepairPaths(beforeFiles.filter(Boolean), focus.size ? focus : targetPaths, { maxImports: 30, maxImporters: 30 }));
   const kept = [];
   const reverted = [];
@@ -1980,9 +1981,9 @@ function enforceEditScope(beforeFiles = [], changedFiles = [], targetFiles = [],
 /**
  * Build a surgical, targeted incremental edit prompt
  */
-function buildIncrementalPrompt({ prompt, targetFiles: allTargetFiles, projectFiles, conversation = null, projectProvenance = null, selectedElement = null, uploadedFiles = [], sourceContext = '', compact = false, lspContext = null, viewingRoute = null, structural = null }) {
+function buildIncrementalPrompt({ prompt, targetFiles: allTargetFiles, projectFiles, conversation = null, projectProvenance = null, selectedElement = null, uploadedFiles = [], sourceContext = '', compact = false, lspContext = null, viewingRoute = null, editPlan: givenPlan = null, memoryContext = '', packetContext = null, structural = null }) {
   const normalizedPrompt = normalizePrompt(prompt);
-  const MAX_CONTEXT_CHARS = 300000;
+  const MAX_CONTEXT_CHARS = packetContext?.maxContextChars || 300000;
   // Keep whole target files in priority order until the budget is full; never truncate a file's content.
   let targetBudget = MAX_CONTEXT_CHARS;
   const targetFiles = [];
@@ -2023,7 +2024,8 @@ function buildIncrementalPrompt({ prompt, targetFiles: allTargetFiles, projectFi
   // Binary assets are base64 blobs (never model context) and the lockfile/asset map are noise: they stay in the inventory only.
   // With LSP evidence only the files the language server tied to the edit are sent as read-only source; every other file is
   // reduced to its symbol outline below (the project inventory still lists all of them).
-  const lspReadOnly = lspContext?.readOnly ? new Set(lspContext.readOnly) : null;
+  // With a context packet (services/context) the packet has already ranked the read-only files and measured them.
+  const lspReadOnly = packetContext ? new Set(packetContext.readOnlyPaths) : lspContext?.readOnly ? new Set(lspContext.readOnly) : null;
   const readable = compact ? [] : normalizedProjectFiles.filter((file) => file.path !== 'package-lock.json' && file.path !== 'src/assets/asset-map.json'
     && !targetPaths.has(file.path) && typeof file.content === 'string' && file.encoding !== 'base64' && (!lspReadOnly || lspReadOnly.has(file.path)));
   // Supporting files are read-only context: small structural files first, filling the remaining budget. Whatever does not
@@ -2045,6 +2047,10 @@ function buildIncrementalPrompt({ prompt, targetFiles: allTargetFiles, projectFi
     .map((file) => `--- FILE: ${file.path} ---\n${file.content}`)
     .join('\n\n')
     + (omittedSupport.length ? `\n\n--- FILES NOT SHOWN (too large for the context; listed in PROJECT FILES; do not patch them blindly) ---\n${omittedSupport.join('\n')}` : '');
+  const packetOutlines = packetContext?.outlines?.length
+    ? `\nREAD-ONLY OUTLINES (files the target files import, too large to show whole; bodies are not shown, never patch them):\n${packetContext.outlines.map((item) => `--- ${item.path} (${item.reason}) ---\n${item.text}`).join('\n\n')}\n`
+    : '';
+  const packetNotShown = packetContext?.notShown?.length ? `\nFILES NOT SHOWN (related, left out to keep the context small; do not patch them blindly): ${packetContext.notShown.join(', ')}\n` : '';
   const reachableSet = reachableFromEntry(normalizedProjectFiles);
   const unusedComponents = reachableSet ? normalizedProjectFiles.filter((file) => /^src\/.*\.(?:jsx|tsx)$/i.test(file.path) && !reachableSet.has(file.path)).map((file) => file.path) : [];
   const unusedNote = unusedComponents.length
@@ -2058,13 +2064,14 @@ function buildIncrementalPrompt({ prompt, targetFiles: allTargetFiles, projectFi
       ...(lspContext.outline ? [`- Other files (read-only, not shown): ${lspContext.outline}`] : [])
     ].join('\n')}\nEdit scope: ${targetFiles.map((file) => file.path).join(', ')}. Every other file must stay byte-for-byte identical.\n`
     : '';
-  const rangeBlocks = Array.isArray(lspContext?.blocks) && lspContext.blocks.length
-    ? `\nRELEVANT SOURCE RANGES (READ-ONLY CONTEXT found by code search; do not patch these files unless the request requires it):\n${lspContext.blocks.map((b) => `--- ${b.path} lines ${b.start}-${b.end} (${b.why}) ---\n${b.text}`).join('\n\n')}\n`
+  const shownRanges = (lspContext?.blocks || []).filter((block) => !packetContext?.readOnlyPaths.includes(block.path)); // shown whole already
+  const rangeBlocks = shownRanges.length
+    ? `\nRELEVANT SOURCE RANGES (READ-ONLY CONTEXT found by code search; do not patch these files unless the request requires it):\n${shownRanges.map((b) => `--- ${b.path} lines ${b.start}-${b.end} (${b.why}) ---\n${b.text}`).join('\n\n')}\n`
     : '';
   const viewingNote = viewingRoute
     ? `\nCURRENT PAGE: the user is looking at the page "${viewingRoute}"${lspContext?.viewing?.file ? `, which is rendered by ${lspContext.viewing.file}` : ''}. When the request says "this page" or names no other page, it is about THIS page: change the file that renders it (and only what it needs), never a different page.\n`
     : '';
-  const editPlan = classifyEditRequest(prompt, selectedElement);
+  const editPlan = givenPlan || classifyEditRequest(prompt, selectedElement);
   const selectionContext = (selectedElement ? formatSelectedElementContext(selectedElement) : '') + buildEditPlanContext(editPlan, selectedElement);
   const recentConversation = Array.isArray(conversation?.messages)
     ? conversation.messages
@@ -2176,11 +2183,12 @@ ${targetCodeBlocks}
 PROJECT FILES:
 ${projectInventory}
 ${supportingCode ? `\nFULL PROJECT SOURCE (READ-ONLY CONTEXT; modify only TARGET FILES unless the request requires a connected multi-file change):\n${supportingCode}\n` : ''}
-${selectionContext}${viewingNote}${lspNotes}${rangeBlocks}${unusedNote}
+${selectionContext}${viewingNote}${lspNotes}${rangeBlocks}${packetOutlines}${packetNotShown}${unusedNote}
 ${cloneSourceContext}
 ${existingAssetContext}
 ${uploadedAssetContext}${uploadedDocumentContext}
 ${sourceContext}
+${memoryContext ? `${memoryContext}\n` : ''}
 ${recentConversation ? `RECENT CONVERSATION (context only; the current request still has priority):\n${recentConversation}\n` : ''}
 
 ${/FOCUSED REQUEST:/.test(sourceContext || '') ? 'FOCUSED SOURCE EDIT: the real-website data above is for the one part the user mentioned. Edit that part only; every other line of the project must stay byte-for-byte identical.\n' : ''}INSTRUCTIONS:
@@ -2197,6 +2205,7 @@ ${/FOCUSED REQUEST:/.test(sourceContext || '') ? 'FOCUSED SOURCE EDIT: the real-
       { role: 'user', content: userMessage }
     ],
     intent: null,
+    editPlan: givenPlan,
     plan: structuralResult?.plan || null,
     structuralMetrics: structuralResult ? { ...structuralResult.metrics, wholeFileRequest, promptChars: systemPrompt.length + userMessage.length } : null
   };

@@ -452,7 +452,15 @@ class TemplateJobManager {
   }
 
   /** The content check of a written page against its research: kept on the job (per page) with a stage line, and each blocking problem as a notice. */
+  /** The context record of a page (what the writer was given and why), kept on the job per page. */
+  contextWriter(job, page) {
+    const key = String(page._id || page.name).replace(/[.$]/g, '_');
+    // One after another: the later record (with the real token count) must be the one that stays.
+    return (record) => { job.contextWrites = Promise.resolve(job.contextWrites).then(() => TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { [`context.${key}`]: record } })).catch(() => {}); };
+  }
+
   async recordContentValidation(job, page, result) {
+    await job.contextWrites;
     const key = String(page._id || page.id || page.name).replace(/[.$]/g, '_');
     if (result?.knowledge) {
       // Findings are stored once per job (a field that is still null is made an object first: Mongo cannot set a path inside null).
@@ -760,12 +768,52 @@ class TemplateJobManager {
    * given and the earlier turns on this page. Stores the reading on the job. Throws NEEDS_CLARIFICATION when it must be asked about.
    * Returns the understand() result, or null when the engine is off.
    */
-  async readInstruction({ job, site, pages, files, page, signal, ask = true }) {
+  /**
+   * Only what the owner typed is read for rules: instructions the studio writes itself, and copies of a request for other pages, are not.
+   * A page instruction is read by the intent step once, with the rules in its context (that same reading then drives the edit); the brief
+   * a site is created from is read by one small call. Both carry the project's rules into every page job.
+   */
+  async openMemory({ job, site, page = null, pages = null, files = null, signal }) {
+    const validation = require('./templateValidationService');
+    const regenerate = job.type === 'page-regenerate' && !job.rewrite && !job.fanOutOf && !job.sourceDocument;
+    const customize = job.type === 'site-customize';
+    const words = regenerate ? validation.ownerWords(job.instruction).trim() : customize ? cleanBrief(site.brief) : '';
+    const ticked = words.match(/^In ((?:(?:, | and |, and )?section \d+ \("[^"]*"\))+):\s*/i); // what the panel puts in front when sections are ticked
+    const memory = await require('../context/projectMemoryStage').open({
+      jobId: job.jobId, projectId: site.projectId || null, project: page ? { _id: site.projectId, revision: page?.currentRevision ?? null } : null, userId: job.userId, conversation: null, route: page?.route || null, signal,
+      prompt: ticked ? words.slice(ticked[0].length) : words, deps: this.deps,
+      understand: regenerate && page && pages && files ? ({ rules }) => this.readInstruction({ job, site, pages, files, page, signal, ask: false, rules }) : null,
+      selectedElement: ticked ? { text: `${ticked[1]} of the ${page.name} page` } : job.focusSource ? { text: job.focusSource.text || '', sourceFile: job.focusSource.file || job.focusSource.path || '' } : null
+    });
+    job.memory = memory;
+    if (memory.note) await addNotice(job, memory.note);
+    if (memory.readerUsage) await this.noteExtraTokens(job, Number(memory.readerUsage.total_tokens ?? memory.readerUsage.totalTokens ?? 0) || 0);
+    return memory;
+  }
+
+  async finishRulesOnly({ job, page, memory }) {
+    await setGeneration(page._id, page.generation?.state === 'needs-review' ? 'needs-review' : 'completed');
+    await this.progress(job.jobId, 'committing', 'Saving your rule');
+    const notices = [memory.note, 'The page was not changed.'];
+    const done = await this.move(job.jobId, 'completed', { stepName: 'Rule saved. The page was not changed.', completedAt: new Date(), leaseOwner: null, leaseExpiresAt: null, result: { changedPaths: [], revision: page.currentRevision ?? null, pageId: String(page._id), flaggedPages: [], notices, rulesOnly: true } });
+    if (!done) throw new ConflictError('The job was no longer committing when it finished.');
+  }
+
+  /** The question the intent step wants answered before anything is changed, as an error that ends the job without changing the page. */
+  askedQuestion(job, result) {
+    const engine = require('../ai/intentUnderstandingService');
+    const question = engine.clarificationFor(result, { attachments: (job.attachments || []).length, selectedSections: job.focusSection || require('./templateValidationService').isTickedEdit(job.instruction) ? 1 : 0, selectedElement: Boolean(job.focusSource) });
+    if (question) throw new generator.PageGenerationError(`${question} Nothing was changed.`, { code: 'NEEDS_CLARIFICATION' });
+  }
+
+  async readInstruction({ job, site, pages, files, page, signal, ask = true, rules = null }) {
     const engine = require('../ai/intentUnderstandingService');
     if (!engine.enabled(this.deps)) return null;
-    if (job.nlu) return job.nlu;
+    // Read once: the memory step may have read it first (without asking); the question is then asked on the first call that wants it.
+    if (job.nlu) { if (ask && job.nluUnasked) { job.nluUnasked = false; this.askedQuestion(job, job.nlu); } return job.nlu; }
     const history = await this.pageHistory(job, page);
     const context = generator.intentContext({ page, pages, files, instruction: job.instruction, siteContext: siteContextFor(site, pages), history, focusSource: job.focusSource || null, focusSection: job.focusSection || '', attachments: (job.attachments || []).length });
+    if (rules) context.rules = rules;
     let result;
     try { result = await engine.understand({ instruction: job.instruction, context, deps: this.deps, signal }); }
     catch (error) { if (signal?.aborted) throw error; logger.warn(`Template job ${job.jobId}: the instruction could not be read: ${error.message}`); return null; }
@@ -779,10 +827,7 @@ class TemplateJobManager {
     if (result.source === 'model' && result.intent.normalized_instruction && (result.intent.ambiguity !== 'none' || ['selected', 'relative'].includes(result.intent.target_ref?.kind) && !job.focusSource && !job.focusSection)) {
       await addNotice(job, `Understood as: ${result.intent.normalized_instruction.slice(0, 300)}`);
     }
-    if (ask) {
-      const question = engine.clarificationFor(result, { attachments: (job.attachments || []).length, selectedSections: job.focusSection || require('./templateValidationService').isTickedEdit(job.instruction) ? 1 : 0, selectedElement: Boolean(job.focusSource) });
-      if (question) throw new generator.PageGenerationError(`${question} Nothing was changed.`, { code: 'NEEDS_CLARIFICATION' });
-    }
+    if (ask) this.askedQuestion(job, result); else job.nluUnasked = true;
     return result;
   }
 
@@ -843,6 +888,9 @@ class TemplateJobManager {
     let page = pages.find((item) => String(item._id) === String(job.pageId));
     if (!page) throw new NotFoundError('Page');
     this.placeNamedSection(job, files, page);
+    // Lasting rules of the project ("never change the logo"), shared with the project editor. A message that only sets or ends a rule is done here.
+    const memory = await this.openMemory({ job, site, page, pages, files, signal });
+    if (memory.onlyRules && !(job.attachments || []).length) { await this.finishRulesOnly({ job, page, memory }); return; }
     // What the instruction MEANS, read once for the whole job (with the page, the selection and the earlier turns); every later step works
     // from it. A request that cannot be acted on safely is asked about here, before any picture is made or any token is spent on the page.
     const nlu = await this.readInstruction({ job, site, pages, files, page, signal });
@@ -1009,7 +1057,7 @@ class TemplateJobManager {
     for (let attemptNo = 1; attemptNo <= HEAL_TRIES; attemptNo += 1) {
       const attemptInstruction = (text) => (lastProblem ? `${text}\n\n(A previous try at this same instruction failed: ${lastProblem}. Take a different, simpler and safer way to make the same change: keep every import and component name valid, make sure every opening tag has its closing tag and the code builds. If the failure was a syntax or build error, return the complete file with "modify" instead of patches. If it was content of the old website, change exactly the file and text it names, or stop rendering that component on this page.)` : text);
       try {
-        result = await require('../../utils/jobProfiler').attempt(attemptNo, async () => generator.regeneratePage({ template, page, pages, files, instruction: attemptInstruction(baseInstruction), sourceMaterial: sourceText, attachments: photos, deps: { ...this.deps, onResearchProgress, ...(priorResearch ? { priorResearch } : {}), ...(priorAttempt ? { priorAttempt } : {}), onResearchResult: (found) => { priorResearch = found; }, onEvidence: (entry) => { this.recordEvidence(job, page, entry).catch(() => {}); } }, signal, onState: this.onState(job), onTiming: (entry) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $push: { callTimings: { $each: [entry], $slice: -40 } } }).catch(() => {}); }, siteContext: { ...siteContextFor(site, pages, [], { mode: (job.rewrite || adapted) ? 'website' : 'edit' }), pageLocked: Boolean(await siteService.allowedPageIds({ _id: job.userId }, site)) }, history, onIntent, onResearch, onTask, focusSource: job.focusSource || null, focusSection: job.focusSection || '', nlu: adapted ? null : nlu }));
+        result = await require('../../utils/jobProfiler').attempt(attemptNo, async () => generator.regeneratePage({ template, page, pages, files, instruction: attemptInstruction(baseInstruction), sourceMaterial: sourceText, attachments: photos, deps: { ...this.deps, onResearchProgress, ...(priorResearch ? { priorResearch } : {}), ...(priorAttempt ? { priorAttempt } : {}), onResearchResult: (found) => { priorResearch = found; }, onEvidence: (entry) => { this.recordEvidence(job, page, entry).catch(() => {}); }, onContext: this.contextWriter(job, page) }, signal, onState: this.onState(job), onTiming: (entry) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $push: { callTimings: { $each: [entry], $slice: -40 } } }).catch(() => {}); }, siteContext: { ...siteContextFor(site, pages, [], { mode: (job.rewrite || adapted) ? 'website' : 'edit' }), rules: job.memory?.rules || '', decisions: job.memory?.decisions || [], pageLocked: Boolean(await siteService.allowedPageIds({ _id: job.userId }, site)) }, history, onIntent, onResearch, onTask, focusSource: job.focusSource || null, focusSection: job.focusSection || '', nlu: adapted ? null : nlu }));
         break;
       } catch (error) {
         if (signal?.aborted || !isHealable(error) || attemptNo === HEAL_TRIES) throw error;
@@ -1038,6 +1086,17 @@ class TemplateJobManager {
       if (again.missing.length) await addNotice(job, `${again.missing.length} card picture(s) could not be set because the page no longer shows those cards.`);
     }
     for (const note of result.notices || []) await addNotice(job, note);
+    // The change is judged against the project's lasting rules before anything is saved: corrected when it breaks one, refused when it still does.
+    if (job.memory?.applicable?.length) {
+      const gate = await job.memory.gate({ before: files, after: result.files, request: require('./templateValidationService').ownerWords(job.instruction), signal });
+      if (gate.blocked) throw new generator.PageGenerationError(gate.message, { code: 'RULE_VIOLATION' });
+      if (gate.files !== result.files) {
+        const diff = store.diffFiles(files, gate.files);
+        result = { ...result, files: gate.files, changed: diff.changed, previous: diff.previous, changedPaths: diff.changed.map((file) => file.path) };
+      }
+    }
+    const maybeBroken = job.memory?.check?.();
+    if (maybeBroken) await addNotice(job, maybeBroken);
     // The page is judged against what was asked, stage by stage; a failed required stage is repaired on its own (never by rewriting the page).
     let outcome = null;
     if (requirements) {
@@ -1626,6 +1685,7 @@ class TemplateJobManager {
    */
   async runCustomize(job, signal) {
     let ctx = await this.context(job);
+    await this.openMemory({ job, site: ctx.site, signal });
     let tokens = job.usage?.totalTokens || 0;
     const tokensOf = (usage) => Number(usage?.totalTokens ?? usage?.total_tokens ?? 0) || 0;
 
@@ -1748,7 +1808,7 @@ class TemplateJobManager {
           try {
             result = await generator.regeneratePage({
               template: ctx.template, page, pages: ctx.pages, files: ctx.files, instruction: lastProblem ? `${pagePrompt(ctx.site, page)}\n\n(A previous try at this page failed: ${lastProblem}. Take a different, simpler and safer way: keep every import valid, close every tag, and fix exactly what was named.)` : pagePrompt(ctx.site, page), attachments: photos,
-              deps: { ...this.deps, buildGate: null, onResearchProgress: this.researchWriter(job) }, signal, onState: () => {}, siteContext: siteContextFor(ctx.site, ctx.pages, written, { plan: sitePlan, mode: 'website' })
+              deps: { ...this.deps, buildGate: null, onResearchProgress: this.researchWriter(job), onContext: this.contextWriter(job, page) }, signal, onState: () => {}, siteContext: { ...siteContextFor(ctx.site, ctx.pages, written, { plan: sitePlan, mode: 'website' }), rules: job.memory?.rules || '', decisions: job.memory?.decisions || [] }
             });
             break;
           } catch (error) {

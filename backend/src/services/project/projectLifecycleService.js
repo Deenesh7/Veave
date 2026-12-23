@@ -317,6 +317,7 @@ async function removeRecords(projectId) {
     TemplateVersion.deleteMany({ projectId }),
     ProjectVersion.deleteMany({ projectId }),
     Conversation.deleteMany({ projectId }),
+    require('../../models/ProjectDecision').deleteMany({ projectId }),
     ProjectFile.deleteMany({ projectId }),
     ProjectSharing.deleteMany({ projectId }),
     PrecompiledPreview.deleteMany({ projectId }),

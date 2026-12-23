@@ -198,6 +198,7 @@ ${tokenSummary(template)}`;
     limited ? 'TARGETED CHANGE: change ONLY what the instruction mentions. Every other section, heading, paragraph, button, card, list item and image on the page must stay word-for-word as it is now. Return small exact "patch" edits, not a rewritten page. If the instruction names a section or element, touch only that one.' : '',
     require('./templateValidationService').wantsRemoval(instruction, policy) ? 'REMOVAL: the owner wants something taken away. Delete it completely: the whole element (for a section, its entire <Section>...</Section> block, not only its words), the data, state and handlers that only it used, the imports nothing uses any more, and every link, menu item or button that pointed to it. Do not leave an empty box, a blank gap, a placeholder, or a link to something that is gone. Do not replace it with other content unless asked, and do not touch the sections that were not named.' : '',
     siteContext ? websiteBlock({ ...siteContext, page, mode }) : '',
+    siteContext?.rules || '',
     taskContext || '',
     `PAGE: ${page.name} (route ${page.route}, component ${page.componentPath})${page.description ? `\nPurpose: ${page.description}` : ''}`,
     otherPages.length ? `OTHER PAGES (do not repeat their content; they are not part of this change):\n${otherPages.map((other) => `- ${other.name} (${other.route})${other.description ? `: ${other.description}` : ''}`).join('\n')}` : '',
@@ -208,14 +209,14 @@ ${tokenSummary(template)}`;
     attachments.length ? photoBlock(attachments) : '',
     attachments.length && require('./templateValidationService').AUTO_PLACE.test(String(instruction || '')) ? AUTO_PLACE_RULES : '',
     entityBlock ? `${entityBlock}` : '',
-    researchBlock || '',
+    require('../context/untrustedText').asData(researchBlock),
     sectionFiles.length ? `THE TICKED SECTION IS SHOWN BY THESE FILES (they are listed under FILES YOU MAY CHANGE; other pages may use them too): ${sectionFiles.join(', ')}.\nChange the section by changing what those files hold: write the new RECORDS in the data file(s) (keep each export's name, the field names the page reads such as id, title, price, beds, type, image, and keep an id on every record) and change the card component to show them. The page file (${page.componentPath}) belongs to the sections the owner did NOT tick: they stay exactly as they are; do not rename its variables (results, listings, filters ...) and do not change its headings or counts. Its filter, sorting and search code is not a section: when the new records have other fields, change that code (and only that code) so it reads the new fields, so every record is still shown. A page whose records changed still reads them through the same names.` : '',
     where ? `WHERE THE TEXT THE OWNER IS LOOKING AT IS WRITTEN IN THE CODE (the section content quoted in the instruction was found in these files; the code that produces what the owner sees, and so the code to change, is there):\n${where}` : '',
     policy ? require('../ai/intentUnderstandingService').planBlock(intent, policy) : '',
     conversionBlock || '',
     workList.length ? `WORK LIST (made from this page for the instruction below; do EVERY item, in order, and before you answer check each item against your code: an item that is not done means the work is not done):\n${require('./templateWorkList').asText(workList)}` : '',
     // Material the owner chose from a document: the writer's source, kept apart from the instruction so that checks of "what was asked" never demand it word for word.
-    sourceMaterial ? String(sourceMaterial).trim() : '',
+    sourceMaterial ? (/\[from https?:/.test(sourceMaterial) ? require('../context/untrustedText').asData(String(sourceMaterial).trim()) : String(sourceMaterial).trim()) : '', // read from a website
     `USER INSTRUCTION:\n${String(instruction).trim()}`
   ];
   if (repair) {

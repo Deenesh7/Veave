@@ -194,6 +194,10 @@ function structuredParts(raw, { intent, operations }) {
     wants_pictures: typeof raw.wants_pictures === 'boolean' ? raw.wants_pictures : pictureOps,
     pictures_only: typeof raw.pictures_only === 'boolean' ? raw.pictures_only : (pictureOps && !otherOps && intent === 'image_replacement'),
     language: str(raw.language, 20) || 'en',
+    // What the message does to the project's lasting rules (context/memoryOps.js). memory_read says the model really answered it; a word-reading fallback never does.
+    memory_ops: require('../context/memoryOps').normalize(raw.memory_ops),
+    memory_read: Array.isArray(raw.memory_ops),
+    act_now: raw.act_now !== false,
     picture_action: ['replace', 'add', 'remove'].includes(str(raw.picture_action, 10)) ? str(raw.picture_action, 10) : '',
     quantity: Number.isInteger(Number(raw.quantity)) && Number(raw.quantity) > 0 && Number(raw.quantity) <= 100 ? Number(raw.quantity) : null,
     ...(typeof raw.ai_feature === 'boolean' ? { ai_feature: raw.ai_feature } : {})
@@ -391,7 +395,7 @@ Never ask the owner a question: decide yourself, act, and write your decision in
 - Details (wording, colour shades, sizes, contact details): decide them well yourself.
 Use ambiguity "low_confidence" and a lower confidence when you had to decide a lot, so the editor stays careful, but still give one complete reading.`;
 
-const NLU_MAX_TOKENS = () => Number.parseInt(process.env.INTENT_MAX_TOKENS, 10) || 1200;
+const NLU_MAX_TOKENS = () => Number.parseInt(process.env.INTENT_MAX_TOKENS, 10) || 1600; // room for the memory operations as well
 const NLU_TIMEOUT = () => Number.parseInt(process.env.INTENT_TIMEOUT_MS, 10) || 30000;
 // The model the NLU step uses: INTENT_MODEL, or the model of the job it runs in. The fallback is a different provider's model.
 const primaryModel = () => String(process.env.INTENT_MODEL || '').trim() || null;
@@ -473,6 +477,7 @@ function contextBlock(instruction, ctx) {
   if (ctx.attachments) lines.push(`ATTACHED FILES: ${ctx.attachments} (photos or videos the owner gave with this instruction)`);
   const history = historyBlock(ctx.history || []);
   if (history) lines.push(history);
+  if (Array.isArray(ctx.rules)) lines.push(require('../context/memoryOps').rulesBlock(ctx.rules));
   return `${lines.join('\n')}\n\nINSTRUCTION:\n${ownerPart(instruction).slice(0, 1500)}`;
 }
 
@@ -522,7 +527,7 @@ function auditReading(intent, instruction, ctx = {}) {
   let next = { ...intent };
   if (['element', 'section', 'multiple_sections'].includes(next.scope) && !pointed && !/\b(?:button|heading|title|image|picture|photo|logo|link|menu|header|footer|navbar|text|paragraph|hero|banner|card|form|icon)s?\b/i.test(own)) {
     const claimed = [...(next.target || []), ...next.operations.map((op) => op.target).filter((item) => item && !['entire_page', 'entire_website', 'section', 'element'].includes(item))];
-    const named = claimed.some((name) => [...words4(name)].some((word) => ownWords.has(word)));
+    const named = claimed.some((name) => [...words4(name)].some((word) => ownWords.has(word) || (word.length >= 5 && [...ownWords].some((typed) => typed.length >= 5 && distance(typed, word) <= 1)))); // "heder" names the header
     if (claimed.length && !named) { next = { ...next, scope: 'entire_page', target: [], operations: next.operations.map((op) => ({ ...op, target: 'entire_page' })) }; notes.push('the part it named is not in the instruction and nothing was selected, so the request is read as about the whole page'); }
   }
   // "change the video test site TO the Engineering school": the new subject follows "to" when the thing being changed is the site or page itself
@@ -586,7 +591,7 @@ const cache = new Map();
 const CACHE_MAX = 300;
 const CACHE_MS = 30 * 60 * 1000;
 // The whole context is part of the key: the same words on another page, with another selection or after other turns are another request.
-const cacheKey = (instruction, ctx) => crypto.createHash('sha1').update(JSON.stringify([ownerPart(instruction), ctx.page?.route, ctx.identity, ctx.sections, ctx.components, ctx.selectedSections, describeSelection(ctx.selectedElement), (ctx.history || []).slice(0, 4).map((item) => item.instruction), ctx.attachments || 0])).digest('hex');
+const cacheKey = (instruction, ctx) => crypto.createHash('sha1').update(JSON.stringify([ownerPart(instruction), ctx.page?.route, ctx.identity, ctx.sections, ctx.components, ctx.selectedSections, describeSelection(ctx.selectedElement), (ctx.history || []).slice(0, 4).map((item) => item.instruction), ctx.attachments || 0, Array.isArray(ctx.rules) ? ctx.rules.map((rule) => [String(rule._id ?? rule.id ?? ''), rule.version]) : null])).digest('hex');
 
 /**
  * @returns {Promise<{ intent: object, source: 'model'|'cache'|'rules-fallback', usage: object|null, error?: string, raw_confidence?: number }>}
@@ -604,7 +609,7 @@ async function understand({ instruction, context = {}, deps = {}, signal } = {})
   if (!ask) return { ...fallback(null), error: 'No model is configured.' };
   const startedAt = Date.now();
   try {
-    const messages = [{ role: 'system', content: SYSTEM }, { role: 'user', content: contextBlock(instruction, context) }];
+    const messages = [{ role: 'system', content: Array.isArray(context.rules) ? `${SYSTEM}\n\n${require('../context/memoryOps').SPEC}\nPut "memory_ops" and "act_now" in the same JSON object as the rest of your answer. The rule above that you never ask the owner a question is about the EDIT only. For project memory the opposite holds: when you are not sure which rule is meant or whether something should last, do not decide for the owner; put the question in the entry's "clarification" and lower its confidence.` : SYSTEM }, { role: 'user', content: contextBlock(instruction, context) }];
     let answer = await ask(messages, { signal });
     // An incomplete answer (valid JSON with no confidence: live run 25 had neither a confidence nor a subject) is not a reading the model
     // was unsure of: its confidence would be read as 0, every policy dropped and a full rewrite held to "keep 70% of the wording". It is
@@ -728,4 +733,7 @@ const summarize = (result, policy) => result && ({
   policy: policy ? { keepRatio: policy.keepRatio === undefined ? 'default' : policy.keepRatio, maxKeep: policy.maxKeep ?? null, wholeFile: policy.wholeFile, siteWide: policy.siteWide } : null
 });
 
-module.exports = { asksTextOnly, auditReading, asksQuestions, finalize, setCalibration, calibrate, contextBlock, describeSelection, historyBlock, parseJson, ASPECTS, TARGET_REFS, clarificationFor, isSpecific, CLARIFY_BELOW, enabled, changesSubject, namedSubject, asksForWebResearch, understand, heuristicIntent, validateIntent, policyFor, planBlock, summarize, readWords, groupOf, distance, ownerPart, INTENTS, SCOPES, OPERATIONS, CONFIDENT, FAST_PATH, SYSTEM };
+/** The configured model client of this layer (primary model, then the fallback), for other steps that read the owner's words. */
+const askModel = () => defaultAsk();
+
+module.exports = { askModel, asksTextOnly, auditReading, asksQuestions, finalize, setCalibration, calibrate, contextBlock, describeSelection, historyBlock, parseJson, ASPECTS, TARGET_REFS, clarificationFor, isSpecific, CLARIFY_BELOW, enabled, changesSubject, namedSubject, asksForWebResearch, understand, heuristicIntent, validateIntent, policyFor, planBlock, summarize, readWords, groupOf, distance, ownerPart, INTENTS, SCOPES, OPERATIONS, CONFIDENT, FAST_PATH, SYSTEM };

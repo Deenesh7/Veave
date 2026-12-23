@@ -94,10 +94,17 @@ async function runDualAgent({ runId, requireApproval = true, userId, projectId, 
     onEvent({ type: 'scraped', pages: (scrape.pages || []).length });
   }
 
+  // 1b. The project's lasting rules: what this request does to them is read once, and the rules that apply go to the planner and every builder pass.
+  const memory = await require('../context/projectMemoryStage').open({ jobId: `plan_${runId || Date.now().toString(36)}`, project, userId, conversation: null, prompt: request, model: builderModel, signal, deps: deps.memory || {} });
+  if (memory.onlyRules) {
+    onEvent({ type: 'cancelled', message: `${memory.note} The project was not changed.` });
+    return { cancelled: true, rulesOnly: true, message: `${memory.note} The project was not changed.`, files: originalFiles };
+  }
+
   // 2. Planner agent.
   signal?.throwIfAborted();
   onEvent({ type: 'stage', stage: 'planning', agent: 'planner' });
-  const planned = await createPlan({ request, scrape, files: originalFiles, model: plannerModel });
+  const planned = await createPlan({ request, scrape, files: originalFiles, model: plannerModel, rules: memory.rules });
   await trackUsage(userId, projectId, planned.model, planned.usage, 'planner');
   const { plan } = planned;
   onEvent({ type: 'plan', plan, agent: 'planner', model: planned.model });
@@ -132,7 +139,7 @@ async function runDualAgent({ runId, requireApproval = true, userId, projectId, 
     let lastError;
     for (let attempt = 1; attempt <= BUILDER_ATTEMPTS && !applied; attempt++) {
       try {
-        built = await buildTask({ request, plan, task, files: working, completed, model: builderModel });
+        built = await buildTask({ request, plan, task, files: working, completed, model: builderModel, rules: memory.rules });
         applied = applyInMemory(working, built.actions);
         await trackUsage(userId, projectId, built.model, built.usage, 'builder');
       } catch (err) {
@@ -149,6 +156,12 @@ async function runDualAgent({ runId, requireApproval = true, userId, projectId, 
   }
 
   // 4. Validate the combined result and save.
+  // The combined result is judged against the lasting rules before anything is saved: corrected when it breaks one, refused when it still does.
+  if (memory.applicable.length) {
+    const gate = await memory.gate({ before: originalFiles, after: working, request, signal });
+    if (gate.blocked) throw new AIError(gate.message);
+    working = gate.files;
+  }
   const finalActions = diffToActions(originalFiles, working);
   if (!finalActions.length) throw new AIError('Builder agent made no changes. The project was not changed.');
   onEvent({ type: 'stage', stage: 'validating' });
@@ -162,7 +175,7 @@ async function runDualAgent({ runId, requireApproval = true, userId, projectId, 
 
   const conversation = await sessionManager.getOrCreateSession({ projectId, userId, initialProject: project });
   conversation.messages.push({ role: 'user', content: request });
-  const summary = plan.summary || 'Built project with planner and builder agents';
+  const summary = `${plan.summary || 'Built project with planner and builder agents'}${memory.note || memory.check() ? ` ${[memory.note, memory.check()].filter(Boolean).join(' ')}` : ''}`;
   await sessionManager.recordCheckpoint(conversation, {
     prompt: request,
     changeSummary: summary,

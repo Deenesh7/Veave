@@ -209,7 +209,7 @@ const TARGETED_MAX_LINES = 260;
  * concern, answered with patches. Returns null when a problem cannot be pinned to the code (a build error, the intent review, text that
  * is not found): the full repair runs then. The full validation runs after it either way.
  */
-function targetedRepair({ problems, candidate, page, evidence = null, architecture = null, keep = '' }) {
+function targetedRepair({ problems, candidate, page, evidence = null, architecture = null, keep = '', rules = '' }) {
   const file = (candidate || []).find((item) => item.path === page.componentPath);
   if (!file || !problems.length) return null;
   const lines = String(file.content).split('\n');
@@ -257,7 +257,7 @@ ${aiProtocol.DELIMITER_INSTRUCTIONS}
 Answer ONLY with <PATCH path="${page.componentPath}"> blocks. Each SEARCH must be copied exactly from the EXCERPTS (without the line numbers and the "| "), and be unique in the file. Change only what the problems need; keep the markup balanced and the design classes as they are.
 A statement, heading, address or figure that stands twice is kept once, in the section it belongs to; where one sentence stood for several facts, each fact becomes its own item.
 Use only the VERIFIED FACTS for any name, figure, year, place or organisation. An unsupported statement is removed or replaced by a verified fact of the same kind; a missing planned record is added inside its planned section (with data-layout as given), in the section's existing style.`;
-  const user = `FILE: ${page.componentPath}\n\nPROBLEMS:\n${describe(problems).join('\n')}\n${sectionNotes.length ? `\nPLANNED SECTIONS CONCERNED:\n${sectionNotes.join('\n')}\n` : ''}${factLines.length ? `\nVERIFIED FACTS (the only source for names, figures, dates):\n${factLines.join('\n')}\n` : ''}${keep ? `\n${keep}\n` : ''}\nEXCERPTS (line numbers are not part of the code):\n${excerpts}`;
+  const user = `FILE: ${page.componentPath}\n\nPROBLEMS:\n${describe(problems).join('\n')}\n${sectionNotes.length ? `\nPLANNED SECTIONS CONCERNED:\n${sectionNotes.join('\n')}\n` : ''}${rules ? `\n${rules}\n` : ''}${factLines.length ? `\n${require('../context/untrustedText').asData(`VERIFIED FACTS (the only source for names, figures, dates):\n${factLines.join('\n')}`)}\n` : ''}${keep ? `\n${keep}\n` : ''}\nEXCERPTS (line numbers are not part of the code):\n${excerpts}`;
   return { messages: [{ role: 'system', content: system }, { role: 'user', content: user }], lines: shown, facts: facts.size, problems: problems.length };
 }
 
@@ -574,6 +574,13 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   const DELIMITER_RETRY = `${aiProtocol.DELIMITER_INSTRUCTIONS}\n\nRETRY REQUIREMENT: your previous answer could not be read as file operations. Answer ONLY with <FILE path="..."> blocks holding COMPLETE files (or <PATCH> blocks whose SEARCH text is copied exactly from the files shown). No explanations, no thinking out loud, no code fences.`;
   // The compact request: only this page's own files, no shared sources, research or usage notes (also the answer to "request too large").
   const compactMessages = (current) => buildPageMessages({ frameFiles: scope.frameList || [], taskContext, template, page, otherPages: [], instruction: text, sourceMaterial, ownedFiles: (scope.ownOnly || [page.componentPath]).map((path) => current.find((file) => file.path === path)).filter(Boolean), sharedFiles: [], siteWide, attachments, siteContext, intent: intentResult?.intent || null, policy, workList, conversionBlock, repair: repair ? { ...repair, candidate: null } : null });
+  // The record of what the writer is given and why (services/context/templatePacket): kept with the job, it changes nothing here.
+  const contextRecord = require('../context/templatePacket').record({
+    instruction: text, intent: intentResult?.intent || null, readBy: intentResult?.source || 'none', page, scope, scopeName: scopeDecision.scope, files, owned: ownedFiles, shared: sharedFiles,
+    shownLimit: { owned: OWNED_FILE_LIMIT, shared: 3500 }, messages: promptFor(null), model: process.env.TEMPLATE_EDIT_MODEL || process.env.TEMPLATE_OPENROUTER_MODEL || null,
+    decisions: siteContext?.decisions || [], evidence, history: history || [], selectedElement: focusSource ? { file: focusSource.file || focusSource.path || null, line: focusSource.line || null } : null, siteName: siteContext?.name || ''
+  }, logger);
+  if (contextRecord) { contextRecord.promptTokens = { estimated: contextRecord.budget.used, actual: null }; try { deps.onContext?.(contextRecord); } catch { /* recording is optional */ } }
   const askUsable = async (messages, current) => {
     let first;
     try { first = await callModel(messages, { signal }); }
@@ -664,7 +671,7 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
     startFrom = candidate;
     problems = prior.problems;
     repair = { diagnostics: describe(problems), candidate: scope.ownedList.map((path) => candidate.find((file) => file.path === path)).filter(Boolean), restart: false };
-    if (deps.targetedRepair !== false) repair.targeted = targetedRepair({ problems, candidate, page, evidence, architecture });
+    if (deps.targetedRepair !== false) repair.targeted = targetedRepair({ problems, candidate, page, evidence, architecture, rules: siteContext?.rules || '' });
     carried = true;
     carriedLeft = problems;
     logger.info(`The ${page.name} page: continuing from the page the previous try wrote (${problems.length} problem(s) left to repair); it is not written again.`);
@@ -679,7 +686,7 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   if (carried && repair && ledgerPrev) {
     const keep = factLedger.keepBlock(ledgerPrev);
     if (keep) repair.diagnostics.push(`[keep] ${keep}`);
-    if (repair.targeted) repair.targeted = targetedRepair({ problems, candidate, page, evidence, architecture, keep: [keepFor(ledgerPrev, problems), pictureKeep(candidate)].filter(Boolean).join('\n\n') });
+    if (repair.targeted) repair.targeted = targetedRepair({ problems, candidate, page, evidence, architecture, rules: siteContext?.rules || '', keep: [keepFor(ledgerPrev, problems), pictureKeep(candidate)].filter(Boolean).join('\n\n') });
   }
   if (carried && repair) { const pictures = pictureKeep(candidate); if (pictures) repair.diagnostics.push(`[keep] ${pictures}`); }
   for (let round = 0; round <= repairRounds; round += 1) {
@@ -698,6 +705,7 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
         ? await timed(`repair ${round + (carried ? 1 : 0)} (targeted)`, () => (callText || callModel)(targeted.messages, { signal, maxTokens: 8000 }))
         : await timed(round === 0 && !carried ? 'write page' : `repair ${round + (carried ? 1 : 0)}`, () => askUsable(promptFor(repair, startFrom), startFrom));
       usage = sumUsage(usage, response.usage);
+      if (contextRecord && round === 0 && !carried && !contextRecord.promptTokens.actual) { contextRecord.promptTokens.actual = Number(response.usage?.prompt_tokens ?? response.usage?.promptTokens) || null; try { deps.onContext?.(contextRecord); } catch { /* recording is optional */ } }
       applied = applyAnswer(startFrom, response, scope, page, { allowPatch, shownLimit: OWNED_FILE_LIMIT });
     } catch (error) {
       if (signal?.aborted || error?.permanent || error?.name === 'OpenRouterAuthError' || /OPENROUTER_(AUTH|INSUFFICIENT|RATE)/.test(error?.code || '') || error instanceof PageGenerationError && error.code === 'EMPTY_INSTRUCTION') throw error;
@@ -915,7 +923,7 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
       if (swapped.length) repair.diagnostics.push(`[facts] Repairs have removed ${swapped.join(', ')} more than once while adding other facts. A section shows ALL of its planned facts together: add a row or item for each missing fact; never put one fact in the place of another.`);
     }
     // Problems pinned to known content are repaired where they are (a repeat of the same problem gets the whole request again).
-    if (!restart && allowPatch && repeats === 0 && deps.targetedRepair !== false && !problems.some((item) => BROKEN_MARKUP.test(String(item.message)))) repair.targeted = targetedRepair({ problems, candidate, page, evidence, architecture, keep: keepFor(ledgerPrev, problems) });
+    if (!restart && allowPatch && repeats === 0 && deps.targetedRepair !== false && !problems.some((item) => BROKEN_MARKUP.test(String(item.message)))) repair.targeted = targetedRepair({ problems, candidate, page, evidence, architecture, rules: siteContext?.rules || '', keep: keepFor(ledgerPrev, problems) });
     if (problems.some((item) => BROKEN_MARKUP.test(String(item.message)))) allowPatch = false;
     if (problems.some((item) => BROKEN_MARKUP.test(String(item.message)))) repair.diagnostics.push('[code] The last answer left the JSX broken. Do NOT use patches this time: return the complete corrected file with operation "modify", with every opening tag closed.');
     if (repeats >= 1) repair.diagnostics.push(`[repeat] Your last fix did not change what causes ${problems.length === 1 ? 'this problem' : 'these problems'}: ${[...new Set(problems.map((item) => item.path).filter(Boolean))].join(', ') || page.componentPath} still ${problems.length === 1 ? 'has it' : 'have them'}. Change exactly the file, line and text named above (or stop rendering that component on this page). Do not change anything else.`);
@@ -1163,6 +1171,7 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   if (knowledge || gateOn) {
     try {
       knowledgeReport = { ...(knowledge ? { stats: knowledge.stats, conflicts: knowledge.conflicts.slice(0, 10), dropped: knowledge.dropped.slice(0, 10) } : {}), architecture: architecture ? { sections: architecture.sections.map((spec) => ({ category: spec.category, layout: spec.layout, records: spec.records.length, imageFree: spec.imageFree })), omitted: architecture.dropped } : null, validation: contentGate.finalReport({ kb: knowledge, architecture, candidate: finalFiles, baseline, page, scope, extraCorpus: researchGiven }) };
+      if (architecture?.sections?.length) knowledgeReport.facts = factLedger.recordOfLedger(factsOf(finalFiles)); // every planned fact: status on the page, source, date read, confidence, contradictions
       logger.info(`[CONTENT_GATE] ${page.name}: ${knowledgeReport.validation.ok ? 'passed' : `open issues: ${knowledgeReport.validation.issues.slice(0, 3).join(' | ')}`} (${(architecture?.sections || []).length} planned section(s), ${knowledge?.stats?.records || 0} record(s))`);
     } catch (error) { logger.warn(`The content report of the ${page.name} page could not be made: ${error.message}`); }
   }

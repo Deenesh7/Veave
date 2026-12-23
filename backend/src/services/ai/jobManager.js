@@ -916,6 +916,48 @@ class JobManager {
         }
       }
 
+      // PROJECT MEMORY: lasting rules in this message ("never change the logo") are saved, replaced or ended, and all rules in force go into the edit.
+      // The intent step (NLU) reads the message ONCE, with the lasting rules in its context, and answers both what to change and what the
+      // message does to the rules. The memory step uses that answer; when the intent step does not run (engine off, a new site, a clone) one
+      // small model call reads the message for rules instead. The edit below reuses the same reading.
+      let intentRead = null;
+      const readIntentOnce = ({ rules } = {}) => {
+        if (!intentRead) {
+          intentRead = (async () => {
+            const engine = require('./intentUnderstandingService');
+            if (!shouldUseIncrementalMode(job.type, project) || !engine.enabled()) return null;
+            try {
+              const target = resolveEditRoute({ prompt, viewingRoute: job.payload?.viewingRoute, files: project?.files || [], provenance: project?.provenance });
+              const namesIn = (dir) => (project?.files || []).filter((file) => file.path?.startsWith(dir) && /\.(?:jsx?|tsx?)$/.test(file.path)).map((file) => file.path.split('/').pop().replace(/\.\w+$/, '')).slice(0, 40);
+              const picked = selectedElement ? { tagName: selectedElement.tagName, text: selectedElement.text || selectedElement.textContent, file: selectedElement.sourceFile, line: selectedElement.sourceLine, component: selectedElement.componentName || selectedElement.component, trail: (selectedElement.componentTrail || []).map((item) => (typeof item === 'string' ? { name: item } : item)) } : null;
+              const read = await engine.understand({ instruction: prompt, signal: validationController.signal, context: { page: { name: target.route, route: target.route }, components: namesIn('src/components/'), otherPages: namesIn('src/pages/'), selectedElement: picked, attachments: uploadedFiles.length, history: incrementalEditor.conversationHistory(conversation), ...(rules ? { rules } : {}) } });
+              logger.info(`Job ${jobId} NLU (${read.source}): ${read.intent.intent}/${read.intent.scope}${read.intent.target?.length ? ` [${read.intent.target.join(', ')}]` : ''} confidence ${read.intent.confidence}${read.intent.normalized_instruction ? ` "${read.intent.normalized_instruction.slice(0, 140)}"` : ''}`);
+              return read;
+            } catch (error) {
+              if (validationController.signal.aborted) throw error;
+              logger.warn(`Job ${jobId}: the request could not be read by the NLU step: ${error.message}`);
+              return null;
+            }
+          })();
+        }
+        return intentRead;
+      };
+      const memory = await require('../context/projectMemoryStage').open({
+        jobId, project: project || null, userId, conversation, prompt, selectedElement, route: job.payload?.viewingRoute || null, model: openrouterService.resolveModel(), signal: validationController.signal,
+        understand: shouldUseIncrementalMode(job.type, project) ? readIntentOnce : null
+      });
+      if (memory.onlyRules) {
+        // Nothing to change in the website: the job is done when the rule is saved. No model call, no credit.
+        conversation.messages.push({ role: 'user', content: prompt, generationId: jobId, meta: { rulesOnly: true }, timestamp: new Date() });
+        conversation.messages.push({ role: 'assistant', content: `${memory.note} The website was not changed.`, generationId: jobId, changeSummary: memory.note, timestamp: new Date() });
+        await conversation.save();
+        Object.assign(job, { status: 'completed', progress: 100, step: 4, stepName: memory.note.slice(0, 600), projectId: project._id, generationId: jobId, changeSummary: memory.note, completedAt: new Date(), validation: project.validation });
+        job.analysis = { ...(job.analysis || {}), memory: memory.trace };
+        job.result = { project: { _id: project._id, name: project.name, description: project.description, settings: project.settings }, conversationId: conversation.conversationId, generationId: jobId, changeSummary: memory.note, rulesOnly: true };
+        await job.save();
+        return;
+      }
+
       if (job.type === 'clone') {
         job.progress = 20;
         job.stepName = 'Extracting source HTML, DOM, CSS, routes, and assets...';
@@ -1142,7 +1184,7 @@ class JobManager {
 
       let screenshotAnalysis = null;
       let generationPrompt = cloneCapture
-        ? `${prompt || `Reconstruct ${cloneCapture.canonicalUrl} from the extracted source package.`}${cloneContext}\n\nSEQUENTIAL STAGE 1: Analyze the component structure, then implement the shared application shell, global navigation, route architecture, and the complete responsive homepage hero only. Do not build lower homepage sections or non-home page bodies; each will be completed and validated in subsequent stages.`
+        ? `${prompt || `Reconstruct ${cloneCapture.canonicalUrl} from the extracted source package.`}\n\n${require('../context/untrustedText').RULE}${cloneContext}\n\nSEQUENTIAL STAGE 1: Analyze the component structure, then implement the shared application shell, global navigation, route architecture, and the complete responsive homepage hero only. Do not build lower homepage sections or non-home page bodies; each will be completed and validated in subsequent stages.`
         : prompt;
       if (image) {
         const decoded = decodeVisualReference(image);
@@ -1258,14 +1300,14 @@ class JobManager {
           browserResearch = browsed.output;
           if (isIncremental) {
             // An edit is written by the surgical editor: it receives the research (and the validated picture addresses) as source context.
-            editResearchContext = [browserResearch.researchBlock, promptResearch.imageList(browserResearch.research)].filter(Boolean).join('\n\n');
+            editResearchContext = require('../context/untrustedText').asData([browserResearch.researchBlock, promptResearch.imageList(browserResearch.research)].filter(Boolean).join('\n\n'));
             researchProgress.skip('structure', 'editing an existing website');
           } else {
-            if (browserResearch.researchBlock) generationPrompt = `${generationPrompt}\n\n${browserResearch.researchBlock}`;
+            if (browserResearch.researchBlock) generationPrompt = `${generationPrompt}\n\n${require('../context/untrustedText').asData(browserResearch.researchBlock)}`;
             // The researched copy, arranged into the pages of this organisation's website, with the source of every page.
-            if (browserResearch.contentBlock) generationPrompt = `${generationPrompt}\n\n${browserResearch.contentBlock}`;
+            if (browserResearch.contentBlock) generationPrompt = `${generationPrompt}\n\n${require('../context/untrustedText').asData(browserResearch.contentBlock)}`;
             // The verified typed records (people, figures, courses ...), grouped by the research plan's categories, required ones first.
-            if (browserResearch.knowledgeBlock) generationPrompt = `${generationPrompt}\n\n${browserResearch.knowledgeBlock}`;
+            if (browserResearch.knowledgeBlock) generationPrompt = `${generationPrompt}\n\n${require('../context/untrustedText').asData(browserResearch.knowledgeBlock)}`;
           }
           const researchRecord = browserResearchWorker.researchRecord(browserResearch);
           if (job.analysis) job.analysis.browserResearch = researchRecord;
@@ -1357,7 +1399,7 @@ class JobManager {
         }), { jobId, signal: validationController.signal });
         if (!softFail(research, 'entity research / image search')) {
           ({ researchDossier, entityImageReport, entityLocal } = research.output);
-          for (const block of [research.output.researchBlock, isolatedAssets ? '' : research.output.entityBlock]) if (block) generationPrompt = `${generationPrompt}\n\n${block}`;
+          for (const block of [require('../context/untrustedText').asData(research.output.researchBlock), isolatedAssets ? '' : research.output.entityBlock]) if (block) generationPrompt = `${generationPrompt}\n\n${block}`;
           if (isolatedAssets) { entityImageReport = null; entityLocal = null; }
         }
       }
@@ -1505,7 +1547,7 @@ class JobManager {
         if (isolatedAssets) generationPrompt = `${generationPrompt}\n\n${assetIsolation.promptBlock(entityAssetsLocal.filter((asset) => asset.userApproved), { organisation: browserResearch?.research?.organization?.name || documentBuild?.siteName || '' })}`;
         if (knowledgeResult && deepPlan) {
           const verifiedBlock = requirementMapper.knowledgePromptBlock({ plan: compositionPlan, requirements: knowledgeResult.requirements, knowledge: knowledgeResult.knowledge });
-          if (verifiedBlock) generationPrompt = `${generationPrompt}\n\n${verifiedBlock}`;
+          if (verifiedBlock) generationPrompt = `${generationPrompt}\n\n${require('../context/untrustedText').asData(verifiedBlock)}`;
         }
         persistJob({ 'analysis.composition': planningWorker.planRecord(compositionPlan) });
       }
@@ -1523,19 +1565,7 @@ class JobManager {
       const editTarget = resolveEditRoute({ prompt, viewingRoute: job.payload?.viewingRoute, files: project?.files || [], provenance: project?.provenance });
       // NLU: what the request MEANS (misspelt, shorthand, mixed-language, "this", "also make it bigger"), read once with the page, the
       // clicked element, the project's components and the conversation. Its reading drives the plan below; the word rules are the fallback.
-      let nluRead = null;
-      if (isIncremental && require('./intentUnderstandingService').enabled()) {
-        try {
-          const engine = require('./intentUnderstandingService');
-          const namesIn = (dir) => (project?.files || []).filter((file) => file.path?.startsWith(dir) && /\.(?:jsx?|tsx?)$/.test(file.path)).map((file) => file.path.split('/').pop().replace(/\.\w+$/, '')).slice(0, 40);
-          const picked = selectedElement ? { tagName: selectedElement.tagName, text: selectedElement.text || selectedElement.textContent, file: selectedElement.sourceFile, line: selectedElement.sourceLine, component: selectedElement.componentName || selectedElement.component, trail: (selectedElement.componentTrail || []).map((item) => (typeof item === 'string' ? { name: item } : item)) } : null;
-          nluRead = await engine.understand({ instruction: prompt, signal: validationController.signal, context: { page: { name: editTarget.route, route: editTarget.route }, components: namesIn('src/components/'), otherPages: namesIn('src/pages/'), selectedElement: picked, attachments: uploadedFiles.length, history: incrementalEditor.conversationHistory(conversation) } });
-          logger.info(`Job ${jobId} NLU (${nluRead.source}): ${nluRead.intent.intent}/${nluRead.intent.scope}${nluRead.intent.target?.length ? ` [${nluRead.intent.target.join(', ')}]` : ''} confidence ${nluRead.intent.confidence}${nluRead.intent.normalized_instruction ? ` "${nluRead.intent.normalized_instruction.slice(0, 140)}"` : ''}`);
-        } catch (error) {
-          if (validationController.signal.aborted) throw error;
-          logger.warn(`Job ${jobId}: the request could not be read by the NLU step: ${error.message}`);
-        }
-      }
+      const nluRead = isIncremental ? await readIntentOnce({ rules: memory.decisions }) : null;
       const nluByModel = nluRead && nluRead.source !== 'rules-fallback' ? nluRead.intent : null;
       // "Add 10 images all over the website" is not about the page being viewed: no single page is the target then.
       const siteWideEdit = isIncremental && (nluByModel ? ['entire_website', 'multiple_pages'].includes(nluByModel.scope) || nluByModel.intent === 'website_wide_change' : incrementalEditor.isSiteWideRequest(prompt));
@@ -1552,7 +1582,9 @@ class JobManager {
         : 'Synthesizing layout and components...';
       await job.save();
 
-      const contextData = contextBuilder.assembleContextualPrompt({
+      if (memory.rules) generationPrompt = `${generationPrompt}\n\n${memory.rules}`;
+      // Only a new website or an edit with a picture uses this prompt; a text edit has its own (buildIncrementalPrompt).
+      const contextData = isIncremental && !image ? null : contextBuilder.assembleContextualPrompt({
         project,
         conversation,
          userPrompt: generationPrompt,
@@ -1581,6 +1613,7 @@ class JobManager {
         tokenUsage = prototypeEngineResult.usage || null;
       }
       let extraUsage = null; // model calls made after the patch was produced (LSP and visual repairs); added to tokenUsage before billing
+      if (memory.readerUsage) extraUsage = sumUsageRecords(extraUsage, addBilledUsage(null, { usage: memory.readerUsage }, [], model)); // the small call that read the message for lasting rules
       let lspSelection = null;
       // every model call that produced the patch (first attempt, retries, corrections), and the NLU reading of the request
       let incrementalUsage = nluRead?.usage ? addBilledUsage(null, { usage: nluRead.usage }, [], model) : null;
@@ -1590,7 +1623,7 @@ class JobManager {
         return completion;
       };
       const engines = createEditEngines({
-        jobId, prompt, model, signal: validationController.signal, project, editTarget, editViewingRoute, previousAppCode,
+        jobId, prompt, model, signal: validationController.signal, project, editTarget, editViewingRoute, previousAppCode, memory,
         onUsage: (completion, messages) => { tokenUsage = sumUsageRecords(tokenUsage, addBilledUsage(null, completion, messages, model)); }
       });
       const engineChangedPaths = engines.state.changedPaths; // files the engines edited: already verified, so the scope guard must not revert them
@@ -1694,14 +1727,11 @@ class JobManager {
             viewingRoute: editViewingRoute,
             signal: validationController.signal
           };
-          // 1) language server (symbols/references), 2) hybrid code search when the language server could not resolve it, 3) keyword heuristics.
-          if (lspManager.isEnabled()) {
-            lspSelection = await incrementalEditor.selectTargetFilesLsp({ ...selectionArgs, buffers: job.payload?.editorBuffers && typeof job.payload.editorBuffers === 'object' ? job.payload.editorBuffers : null });
-          }
-          if (codeSearch.isEnabled() && (!lspSelection || lspSelection.source !== 'lsp')) {
-            const searched = await incrementalEditor.selectTargetFilesHybrid(selectionArgs);
-            if (searched.source === 'hybrid' || searched.unresolved || !lspSelection) lspSelection = searched;
-          }
+          // Language server, then hybrid search, then keyword rules; corrected with the reading of the request and the site's pages and menu.
+          lspSelection = await require('../context/targetSelection').selectTargets({
+            editor: incrementalEditor, args: selectionArgs, reading: nluRead, useLsp: lspManager.isEnabled(), useSearch: codeSearch.isEnabled(),
+            buffers: job.payload?.editorBuffers && typeof job.payload.editorBuffers === 'object' ? job.payload.editorBuffers : null
+          });
           if (lspSelection.unresolved) throw new AIResponseValidationError(lspSelection.unresolved);
           targetFiles = lspSelection.targets;
           logger.info(`Job ${jobId} target selection via ${lspSelection.source}${lspSelection.fallbackReason ? ` (fallback: ${lspSelection.fallbackReason})` : ''}: ${targetFiles.map((file) => file.path).join(', ')} | ${lspSelection.metrics.ms}ms, ${lspSelection.metrics.lspCalls} LSP calls`);
@@ -1861,17 +1891,28 @@ class JobManager {
         const arrangement = await engines.arrange({ alreadyEdited: Boolean(generatedAppCode) });
         takeEngineResult(arrangement.applied);
         spacingContext += arrangement.context;
+        const memoryContext = [memory.rules, await memory.earlier(targetFiles.map((file) => file.path))].filter(Boolean).join('\n\n');
+        const promptSourceContext = require('../context/untrustedText').asData(sourceRefresh?.context) + spacingContext + (editResearchContext ? `\n\n${editResearchContext}` : '');
+        // The context packet: what the model needs for this edit, why, and what it costs in tokens. Recorded with the job; it decides the prompt only when CONTEXT_PACKET=on.
+        const contextStage = require('../context/projectEditContext').prepare({
+          jobId, prompt, reading: nluRead, selection: lspSelection, targetFiles, files: compactedProject.files, selectedElement: contextualSelectedElement, conversation,
+          evidence: browserResearch?.knowledge ? require('./research/evidence').buildEvidence({ research: browserResearch.research, knowledge: browserResearch.knowledge }) : null,
+          decisions: memory.decisions, memoryContext, project, route: editViewingRoute, model: openrouterService.resolveModel(), sourceContext: promptSourceContext, revision: project.revision ?? null
+        });
         const incrementalPrompt = incrementalEditor.buildIncrementalPrompt({
           prompt,
+          packetContext: contextStage.promptContext,
+          memoryContext,
           targetFiles,
           projectFiles: compactedProject.files,
           conversation,
           projectProvenance: project.provenance,
           selectedElement: contextualSelectedElement,
           uploadedFiles,
-          sourceContext: (sourceRefresh?.context || '') + spacingContext + (editResearchContext ? `\n\n${editResearchContext}` : ''),
+          sourceContext: promptSourceContext,
           lspContext: lspSelection && lspSelection.source !== 'heuristic' ? lspSelection : null,
           viewingRoute: editViewingRoute,
+          editPlan: require('../context/targetSelection').enabled() ? editPlan : null, // what the request means, as it was already read
           structural: { projectKey: String(project._id), realFiles: project.files }
         });
         // Structural retrieval: the plan records exactly what the model was shown; the metrics are saved with the job.
@@ -1895,8 +1936,15 @@ class JobManager {
           if (lspSelection.source !== 'heuristic') {
             try { heuristicPromptChars = incrementalEditor.buildIncrementalPrompt({ prompt, targetFiles: incrementalEditor.selectTargetFiles(prompt, compactedProject.files, conversation), projectFiles: compactedProject.files, conversation, projectProvenance: project.provenance, selectedElement: contextualSelectedElement, uploadedFiles, sourceContext: (sourceRefresh?.context || '') + spacingContext }).messages.reduce((n, m) => n + String(m.content || '').length, 0); } catch { /* measurement only */ }
           }
-          lspSelection.report = { source: lspSelection.source, fallbackReason: lspSelection.fallbackReason, reasons: lspSelection.reasons, targets: targetFiles.map((file) => file.path), readOnly: lspSelection.readOnly, strictScope: lspSelection.strictScope, sharedImpact: lspSelection.sharedImpact, blocks: (lspSelection.blocks || []).map((b) => `${b.path}:${b.start}-${b.end}`), search: lspSelection.search ? { confidence: lspSelection.search.confidence, ms: lspSelection.search.ms, timing: lspSelection.search.timing, counts: lspSelection.search.counts, duplicatesRemoved: lspSelection.search.duplicatesRemoved, blockDuplicatesRemoved: lspSelection.search.blockDuplicatesRemoved, semantic: lspSelection.search.semantic } : null, ms: lspSelection.metrics.ms, lspCalls: lspSelection.metrics.lspCalls, promptChars, heuristicPromptChars };
+          lspSelection.report = { source: lspSelection.source, intentTargets: lspSelection.intentTargets || null, fallbackReason: lspSelection.fallbackReason, reasons: lspSelection.reasons, targets: targetFiles.map((file) => file.path), readOnly: lspSelection.readOnly, strictScope: lspSelection.strictScope, sharedImpact: lspSelection.sharedImpact, blocks: (lspSelection.blocks || []).map((b) => `${b.path}:${b.start}-${b.end}`), search: lspSelection.search ? { confidence: lspSelection.search.confidence, ms: lspSelection.search.ms, timing: lspSelection.search.timing, counts: lspSelection.search.counts, duplicatesRemoved: lspSelection.search.duplicatesRemoved, blockDuplicatesRemoved: lspSelection.search.blockDuplicatesRemoved, semantic: lspSelection.search.semantic } : null, ms: lspSelection.metrics.ms, lspCalls: lspSelection.metrics.lspCalls, promptChars, heuristicPromptChars };
+          job.analysis = { ...(job.analysis || {}), lsp: lspSelection.report }; // later stages save `analysis` as a whole: the in-memory copy must hold it too
           await GenerationJob.updateOne({ jobId }, { $set: { 'analysis.lsp': lspSelection.report } }).catch(() => {});
+        }
+
+        if (contextStage.trace) {
+          contextStage.measure(incrementalPrompt.messages);
+          job.analysis = { ...(job.analysis || {}), context: contextStage.trace };
+          await GenerationJob.updateOne({ jobId }, { $set: { analysis: job.analysis } }).catch(() => {});
         }
 
         // OpenRouter (GPT-6 Luna) with surgical incremental prompt
@@ -1922,7 +1970,7 @@ class JobManager {
 
             let completion = null;
             let parsed = null;
-            const patchCtx = { jobId, prompt, model, signal: validationController.signal, project, targetFiles, compactedProject, conversation, uploadedFiles, selectedElement, contextualSelectedElement, sourceRefresh, spacingContext, incrementalPrompt, options, retryMaxTokens, billedCompletion, structuralMetrics, structuralPlan };
+            const patchCtx = { memoryRules: memory.rules, onFirstCall: (answer) => contextStage.learn(answer), jobId, prompt, model, signal: validationController.signal, project, targetFiles, compactedProject, conversation, uploadedFiles, selectedElement, contextualSelectedElement, sourceRefresh, spacingContext, incrementalPrompt, options, retryMaxTokens, billedCompletion, structuralMetrics, structuralPlan };
             ({ completion, parsed, structuralPlan } = await patchWorker.requestPatch(patchCtx));
 
             if (parsed && parsed.files && parsed.files.length) {
@@ -1973,7 +2021,7 @@ class JobManager {
       researchProgress?.begin('generate', 'writing pages and components');
       if (deepMode && compositionPlan && deepPlan && !isIncremental && !image && process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key') {
         validationController.signal.throwIfAborted();
-        const deepPrompt = documentBuild ? `${prompt}\n\n${documentBuild.promptBlock}` : prompt;
+        const deepPrompt = [prompt, documentBuild?.promptBlock, memory.rules].filter(Boolean).join('\n\n');
         const resumed = deepState.resumable(job.deepGeneration, deepPrompt);
         if (resumed) logger.info(`Job ${jobId} continues a deep generation (${deepState.summarize(resumed).sections.completed}/${deepState.summarize(resumed).sections.total} sections already written).`);
         const deep = await runWorker('deep-generation', ({ log, signal }) => deepGenerationWorker.generateDeepProject({
@@ -2083,7 +2131,7 @@ class JobManager {
           const checkedChanges = generatedChanges.filter((file) => !engineChangedPaths.has(file.path));
           const verifiedChanges = generatedChanges.filter((file) => engineChangedPaths.has(file.path));
           const guarded = editTargetFiles.length && checkedChanges.length
-            ? incrementalEditor.enforceEditScope(project.files.map(incrementalEditor.normalizeFile).filter(Boolean), checkedChanges, editTargetFiles, prompt, { strict: Boolean(lspSelection?.strictScope), trusted: Boolean(lspSelection && lspSelection.source !== 'heuristic') })
+            ? incrementalEditor.enforceEditScope(project.files.map(incrementalEditor.normalizeFile).filter(Boolean), checkedChanges, editTargetFiles, prompt, { supporting: lspSelection?.intentTargets?.supporting || [], strict: Boolean(lspSelection?.strictScope), trusted: Boolean(lspSelection && lspSelection.source !== 'heuristic') })
             : { files: checkedChanges, reverted: [] };
           const scope = { ...guarded, files: [...guarded.files, ...verifiedChanges] };
           if (scope.reverted.length) {
@@ -2153,7 +2201,7 @@ class JobManager {
               const shown = updatedFiles.filter((file) => errFiles.includes(file.path) && typeof file.content === 'string');
               const messages = [
                 { role: 'system', content: `${aiProtocol.DELIMITER_INSTRUCTIONS}\n\nYou are fixing errors the language server found AFTER an edit. Change the SMALLEST amount of code that fixes ONLY the listed errors. Output ONLY <PATCH path="..."><SEARCH>..</SEARCH><REPLACE>..</REPLACE></PATCH> blocks for the files shown. Do not touch anything else. Copy SEARCH text verbatim.` },
-                { role: 'user', content: `ORIGINAL REQUEST:\n"${prompt}"\n\nERRORS INTRODUCED BY THE EDIT:\n${introduced.slice(0, 12).map((item) => `${item.file}:${(item.line ?? 0) + 1}:${(item.character ?? 0) + 1} [${item.code}] ${item.message}`).join('\n')}\n\nCURRENT FILES:\n${shown.map((file) => `--- FILE: ${file.path} ---\n${file.content}`).join('\n\n').slice(0, 120000)}` }
+                { role: 'user', content: `ORIGINAL REQUEST:\n"${prompt}"\n\n${memory.rules ? `${memory.rules}\n\n` : ''}ERRORS INTRODUCED BY THE EDIT:\n${introduced.slice(0, 12).map((item) => `${item.file}:${(item.line ?? 0) + 1}:${(item.character ?? 0) + 1} [${item.code}] ${item.message}`).join('\n')}\n\nCURRENT FILES:\n${shown.map((file) => `--- FILE: ${file.path} ---\n${file.content}`).join('\n\n').slice(0, 120000)}` }
               ];
               const fixCompletion = await openrouterService.generateCompletion(messages, { model, temperature: 0, max_tokens: 16000, reasoning: { effort: 'minimal', exclude: true }, response_format: false });
               extraUsage = sumUsageRecords(extraUsage, addBilledUsage(null, fixCompletion, messages, model));
@@ -3214,6 +3262,20 @@ class JobManager {
           logger.warn(`Job ${jobId} empty-space repair skipped: ${spacingRepairError.message}`);
         }
       }
+      // LASTING RULES: whatever produced this change (the model, an engine, a source refresh, a picture step) is judged against the rules that
+      // apply to this edit BEFORE it is accepted. A change that breaks one is corrected; one that still breaks it is refused.
+      if (isIncremental && memory.applicable.length && generatedChanges.length) {
+        const before = project.files.map(incrementalEditor.normalizeFile).filter(Boolean);
+        const gate = await memory.gate({ before, after: updatedFiles, signal: validationController.signal, onUsage: (completion, messages) => { extraUsage = sumUsageRecords(extraUsage, addBilledUsage(null, completion, messages, model)); } });
+        await GenerationJob.updateOne({ jobId }, { $set: { 'analysis.memory': memory.trace } }).catch(() => {});
+        if (gate.blocked) throw new AIResponseValidationError(gate.message);
+        if (gate.files !== updatedFiles) {
+          updatedFiles = gate.files;
+          const original = new Map(project.files.map((file) => [file.path, file.content]));
+          generatedChanges = updatedFiles.filter((file) => file.encoding !== 'base64' && original.get(file.path) !== file.content);
+          generatedAppCode = updatedFiles.find((file) => file.path === 'src/App.jsx')?.content || generatedAppCode;
+        }
+      }
       const visualConfig = incrementalValidation.resolveConfig();
       if (isIncremental && !image && !degradedInfo && visualConfig.enabled && generatedChanges.length) {
         const beforeFiles = scaffoldReactProject(project.files.map(incrementalEditor.normalizeFile).filter(Boolean), { projectName, tokens: systemTokens });
@@ -3234,7 +3296,7 @@ class JobManager {
         const repair = process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key'
           ? async ({ files, issues, changedPaths, attempt, previousError = '', diagnostics = [], history = [], widen = false }) => {
             const allowed = new Set(files.map((file) => file.path));
-            const built = repairPrompt.buildRepairMessages({ prompt, attempt, issues, files, changedPaths, diagnostics, history, widen, previousError, delimiterInstructions: aiProtocol.DELIMITER_INSTRUCTIONS, viewOf: (text) => capturedHtmlView.viewOf(text), sourceContext: sourceRefresh?.context || '' });
+            const built = repairPrompt.buildRepairMessages({ rules: memory.rules, prompt, attempt, issues, files, changedPaths, diagnostics, history, widen, previousError, delimiterInstructions: aiProtocol.DELIMITER_INSTRUCTIONS, viewOf: (text) => capturedHtmlView.viewOf(text), sourceContext: sourceRefresh?.context || '' });
             const messages = built.messages;
             if (built.related.length) logger.info(`Job ${jobId} visual correction ${attempt} widened to ${built.related.map((item) => item.path).join(', ')}.`);
             const layoutIssue = issues.some((issue) => issue?.kind === 'layout-not-applied');
@@ -3290,7 +3352,7 @@ class JobManager {
           inspectContent: inspectRenderedPage,
           render: (files, options) => inspectRenderedPreview(files, { signal: validationController.signal, ...options }),
           routing: knownRoutes.length > 1 ? (files) => routingValidation.validateRouting({ files, routes: (() => { const registered = new Set(deriveStaticRoutes(files, 10000).map((item) => item.path)); return knownRoutes.filter((route) => route !== '/' && (registered.size ? registered.has(route.replace(/\/+$/, '') || '/') : hasRouteDefinition(files, route))); })().slice(0, 60).map((route) => (recloned && sourceRefresh && route === sourceRefresh.routePath ? { path: route, expectedTextLength: realMainTextLength(sourceRefresh.page) } : { path: route })), render: (f, o) => inspectRenderedPreview(f, { signal: validationController.signal, ...o }), signal: validationController.signal }) : null,
-          reference, repair,
+          reference, repair: memory.guardRepair(repair, project.files.map(incrementalEditor.normalizeFile).filter(Boolean)),
           rebuild: async (files) => { const next = await this.validateCandidate(files, validationOptions); validated = next; return next.files; },
           fidelity: fidelityAudit, onState: setState, signal: validationController.signal, config: visualConfig,
           buildResult: { status: 'passed', detail: validated.report?.checks?.some((item) => item.name === 'build' && item.status === 'passed') ? 'syntax check, build and browser smoke checks passed' : 'syntax check and browser preview smoke checks passed' }
@@ -3489,6 +3551,8 @@ class JobManager {
         provenance: commitWorker.buildProvenance({ cloneCapture, captureBlob, captureAssets, template, templateTokenInfo, templateRestored, degradedInfo, prototypeReport, prototypeUrl })
       });
       project = written.project;
+      // Rules the owner gave in the message that created this project are saved now that it exists (idempotent: a second run saves nothing twice).
+      if (memory.pending.length) await memory.persist(project._id, { revision: project.revision ?? null });
       if (written.created) {
         conversation.projectId = project._id;
         commitRollback.projectId = project._id;
@@ -3524,7 +3588,9 @@ class JobManager {
         const lost = recloned.report?.validation?.unrecovered || [];
         return `Cloned ${recloned.route} again from the real website${recloned.report?.via ? ` (${recloned.report.via.replace(/-/g, ' ')})` : ''}.${check ? ` Structure check against the real page: ${check.ok === null ? check.summary : check.ok ? 'it matches.' : `${check.blocking.length} problem(s) remain: ${check.blocking.slice(0, 4).map((issue) => issue.message).join(' ')}`}` : ''}${lost.length ? ` ${lost.length} picture(s) could not be recovered from the real site and were left out; no placeholder was drawn in their place.` : ''} `;
       })() : '';
-      const changeSummary = (prototypeReport ? `${prototypeReport.headline} ` : '') + verifiedNote + recloneNote + recrawlNote + sourceFillNote + remoteImageNote + friendlySummary;
+      const changeSummary = (prototypeReport ? `${prototypeReport.headline} ` : '') + verifiedNote + recloneNote + recrawlNote + sourceFillNote + remoteImageNote + friendlySummary
+        + [memory.note, isIncremental ? memory.check(project.files.map(incrementalEditor.normalizeFile).filter(Boolean), updatedFiles) : ''].filter(Boolean).map((text) => ` ${text}`).join('');
+      if (memory.trace) { job.analysis = { ...(job.analysis || {}), memory: memory.trace }; persistJob({ 'analysis.memory': memory.trace }); }
 
       // Bookkeeping (commit worker): the file table, the conversation checkpoint and the usage record are written together, then the
       // credit is charged exactly once and only after the revision and its checkpoint are safely recorded.

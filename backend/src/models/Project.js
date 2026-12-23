@@ -179,7 +179,8 @@ projectSchema.post('findOneAndDelete', async function cascadeDelete(doc) {
       require('./ProjectSharing').deleteMany({ projectId: doc._id }),
       ProjectFile.deleteMany({ projectId: doc._id }),
       ProjectVersion.deleteMany({ projectId: doc._id }),
-      Conversation.deleteMany({ projectId: doc._id })
+      Conversation.deleteMany({ projectId: doc._id }),
+      require('./ProjectDecision').deleteMany({ projectId: doc._id })
     ]);
   } catch (err) {
     // eslint-disable-next-line no-console
@@ -196,7 +197,8 @@ projectSchema.post('deleteOne', { document: true, query: false }, async function
       require('./PrecompiledPreview').deleteMany({ projectId: this._id }),
       ProjectFile.deleteMany({ projectId: this._id }),
       ProjectVersion.deleteMany({ projectId: this._id }),
-      Conversation.deleteMany({ projectId: this._id })
+      Conversation.deleteMany({ projectId: this._id }),
+      require('./ProjectDecision').deleteMany({ projectId: this._id })
     ]);
   } catch (err) {
     // eslint-disable-next-line no-console

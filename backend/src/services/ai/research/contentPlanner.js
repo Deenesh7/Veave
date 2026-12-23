@@ -34,7 +34,8 @@ RULES
 - basis "verified" = the copy only restates what the cited facts/blocks say. basis "inferred" = connecting or summarising wording that adds no new fact. Never present a guess as a fact.
 - When two sources disagree, state both values with their sources in the copy, or leave the point out, and list it in "conflicts".
 - A section with nothing real to say is not written: list what is missing in "missing" instead. A page of one thin section is merged into another page.
-- Do not repeat a paragraph on two pages. Headings are specific ("Founded in 1962 by ...", "Our departments"), not generic.`;
+- Do not repeat a paragraph on two pages. Headings are specific ("Founded in 1962 by ...", "Our departments"), not generic.
+- ${require('../../context/untrustedText').READER_RULE}`;
 
 const parse = (text) => { try { return JSON.parse((String(text).match(/\{[\s\S]*\}/) || ['{}'])[0]); } catch { return null; } };
 const hostPath = (url) => { try { const u = new URL(url); return `${u.hostname.replace(/^www\./, '')}${u.pathname.length > 1 ? u.pathname.slice(0, 40) : ''}`; } catch { return String(url).slice(0, 60); } };
@@ -61,7 +62,7 @@ function buildMaterial({ research, captured, maxFacts = 140, maxBlockChars = 110
   return { facts, blocks };
 }
 
-const materialText = ({ facts, blocks }) => `VERIFIED FACTS:\n${facts.map((fact) => `${fact.id} [${fact.section}${fact.corroborated ? ', confirmed by a second source' : ''}] ${fact.text} (${hostPath(fact.source)})`).join('\n') || '(none)'}\n\nTEXT BLOCKS:\n${blocks.map((block) => `${block.id} [${block.page} > ${block.heading || 'text'}] ${block.text.replace(/\n/g, ' / ')} (${hostPath(block.source)})`).join('\n') || '(none)'}`;
+const materialText = ({ facts, blocks }) => `VERIFIED FACTS:\n${facts.map((fact) => `${fact.id} [${fact.section}${fact.corroborated ? ', confirmed by a second source' : ''}] ${fact.text} (${hostPath(fact.source)})`).join('\n') || '(none)'}\n\nTEXT BLOCKS:\n${blocks.map((block) => `${block.id} [${block.page} > ${block.heading || 'text'}] ${require('../../context/untrustedText').scrub(block.text).replace(/\n/g, ' / ')} (${hostPath(block.source)})`).join('\n') || '(none)'}`;
 
 /** Does this sentence add a number or a person's name that the material it cites does not contain? */
 function unsupported(sentence, corpusNumbers, corpusText) {

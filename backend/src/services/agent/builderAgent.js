@@ -54,13 +54,14 @@ function buildFileContext(files, task) {
   };
 }
 
-async function buildTask({ request, plan, task, files = [], completed = [], model, complete } = {}) {
+async function buildTask({ request, plan, task, files = [], completed = [], model, complete, rules = '' } = {}) {
   if (!plan || !task) throw new AIError('Builder requires a plan and a task');
   const call = complete || ((messages, opts) => openRouterService.generateCompletion(messages, opts));
   const ctx = buildFileContext(files, task);
 
   const user = [
     `ORIGINAL USER REQUEST:\n${request || ''}`,
+    rules || '',
     `PLAN SUMMARY: ${plan.summary}`,
     `DESIGN DIRECTION:\n${JSON.stringify(plan.designDirection || {}, null, 2)}`,
     `PAGES:\n${JSON.stringify(plan.pages || [], null, 2)}`,

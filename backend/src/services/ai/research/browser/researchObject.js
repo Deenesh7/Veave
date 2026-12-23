@@ -125,6 +125,7 @@ class FindingsBook {
   add({ section, claim, sourceUrl, quote, entity = null, subtopic = '' }) {
     const text = String(claim || '').replace(/\s+/g, ' ').trim();
     if (text.length < 8) return { ok: false, reason: 'the claim is too short to be a fact' };
+    if (require('../../../context/untrustedText').suspicious(`${text} ${quote || ''}`)) { this.refused = (this.refused || 0) + 1; return { ok: false, reason: 'the page text talks to an AI system; it is not a fact about the organisation' }; }
     const page = this.session.getPage(sourceUrl);
     if (!page) return { ok: false, reason: 'source_url must be a page you opened in this research (open_page / navigate_to_page first)' };
     const sec = topicSlug(section);

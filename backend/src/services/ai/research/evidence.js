@@ -87,13 +87,14 @@ function buildEvidence({ research = null, knowledge = null, target = null } = {}
       sourceUrl: record.sources?.[0] || '', sources: (record.sources || []).slice(0, 4), sourceType: record.official ? 'official' : (record.tiers?.[0] || 'other'),
       verification: record.status === 'conflict' ? 'conflicting' : (record.verification || 'verified'), context: clean(record.quote || record.context, 300),
       conflicts: (record.alternatives || record.superseded || []).slice(0, 4).map((item) => ({ value: item.value, unit: item.unit || '', asOf: item.asOf || '', source: item.sources?.[0] || '' })),
-      asOf: record.asOf || '', factIds: (record.factIds || []).slice(0, 6), mergedIds: []
+      asOf: record.asOf || '', retrievedAt: record.retrievedAt || '', confidence: confidenceOf(record), factIds: (record.factIds || []).slice(0, 6), mergedIds: []
     };
     // The same statement from another finding or source: one fact, with both sources and both ids (nothing is lost, nothing is said twice).
     const twin = facts.find((other) => sameStatement(other, fact));
     if (twin) {
       twin.mergedIds.push(fact.id);
       twin.sources = [...new Set([...twin.sources, ...fact.sources])].slice(0, 6);
+      if (twin.confidence === 'medium' && fact.confidence !== 'low' && twin.sources.length > 1) twin.confidence = 'high'; // a second source says the same
       twin.factIds = [...new Set([...twin.factIds, ...fact.factIds])].slice(0, 8);
       if (fact.sourceType === 'official' && twin.sourceType !== 'official') { twin.sourceType = 'official'; twin.sourceUrl = fact.sourceUrl; }
       merged[fact.id] = twin.id;
@@ -117,6 +118,15 @@ function buildEvidence({ research = null, knowledge = null, target = null } = {}
     images: (research?.images || []).slice(0, 40).map((image) => ({ url: image.url, alt: clean(image.alt || image.caption, 160), section: image.section || '', sourcePage: image.sourcePage || '' })),
     stats: { facts: facts.length, byCategory: Object.fromEntries(CATEGORIES.map((category) => [category, facts.filter((fact) => fact.category === category).length]).filter(([, count]) => count)) }
   };
+}
+
+/**
+ * How far a fact can be relied on, from what is known about its sources (no model is asked): "low" when sources disagree or it was not
+ * verified, "high" when it is on the organisation's own or an official site or a second source confirms it, "medium" for one other source.
+ */
+function confidenceOf(record) {
+  if (record.status === 'conflict' || (record.verification && !['corroborated', 'single-source', 'verified', 'official'].includes(String(record.verification)))) return 'low';
+  return record.official || record.corroborated || record.verification === 'corroborated' || (record.sources || []).length > 1 ? 'high' : 'medium';
 }
 
 const factLine = (fact) => `- [${fact.id}] (${fact.category}) ${fact.value}${fact.conflicts.length ? ` [SOURCES DISAGREE: ${fact.conflicts.map((item) => `${item.value}${item.unit ? ` ${item.unit}` : ''}${item.asOf ? ` (${item.asOf})` : ''}`).join(' / ')}; show both with their sources or leave the figure out]` : ''} [${fact.sourceKey || `source: ${fact.sourceUrl || 'unknown'}`}]`;
@@ -247,4 +257,4 @@ function fromJSON(value) {
 /** Every fact as text, for the validation corpus (the complete dataset, never the writer's budgeted view). */
 const corpusOf = (evidence) => (evidence?.facts || []).map((fact) => `${fact.title} ${fact.value} ${fact.sourceSentence || ''} ${Object.values(fact.fields).join(' ')} ${fact.context} ${fact.conflicts.map((item) => item.value).join(' ')}`).join('\n');
 
-module.exports = { buildEvidence, evidenceBlock, coverageReport, describeCoverage, factUsed, categoryOf, corpusOf, toJSON, fromJSON, CATEGORIES };
+module.exports = { buildEvidence, confidenceOf, evidenceBlock, coverageReport, describeCoverage, factUsed, categoryOf, corpusOf, toJSON, fromJSON, CATEGORIES };

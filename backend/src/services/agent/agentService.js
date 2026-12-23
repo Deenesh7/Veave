@@ -23,6 +23,27 @@ class AgentService {
     return found ? `${userMessage}\n\n${found.block}` : userMessage;
   }
 
+  /** The project's lasting rules for this message: what the message does to them is read, and the rules that apply are returned. */
+  async _memory({ userId, project, conversation, userMessage, selectedElement, signal }) {
+    return require('../context/projectMemoryStage').open({ jobId: `chat_${Date.now().toString(36)}`, project, userId, conversation, prompt: userMessage, selectedElement, model: openRouterService.model, signal });
+  }
+
+  /** A message that only manages rules is answered without touching the project. */
+  async _rulesOnly({ memory, conversation, project }) {
+    const message = `${memory.note} The website was not changed.`.trim();
+    conversation.messages.push({ role: 'assistant', content: message, meta: { rulesOnly: true } });
+    await conversation.save();
+    return { message, actions: [], files: project.files, rulesOnly: true };
+  }
+
+  /** The files the actions produced are judged against the lasting rules before they are kept (corrected, or refused). */
+  async _keepRules({ memory, project, files, userMessage, signal }) {
+    if (!memory.applicable.length) return files;
+    const gate = await memory.gate({ before: project.files, after: files, request: userMessage, signal });
+    if (gate.blocked) throw new AIError(gate.message);
+    return gate.files;
+  }
+
   async processMessage(userId, projectId, userMessage, imageBase64 = null, signal, selectedElement = null) {
     signal?.throwIfAborted();
     // Collaborators with edit rights can run the AI on a shared project; viewers and outsiders cannot.
@@ -38,14 +59,17 @@ class AgentService {
     });
 
     conversation.messages.push({ role: 'user', content: userMessage });
+    const memory = await this._memory({ userId, project, conversation, userMessage, selectedElement, signal });
+    if (memory.onlyRules) return this._rulesOnly({ memory, conversation, project });
 
     const messages = buildContext(project, conversation, await this._withResearch(userMessage, project, signal), { selectedElement });
+    if (memory.rules) messages.splice(1, 0, { role: 'system', content: memory.rules });
     
     const { content, usage } = await openRouterService.generateCompletion(messages);
     
     const { parsed, actions } = this._parseResponse(content);
     
-    const updatedFiles = await this.applyActions(project, actions, { signal, userMessage, selectedElement });
+    const updatedFiles = await this._keepRules({ memory, project, files: await this.applyActions(project, actions, { signal, userMessage, selectedElement }), userMessage, signal });
     project.files = updatedFiles;
     
     await sessionManager.recordCheckpoint(conversation, {
@@ -89,13 +113,16 @@ class AgentService {
     });
 
     conversation.messages.push({ role: 'user', content: userMessage });
+    const memory = await this._memory({ userId, project, conversation, userMessage, selectedElement, signal });
+    if (memory.onlyRules) { const done = await this._rulesOnly({ memory, conversation, project }); onChunk?.(done.message); return done; }
 
     const messages = buildContext(project, conversation, await this._withResearch(userMessage, project, signal, onStatus), { selectedElement });
+    if (memory.rules) messages.splice(1, 0, { role: 'system', content: memory.rules });
     
     const fullContent = await openRouterService.streamCompletion(messages, {}, onChunk);
     
     const { parsed, actions } = this._parseResponse(fullContent);
-    const updatedFiles = await this.applyActions(project, actions, { signal, userMessage, selectedElement });
+    const updatedFiles = await this._keepRules({ memory, project, files: await this.applyActions(project, actions, { signal, userMessage, selectedElement }), userMessage, signal });
     project.files = updatedFiles;
     
     await sessionManager.recordCheckpoint(conversation, {

@@ -56,6 +56,9 @@ function compute(project, themeInput) {
 async function apply(id, userId, themeInput, { save = false } = {}) {
   const project = await projectService.getById(id, userId, { minLevel: save ? 'editor' : 'viewer' });
   const result = compute(project, themeInput);
+  // The owner asked for this theme, so it is applied; a lasting rule it touches is reported next to the result.
+  const memoryNotices = await require('../context/projectMemoryStage').advise({ projectId: id, before: project.files.filter((file) => result.files.some((item) => item.path === file.path)), after: result.files, action: 'this theme change' });
+  result.memoryNotices = memoryNotices;
   if (!save) return result;
   let revision = null;
   for (const file of result.files) {

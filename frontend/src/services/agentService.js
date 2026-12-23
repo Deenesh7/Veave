@@ -36,8 +36,8 @@ export const agentService = {
   planBuild: (projectId, message, signal) => {
     const token = localStorage.getItem('veave_token');
     const headers = { 'Content-Type': 'application/json' };
-    if (token) headers.Authorization = Bearer ;
-    return fetch(/api/agent//plan-build, {
+    if (token) headers.Authorization = `Bearer ${token}`;
+    return fetch(`${API_URL}/agent/${projectId}/plan-build`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ message }),
@@ -45,7 +45,7 @@ export const agentService = {
     });
   },
   decidePlan: (projectId, runId, decision) =>
-    api.post(/agent//plan-build//decision, { decision }),
+    api.post(`/agent/${projectId}/plan-build/${runId}/decision`, { decision }),
   stopGeneration: (projectId) => api.post(`/agent/${projectId}/stop`),
 };
 

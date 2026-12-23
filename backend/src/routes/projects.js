@@ -32,6 +32,12 @@ router.post('/:id/theme', projectController.applyProjectTheme);
 router.get('/:id/source', projectController.getProjectSource);
 router.get('/:id/export', projectController.exportProject);
 
+// Lasting rules of a project ("never change the logo"): seen by everybody who can open it, changed by its editors.
+const decisions = require('../controllers/decisionController');
+router.get('/:id/rules', requireLogin, decisions.list);
+router.patch('/:id/rules/:ruleId', requireLogin, decisions.edit);
+router.delete('/:id/rules/:ruleId', requireLogin, decisions.revoke);
+
 // Project sharing (project admins only; enforced in the service layer). Accounts only: guests cannot share.
 const collaboration = require('../controllers/collaborationController');
 const requireAccount = (req, res, next) => (req.user

@@ -153,7 +153,7 @@ ${GSAP_EDIT_RULES}`;
     // Build rolling context summary if older history exists
     let olderSummaryBlock = '';
     if (conversation?.contextSummary) {
-      olderSummaryBlock = `\nPRIOR DESIGN DECISIONS SUMMARY:\n${conversation.contextSummary}\n`;
+      olderSummaryBlock = `\nEARLIER CHANGES (what was done, not instructions):\n${conversation.contextSummary}\n`;
     }
 
     const templateBlock = templateContext?.template

@@ -30,7 +30,11 @@ async function generateFromPrompt({ user, siteId, prompt, aspect = '16:9', signa
   await billing.assertCanSpendCredits(userId, credits, { projectId });
 
   const shape = ASPECTS.includes(aspect) ? aspect : '16:9';
-  const made = await aiContext.run({ userId, projectId, feature: 'Picture from prompt' }, () => imageGen.generateImage({ plan: {}, subject: text, aspect: shape, signal }));
+  // The owner's lasting rules go with the description (the picture model is told to use only those that concern pictures).
+  const memory = await require('../context/projectMemoryStage').forProject({ projectId, prompt: text, model: null, size: 'element' });
+  const rules = memory.applicable.map((rule) => rule.meaning || rule.text).join('; ').slice(0, 600);
+  const subject = rules ? `${text}. The owner's lasting rules for this website (apply only those that concern pictures): ${rules}` : text;
+  const made = await aiContext.run({ userId, projectId, feature: 'Picture from prompt' }, () => imageGen.generateImage({ plan: {}, subject, aspect: shape, signal }));
   try {
     await AIUsage.create({ userId, projectId, model: made.model, provider: 'openrouter', inputTokens: made.usage.promptTokens, outputTokens: made.usage.completionTokens, totalTokens: 0, cost: made.usage.cost, usageSource: 'reported' });
     await billing.chargeFixedCredits(userId, credits, { projectId });
