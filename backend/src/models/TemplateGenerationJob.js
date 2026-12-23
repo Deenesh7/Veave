@@ -72,6 +72,7 @@ const templateGenerationJobSchema = new mongoose.Schema({
   // The Image Research Preview: the pictures the research browser found for the organisation and what the owner approved.
   imageResearch: { type: mongoose.Schema.Types.Mixed, default: null },
   researchQueue: { type: mongoose.Schema.Types.Mixed, default: null },
+  researchPolicy: { type: mongoose.Schema.Types.Mixed, default: null }, // what outside research this job was authorised to use (content, images), decided once and kept for every retry
   contentValidation: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
   // The typed research records, the planned sections and the final content report of each page (per page id).
   knowledge: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },

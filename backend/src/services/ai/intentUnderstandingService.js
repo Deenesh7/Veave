@@ -197,6 +197,9 @@ function structuredParts(raw, { intent, operations }) {
     // What the message does to the project's lasting rules (context/memoryOps.js). memory_read says the model really answered it; a word-reading fallback never does.
     memory_ops: require('../context/memoryOps').normalize(raw.memory_ops),
     memory_read: Array.isArray(raw.memory_ops),
+    // What information the result needs and where it must come from (ai/research/researchPolicy.js). Decides outside research; the yes/no fields above are older.
+    information_needs: require('./research/researchPolicy').normalize(raw.information_needs),
+    needs_read: Boolean(require('./research/researchPolicy').normalize(raw.information_needs)),
     act_now: raw.act_now !== false,
     picture_action: ['replace', 'add', 'remove'].includes(str(raw.picture_action, 10)) ? str(raw.picture_action, 10) : '',
     quantity: Number.isInteger(Number(raw.quantity)) && Number(raw.quantity) > 0 && Number(raw.quantity) <= 100 ? Number(raw.quantity) : null,
@@ -609,7 +612,8 @@ async function understand({ instruction, context = {}, deps = {}, signal } = {})
   if (!ask) return { ...fallback(null), error: 'No model is configured.' };
   const startedAt = Date.now();
   try {
-    const messages = [{ role: 'system', content: Array.isArray(context.rules) ? `${SYSTEM}\n\n${require('../context/memoryOps').SPEC}\nPut "memory_ops" and "act_now" in the same JSON object as the rest of your answer. The rule above that you never ask the owner a question is about the EDIT only. For project memory the opposite holds: when you are not sure which rule is meant or whether something should last, do not decide for the owner; put the question in the entry's "clarification" and lower its confidence.` : SYSTEM }, { role: 'user', content: contextBlock(instruction, context) }];
+    const system = `${SYSTEM}\n\n${require('./research/researchPolicy').SPEC}\nPut "information_needs" in the same JSON object as the rest of your answer.`;
+    const messages = [{ role: 'system', content: Array.isArray(context.rules) ? `${system}\n\n${require('../context/memoryOps').SPEC}\nPut "memory_ops" and "act_now" in the same JSON object as the rest of your answer. The rule above that you never ask the owner a question is about the EDIT only. For project memory the opposite holds: when you are not sure which rule is meant or whether something should last, do not decide for the owner; put the question in the entry's "clarification" and lower its confidence.` : system }, { role: 'user', content: contextBlock(instruction, context) }];
     let answer = await ask(messages, { signal });
     // An incomplete answer (valid JSON with no confidence: live run 25 had neither a confidence nor a subject) is not a reading the model
     // was unsure of: its confidence would be read as 0, every policy dropped and a full rewrite held to "keep 70% of the wording". It is

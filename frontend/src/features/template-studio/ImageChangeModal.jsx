@@ -303,11 +303,10 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
     setError(null); setApplying(true);
     const section = await findSection();
     if (!section) { setApplying(false); setError('This section could not be found in the page, so nothing was changed. Open the section with its pen icon and use Background there.'); return false; }
-    const result = await useTemplateStudioStore.getState().setSectionBackground(section.id, media);
     setApplying(false);
-    if (!result.ok) { setError(result.error); return false; }
-    flash('success', media.kind === 'youtube' ? 'The YouTube video now plays behind the section.' : 'The background was applied to the section.');
-    onDone?.(); onClose();
+    // Shown first: the section opens in the editor with the video behind it, and Save there writes it into the website.
+    onClose();
+    useTemplateStudioStore.getState().previewSectionBackground(section, media);
     return true;
   };
 
@@ -488,7 +487,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
               <p className={`text-[11px] ${muted}`}>The video becomes the background of the whole section: it plays muted on a loop, with no player controls, and fills the section on desktop, tablet and mobile. Your text and layout stay on top.</p>
               <div className="flex justify-end gap-2">
                 <GhostButton disabled={busy} onClick={onClose}>Cancel</GhostButton>
-                <PrimaryButton disabled={!youtube.ok || busy} onClick={applyYouTube}>{applying ? <Spinner className="h-4 w-4" /> : null}Use as background</PrimaryButton>
+                <PrimaryButton disabled={!youtube.ok || busy} onClick={applyYouTube}>{applying ? <Spinner className="h-4 w-4" /> : null}Preview background</PrimaryButton>
               </div>
             </div>
           ) : (<>
@@ -554,7 +553,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
               </div>
             </>) : <p className={`text-xs ${muted}`}>No pictures yet. Upload one above.</p>}
           </div>
-          <p className={`text-[11px] ${muted}`}>{background ? 'The files are saved to your site\'s storage and placed behind this section right away. The AI is used only if "Enhance with AI" is on. With several, each one fades into the next.' : chosenIsVideo ? (onVideo ? 'The video is saved to your site\'s storage. It plays behind this section when you press Apply background. The picture itself stays as it is.' : 'The video is saved to your site\'s storage and the AI plays it behind this section (about 2 minutes). The picture itself stays as it is.') : 'The new picture is saved to your site\'s storage and replaces this one everywhere it is used on the website.'}</p>
+          <p className={`text-[11px] ${muted}`}>{background ? 'The files are saved to your site\'s storage and shown behind this section as a preview. Your website changes only when you press Save. The AI is used only if "Enhance with AI" is on. With several, each one fades into the next.' : chosenIsVideo ? (onVideo ? 'The video is saved to your site\'s storage. You see it behind this section first; it is added to your website when you press Save. The picture itself stays as it is.' : 'The video is saved to your site\'s storage. The section opens with the video behind it as a preview; it is added to your website when you press Save. The picture itself stays as it is.') : 'The new picture is saved to your site\'s storage and replaces this one everywhere it is used on the website.'}</p>
           {background && chosenIds.length ? overlayPicker : null}
           {error ? <p role="alert" className="text-xs text-[#A4493A]">{error}</p> : null}
           {globalOffer && !busy ? <p className={`text-[11px] ${muted}`}>Only this one picture was tried. <button type="button" className="font-medium text-[#5E7B5F] underline underline-offset-2" onClick={() => { setGlobalOffer(false); apply({ everywhere: true }); }}>Replace it everywhere this picture is used</button> (every place that shows the same picture changes).</p> : null}
@@ -569,7 +568,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
           ) : null}
           <div className="flex justify-end gap-2">
             <GhostButton disabled={busy && !(applying && enhance)} onClick={onClose}>Cancel</GhostButton>
-            <PrimaryButton disabled={(many ? !chosenIds.length : !chosenId) || busy || fetching} onClick={apply}>{applying ? <Spinner className="h-4 w-4" /> : null}{applying && enhance ? 'Enhancing…' : background ? (chosenIds.length > 1 ? `Use ${chosenIds.length} as background` : 'Use as background') : multiple ? (chosenIds.length > 1 ? `Add ${chosenIds.length} to this section` : 'Add to this section') : chosenIsVideo ? (onVideo ? 'Use as section background' : 'Play as section background') : 'Use this image'}</PrimaryButton>
+            <PrimaryButton disabled={(many ? !chosenIds.length : !chosenId) || busy || fetching} onClick={apply}>{applying ? <Spinner className="h-4 w-4" /> : null}{applying && enhance ? 'Enhancing…' : background ? (chosenIds.length > 1 ? `Preview ${chosenIds.length} backgrounds` : 'Preview background') : multiple ? (chosenIds.length > 1 ? `Add ${chosenIds.length} to this section` : 'Add to this section') : chosenIsVideo ? 'Preview as section background' : 'Use this image'}</PrimaryButton>
           </div>
           </>)}
         </div>

@@ -8,7 +8,7 @@ const { buildContext } = require('../ai/contextManager');
 const { validateActions } = require('../ai/actionValidator');
 const incrementalEditor = require('../ai/incrementalEditor');
 const jobManager = require('../ai/jobManager');
-const { researchForPrompt } = require('../ai/research/promptResearch');
+const { researchForPrompt, planFor } = require('../ai/research/promptResearch');
 const { scaffoldReactProject } = require('../project/reactScaffolder');
 const fileManager = require('../project/fileManager');
 const { AppError, NotFoundError, AIError } = require('../../utils/errors');
@@ -17,9 +17,10 @@ const { hydrateFiles } = require('../storage/s3BlobStorage');
 const projectAccess = require('../collaboration/projectAccess');
 
 class AgentService {
-  /** The instruction as the model sees it: when it needs real facts or pictures, the browser research is appended. */
+  /** The instruction as the model sees it: when its result needs outside facts or photographs (decided from what it needs), the browser research is appended. */
   async _withResearch(userMessage, project, signal, onStatus) {
-    const found = await researchForPrompt({ prompt: userMessage, projectName: project?.name || '', signal, onStep: onStatus });
+    const policy = await planFor({ prompt: userMessage, project, workflow: 'chat', signal });
+    const found = await researchForPrompt({ prompt: userMessage, projectName: project?.name || '', signal, onStep: onStatus, policy });
     return found ? `${userMessage}\n\n${found.block}` : userMessage;
   }
 

@@ -375,45 +375,54 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
       task = null;
     }
   }
-  /* ---- facts from the web, when the owner asks for them ("search online for the programmes and their fees") ---- */
+  /* ---- outside research: decided once per job from what the result needs, and carried through every retry and repair ---- */
   const webResearch = require('./templateWebResearch');
+  const researchPolicy = require('../ai/research/researchPolicy');
   let research = null;
   // The reading decides; the word rule only when no model could read the instruction.
   const readByModel = intentResult && intentResult.source !== 'rules-fallback';
-  // "Only the text": no web research (which opens the browser), no pictures searched or made; the layout and the pictures stay.
+  // "Only the text": no pictures searched or made; the layout and the pictures stay.
   const textOnly = Boolean(intentResult?.intent?.text_only) || require('../ai/intentUnderstandingService').asksTextOnly(text);
-  const wantsFacts = webResearch.enabled(deps) && (readByModel ? Boolean(intentResult.intent.web_research) : (Boolean(intentResult?.intent.web_research) || require('../ai/intentUnderstandingService').asksForWebResearch(text)));
-  // Said as it is: the facts the owner asked for are still looked up; "text only" only keeps pictures and automatic research out.
-  if (textOnly) logger.info(`The ${page.name} page: text only; no pictures${wantsFacts ? '. The facts the owner asked for are still researched' : ' and no automatic web research'}.`);
   // The organisation this change is FOR, decided once and given to every stage (research, writing, the gates). The brand the website
   // shows now (the template's organisation, "Meadowvale Hospital") is never the target when the owner named another one: it is what
-  // must disappear from the rewritten content.
+  // must disappear from the rewritten content. Naming an organisation is CONTEXT for research; it never authorises research by itself.
   const target = targetOrganisation({ intent: intentResult?.intent, text, ownerWords: validation.ownerWords(text), siteContext, intentEngine, brand: brandOf(files) });
   if (target) logger.info(`Target organisation of the ${page.name} change: ${target.name}${target.officialUrl ? ` (official website ${target.officialUrl})` : ''}${target.oldNames.length ? `; replaces ${target.oldNames.join(', ')}` : ''}`);
-  if (deps.priorResearch) {
+  // What the owner's result needs from outside, and where it must come from. A retry or a repair of the same job gets the SAME plan: it never
+  // enables research the first try was not authorised for. Content facts and photographs are authorised apart.
+  let researchPlan = deps.researchPolicy;
+  if (researchPlan) {
+    logger.info(`[RESEARCH_POLICY] The ${page.name} page: the plan of this job (${researchPlan.id}) is kept for this try; content ${researchPlan.content.authorised ? 'authorised' : 'not authorised'}, images ${researchPlan.images.authorised ? 'authorised' : 'not authorised'}.`);
+  } else {
+    const existingNames = existingSectionsOf(files, page).map((section) => section.name || section.title || section.heading || '').filter(Boolean).join('; ');
+    researchPlan = await researchPolicy.decide({
+      intent: intentResult, instruction: validation.ownerWords(text), workflow: siteContext?.mode === 'website' ? 'template-site' : 'template-page', signal, deps,
+      context: { projectName: siteContext?.name || '', summary: `the ${page.name} page${existingNames ? ` with the sections: ${existingNames}` : ''}`, selection: ticked ? 'sections the owner ticked on the page' : (focusSource ? 'an element the owner selected' : ''), hasAttachments: attachments.length > 0 },
+      switches: { content: webResearch.enabled(deps) },
+      // Degraded mode only: no model could read the task, so the owner's explicit request words (the older word reading) are all that is left.
+      fallbackFlags: { web_research: Boolean(intentResult?.intent?.web_research) || require('../ai/intentUnderstandingService').asksForWebResearch(text), wants_pictures: Boolean(intentResult?.intent?.wants_pictures) || require('./templatePagePictures').wantsPictures(validation.ownerWords(text), attachments) }
+    });
+    usage = sumUsage(usage, researchPlan.usage);
+    try { deps.onResearchPolicy?.(researchPlan); } catch { /* recording is optional */ }
+  }
+  deps = { ...deps, researchPolicy: researchPlan };
+  if (textOnly) logger.info(`The ${page.name} page: text only; no pictures are searched for or made.`);
+  const explicitFacts = Boolean(intentResult?.intent?.web_research) || Boolean(researchPlan.content.explicit) || researchPlan.needs?.content === 'verify';
+  if (deps.priorResearch && researchPolicy.permits(researchPlan, 'content')) {
     // A retry of the same job: the evidence it already has is used again, never researched a second time.
     research = deps.priorResearch;
-    logger.info(`Web research for the ${page.name} page: the evidence of the previous try is reused (${research.knowledge?.records?.length || research.items?.length || 0} record(s)); nothing is searched again.`);
-  } else if (wantsFacts) {
-    onState('generating', 'Searching the web for the facts');
-    research = await timed('web research', () => webResearch.research({ instruction: text, siteName: siteContext?.name || '', brand: brandOf(files), pageName: page.name, page, existing: existingSectionsOf(files, page), intent: intentResult?.intent || null, signal, deps, ...(target ? { organisation: target.name, officialUrl: target.officialUrl } : {}), onStep: (step) => onState('generating', step) }));
+    logger.info(`[RESEARCH_REUSE] The ${page.name} page: the evidence of the previous try is reused (${research.knowledge?.records?.length || research.items?.length || 0} record(s)); nothing is searched again.`);
+  } else if (researchPolicy.permits(researchPlan, 'content')) {
+    const organisation = target?.name || researchPlan.content.subject || '';
+    const request = explicitFacts || !organisation ? text : webResearch.autoRequest(organisation, page.name);
+    onState('generating', organisation ? `Searching the web for ${organisation}` : 'Searching the web for the facts');
+    research = await timed('web research', () => webResearch.research({ instruction: request, siteName: siteContext?.name || '', brand: brandOf(files), pageName: page.name, page, existing: existingSectionsOf(files, page), intent: intentResult?.intent || null, signal, deps, ...(explicitFacts ? {} : { auto: true }), ...(organisation ? { organisation } : {}), officialUrl: target?.officialUrl || '', onStep: (step) => onState('generating', step) }));
     usage = sumUsage(usage, research.usage);
-    logger.info(`Web research for the ${page.name} page: ${research.found ? `${research.items.length} item(s) from ${research.sources.length} page(s)` : `nothing found${research.error ? ` (${research.error})` : ''}`}`);
+    logger.info(`Web research for the ${page.name} page${organisation ? ` (${organisation})` : ''}: ${research.found ? `${research.items.length} item(s) from ${research.sources.length} page(s)` : `nothing found${research.error ? ` (${research.error})` : ''}`}`);
     try { onResearch(webResearch.summarize(research)); } catch { /* recording is optional */ }
-  } else if (webResearch.enabled(deps) && webResearch.autoEnabled() && (!ticked || target?.rewrite) && !textOnly) {
-    // "Rewrite this page for Saveetha Medical College" names a real organisation: its real facts are looked up, so the page is written
-    // from them instead of general wording and [Add ...] placeholders.
-    const subject = intentResult?.intent.subject || intentEngine.namedSubject(validation.ownerWords(text)) || '';
-    const rewriting = Boolean(policy?.rewrite) || intentEngine.changesSubject(intentResult?.intent) || siteContext?.mode === 'website' || Boolean(target?.rewrite);
-    const known = [siteContext?.plan?.identity?.name, siteContext?.name].filter((name) => name && !siteContext?.plan?.identity?.namePlaceholder).join(' ');
-    const organisation = target?.name || subject || (siteContext?.mode === 'website' ? known : '');
-    if (rewriting && organisation && webResearch.namesOrganisation(organisation)) {
-      onState('generating', `Searching the web for ${organisation}`);
-      research = await timed('web research', () => webResearch.research({ instruction: webResearch.autoRequest(organisation, page.name), siteName: siteContext?.name || '', brand: brandOf(files), pageName: page.name, page, existing: existingSectionsOf(files, page), intent: intentResult?.intent || null, signal, deps, auto: true, organisation, officialUrl: target?.officialUrl || '', onStep: (step) => onState('generating', step) }));
-      usage = sumUsage(usage, research.usage);
-      logger.info(`Web research for the ${page.name} page (${organisation}): ${research.found ? `${research.items.length} item(s) from ${research.sources.length} page(s)` : `nothing found${research.error ? ` (${research.error})` : ''}`}`);
-      try { onResearch(webResearch.summarize(research)); } catch { /* recording is optional */ }
-    }
+  } else {
+    researchPolicy.skipped(researchPlan, 'content', 'template-page');
+    logger.info(`[RESEARCH_EXECUTION] The ${page.name} page is written from its own content and the project; external research was not invoked.`);
   }
   // Whether the shared parts (header, menu, footer, shared components) may change: from the reading's scope and target when the model read
   // the instruction; the word rule only without a reading.
@@ -476,7 +485,7 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
 
   let entity = null;
   // Pictures were given for this change (uploaded by the owner, or made for it): no other pictures are searched for on the web.
-  try { entity = attachments.length ? null : await discoverImages?.(validation.ownerWords(text), { signal, wanted: readByModel ? Boolean(intentResult.intent.wants_pictures || (intentResult.intent.changes || []).some((item) => item.aspect === 'image')) : undefined }); } catch (error) { if (signal?.aborted) throw error; logger.warn(`Image search for the page instruction was skipped: ${error.message}`); }
+  try { entity = attachments.length || !researchPolicy.tryPermitted(researchPlan, 'images', 'entity-image-discovery') ? null : await discoverImages?.(validation.ownerWords(text), { signal, wanted: readByModel ? Boolean(intentResult.intent.wants_pictures || (intentResult.intent.changes || []).some((item) => item.aspect === 'image')) : undefined }); } catch (error) { if (signal?.aborted) throw error; logger.warn(`Image search for the page instruction was skipped: ${error.message}`); }
 
   // The request as an ordered work list made from this page (its sections, the files that show them, the exact texts, the pictures): the
   // writer does and checks every item, and the reviewer judges the change by the same items.

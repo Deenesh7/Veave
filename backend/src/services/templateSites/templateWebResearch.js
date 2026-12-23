@@ -10,6 +10,7 @@
  */
 const crypto = require('node:crypto');
 const logger = require('../../utils/logger');
+const researchPolicy = require('../ai/research/researchPolicy');
 
 const enabled = (deps = {}) => (deps.webResearch !== undefined ? Boolean(deps.webResearch) : String(process.env.WEB_RESEARCH || 'on').toLowerCase() !== 'off');
 
@@ -118,7 +119,11 @@ const autoUnavailableBlock = (reason) => `WEB RESEARCH: nothing verified could b
 /**
  * @returns {Promise<{ found: boolean, items: object[], sources: object[], block: string, usage: object|null, error?: string }>}
  */
-async function research({ instruction, siteName = '', brand = '', pageName = '', page = null, existing = [], intent = null, signal, deps = {}, auto = false, organisation: named = '', officialUrl = '', onStep } = {}) {
+async function research({ instruction, siteName = '', brand = '', pageName = '', page = null, existing = [], intent = null, signal, deps: givenDeps = {}, policy = null, auto = false, organisation: named = '', officialUrl = '', onStep } = {}) {
+  const deps = policy ? { ...givenDeps, researchPolicy: policy } : givenDeps;
+  // Every way of getting facts from outside (the browser, the model's own web search) starts here, and starts only when the task's research
+  // plan authorised content research. Nothing below can be reached without it.
+  if (!researchPolicy.permits(deps.researchPolicy, 'content')) researchPolicy.assertPermitted(deps.researchPolicy, 'content', 'web-research');
   const request = ownerPart(instruction);
   const noneBlock = auto ? autoUnavailableBlock : unavailableBlock;
   const key = crypto.createHash('sha1').update(`${auto ? 'auto|' : ''}${named}|${officialUrl}|${siteName}|${brand}|${request}`).digest('hex');
@@ -139,6 +144,7 @@ async function research({ instruction, siteName = '', brand = '', pageName = '',
   }
   const ask = deps.askWebResearch || (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key' ? defaultAsk() : null);
   if (!ask) return { found: false, items: [], sources: [], block: noneBlock('no search is available right now'), usage: null, error: 'No model is configured.' };
+  researchPolicy.assertPermitted(deps.researchPolicy, 'content', 'openrouter-web-search');
   const startedAt = Date.now();
   logger.info(`Web research for the ${pageName || 'page'}: searching the web (${siteName || brand || 'website'}).`);
   try {

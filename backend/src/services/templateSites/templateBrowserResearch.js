@@ -13,6 +13,7 @@ const crypto = require('node:crypto');
 const sharp = require('sharp');
 const logger = require('../../utils/logger');
 const { ResearchProgress } = require('../ai/research/browser/progress');
+const researchPolicy = require('../ai/research/researchPolicy');
 
 const enabled = (deps = {}) => (deps.browserResearch !== undefined
   ? Boolean(deps.browserResearch)
@@ -61,16 +62,23 @@ function researchBudget(depth, env = process.env) {
 }
 
 /** A request for an organisation's whole website (or its research, leadership, history ...) is researched in depth; a narrow list request is not. */
-const depthFor = ({ request = '', deps = {} }) => {
+const depthFor = ({ deps = {} }) => {
   if (deps.researchDepth) return deps.researchDepth;
   const configured = String(process.env.TEMPLATE_RESEARCH_DEPTH || '').toLowerCase();
   if (['comprehensive', 'focused'].includes(configured)) return configured;
-  return deps.auto || /\b(?:research|about|leader|history|institution|organi[sz]ation|university|college|company|whole|entire|everything|comprehensive|website)\b/i.test(request) ? 'comprehensive' : 'focused';
+  // How broad the research is comes from what the task needs (the research plan), never from words in the request.
+  return deps.researchPolicy?.content?.authorised ? deps.researchPolicy.content.depth : 'focused';
 };
 
 /** One browser research per organisation + request (the page queue asks for several at once: they share it). A deep research is shared by every page of the website. */
 function runOnce({ organisation, request, pageName, signal, deps, onStep, depth = 'focused', officialUrl = '' }) {
-  const key = depth === 'comprehensive' ? keyOf(`${organisation} ${officialUrl}`.trim(), 'comprehensive') : keyOf(`${organisation} ${officialUrl}`.trim(), request);
+  // What this run may do is what the task's research plan allows: facts, photographs, or both. Runs of different capabilities never stand in for each other.
+  const policy = deps.researchPolicy;
+  const wantContent = researchPolicy.permits(policy, 'content');
+  const wantImages = researchPolicy.permits(policy, 'images');
+  const caps = `${wantContent ? 'c' : ''}${wantImages ? 'i' : ''}`;
+  const covers = (done) => (!wantContent || done.caps.includes('c')) && (!wantImages || done.caps.includes('i'));
+  const key = depth === 'comprehensive' ? keyOf(`${organisation} ${officialUrl}`.trim(), 'comprehensive', caps) : keyOf(`${organisation} ${officialUrl}`.trim(), request, caps);
   const profiler = require('../../utils/jobProfiler');
   const hit = runs.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS && !deps.noCache) {
@@ -84,7 +92,7 @@ function runOnce({ organisation, request, pageName, signal, deps, onStep, depth 
   // would leave out what the deeper one reads, silently). What it did not answer stays in its "not found" list.
   const org = squash(`${organisation} ${officialUrl}`);
   const done = completeByOrganisation.get(org);
-  if (done && Date.now() - done.at < CACHE_MS && !deps.noCache && (done.depth === 'comprehensive' || depth !== 'comprehensive')) {
+  if (done && Date.now() - done.at < CACHE_MS && !deps.noCache && covers(done) && (done.depth === 'comprehensive' || depth !== 'comprehensive')) {
     profiler.noteResearch({ kind: 'reused', organisation, key: depth, detail: `${done.depth} research with ${done.facts} verified fact(s)` });
     logger.info(`[RESEARCH_REUSE] ${organisation}: the ${done.depth} research of ${Math.round((Date.now() - done.at) / 1000)}s ago is reused (${done.facts} verified fact(s)); nothing is searched again.`);
     return done.promise;
@@ -101,12 +109,15 @@ function runOnce({ organisation, request, pageName, signal, deps, onStep, depth 
   // A comprehensive research is shared by everything in the job (the picture stage starts it, the page writer joins it): it is asked for
   // the facts of the whole website AND the organisation's own photographs, with the owner's own request, whoever starts it.
   const shared = require('../../utils/aiContext').get().jobResearch?.request;
-  const prompt = depth === 'comprehensive'
-    ? `Research ${organisation} thoroughly for its whole website (this page: "${pageName || 'main'}"): verified facts for every part of it, and its own real photographs (campus or premises, buildings, facilities, events).${official} ${shared || request}`.slice(0, 1800)
-    : `Research ${organisation} for the "${pageName || 'main'}" page of its website.${official} ${request}`.slice(0, 1800);
+  const photos = wantImages ? ', and its own real photographs (campus or premises, buildings, facilities, events)' : '';
+  const prompt = !wantContent
+    ? `Find real photographs of ${organisation} for the "${pageName || 'main'}" page of its website.${official} ${request}`.slice(0, 1800)
+    : depth === 'comprehensive'
+      ? `Research ${organisation} thoroughly for its whole website (this page: "${pageName || 'main'}"): verified facts for every part of it${photos}.${official} ${shared || request}`.slice(0, 1800)
+      : `Research ${organisation} for the "${pageName || 'main'}" page of its website.${official} ${request}`.slice(0, 1800);
   const promise = worker.runBrowserResearch({
     // The organisation is already known here: the worker uses it if its own reading of the prompt fails, instead of guessing from the wording.
-    prompt, organization: organisation, mode: 'create', saveImages: false, signal, progress, env: budget.env, onStep,
+    prompt, organization: organisation, mode: 'create', saveImages: false, signal, progress, env: budget.env, onStep, policy,
     ask: makeAsk({ maxTokens: 900, signal }), vision: cfg.visionEval ? makeVision({ model: cfg.visionModel, signal }) : null,
     limits: budget.limits,
     log: { info: (m) => logger.info(`template research: ${m}`), warn: (m) => logger.warn(`template research: ${m}`), error: (m) => logger.error(`template research: ${m}`) }
@@ -116,12 +127,11 @@ function runOnce({ organisation, request, pageName, signal, deps, onStep, depth 
       // the slot match and the look at the picture below decide which one fits.
       const tokens = result.analysis?.nameTokens || [];
       const pool = [...(result.selectedImages || []), ...(result.discoveredImages || []).filter((image) => poolEligible(image, tokens))];
-      remember(organisation, pool);
-      remember(result.research.organization.name || organisation, pool);
+      if (wantImages) { remember(organisation, pool); remember(result.research.organization.name || organisation, pool); }
       const place = result.research.organization.location || result.research.contact?.address || '';
       if (place) { locations.set(squash(organisation), place); locations.set(squash(result.research.organization.name || organisation), place); }
     }
-    if (result?.research?.verifiedFacts?.length) completeByOrganisation.set(org, { at: Date.now(), promise: Promise.resolve(result), facts: result.research.verifiedFacts.length, depth });
+    if (result?.research?.verifiedFacts?.length) completeByOrganisation.set(org, { at: Date.now(), promise: Promise.resolve(result), facts: result.research.verifiedFacts.length, depth, caps });
     const entry = runs.get(key);
     // A research that did not run at all (nothing came back) is not kept: the next stage that asks starts a fresh one instead of
     // reusing "nothing" for half an hour. A research that ran and found little is kept, so a blocked search is not repeated at once.
@@ -173,8 +183,11 @@ async function structure({ result, request, signal, deps }) {
  * Facts for a page, from the browser. Returns the same value shape as templateWebResearch.research, or null when the browser research is
  * off, found nothing, or failed (the caller then uses the model's web search).
  */
-async function research({ organisation, target = false, officialUrl = '', instruction, request, pageName, page = null, existing = [], intent = null, signal, deps = {}, normalise, blockFor, samesOrganisation, brand = '', onStep }) {
+async function research({ organisation, target = false, officialUrl = '', instruction, request, pageName, page = null, existing = [], intent = null, signal, deps: givenDeps = {}, policy = null, normalise, blockFor, samesOrganisation, brand = '', onStep }) {
+  const deps = policy ? { ...givenDeps, researchPolicy: policy } : givenDeps;
   if (!enabled(deps) || !organisation) return null;
+  // The browser may only be opened for facts when the task's plan authorised content research.
+  researchPolicy.assertPermitted(deps.researchPolicy, 'content', 'template-browser-research');
   try {
     const depth = depthFor({ request, deps });
     const result = await runOnce({ organisation, request, pageName, signal, deps, onStep, depth, officialUrl });
@@ -190,7 +203,8 @@ async function research({ organisation, target = false, officialUrl = '', instru
       return { found: false, auto: Boolean(deps.auto), engine: 'browser', items: [], sources: [], organisation, identity: result.research.identity, researchObject: result.research, error: `Identity not confirmed: ${reasons}`,
         block: `WEB RESEARCH: the research could not confirm that what it read is about ${organisation} (${reasons}), so none of it is used. Write about ${organisation} without any person's name, figure, year, ranking, accreditation or other specific fact: leave such details out (no stand-in text). Do not keep any name, person or figure of the organisation the page described before.`, usage: null };
     }
-    const progress = runs.get(depth === 'comprehensive' ? keyOf(`${organisation} ${officialUrl}`.trim(), 'comprehensive') : keyOf(`${organisation} ${officialUrl}`.trim(), request))?.progress;
+    const capsNow = `c${researchPolicy.permits(deps.researchPolicy, 'images') ? 'i' : ''}`;
+    const progress = runs.get(depth === 'comprehensive' ? keyOf(`${organisation} ${officialUrl}`.trim(), 'comprehensive', capsNow) : keyOf(`${organisation} ${officialUrl}`.trim(), request, capsNow))?.progress;
     const kb = result.knowledge && result.knowledge.records.length >= 3 ? result.knowledge : null;
     let parsed;
     let items;
@@ -369,7 +383,8 @@ function reviewedPool({ organisation, found, signal, deps }) {
     if (mode !== 'auto') onState('Image Research Preview is ready. Waiting for your approval...');
     const discover = async ({ query, exclude }) => {
       const worker2 = deps.browserWorker || require('../ai/workers/browserResearchWorker');
-      const more = await worker2.runBrowserResearch({ prompt: `Find additional real photographs of ${organisation}${query ? ` showing: ${query}` : ''}.`, mode: 'create', saveImages: false, focus: 'images', imageQuery: query, signal, env: process.env, excludeUrls: exclude, known: { organization: organisation }, ask: require('../ai/workers/modelClients').makeAsk({ maxTokens: 900, signal }), limits: { maxIterations: 14, maxPages: 8, maxSearches: 5, maxImageSearches: 4, maxImageInspections: 26, maxSelectedImages: 10, totalTimeoutMs: 150000 } });
+      researchPolicy.assertPermitted(deps.researchPolicy, 'images', 'template-image-review-search');
+      const more = await worker2.runBrowserResearch({ policy: deps.researchPolicy, prompt: `Find additional real photographs of ${organisation}${query ? ` showing: ${query}` : ''}.`, mode: 'create', saveImages: false, focus: 'images', imageQuery: query, signal, env: process.env, excludeUrls: exclude, known: { organization: organisation }, ask: require('../ai/workers/modelClients').makeAsk({ maxTokens: 900, signal }), limits: { maxIterations: 14, maxPages: 8, maxSearches: 5, maxImageSearches: 4, maxImageInspections: 26, maxSelectedImages: 10, totalTimeoutMs: 150000 } });
       return { discovered: more?.discoveredImages || [], rejected: more?.research?.rejectedImages || [] };
     };
     const outcome = await worker.wait({ jobId, signal, mode, discover, log: logger });
@@ -476,6 +491,8 @@ const locations = new Map();
  */
 async function findResearchedPhoto({ plan, entry, taken, signal, deps = {}, excludeUrls = new Set() }) {
   if (!photosEnabled(deps)) return null;
+  // Searching for a photograph outside the project is image research: it runs only when the task's plan authorised it.
+  if (!researchPolicy.tryPermitted(deps.researchPolicy, 'images', 'template-photo-search')) return null;
   const identity = plan?.identity || {};
   const organisation = identity.namePlaceholder ? '' : String(identity.name || '').trim();
   const { namesOrganisation } = require('./templateWebResearch');
@@ -579,6 +596,8 @@ function realOrganisationOf(plan, deps = {}) {
 
 /** Drop-in for templatePhotoSearch.findPhoto: the researched photographs first, then the existing photo search. */
 async function findPhoto(args) {
+  // Finding a photograph outside the project (the organisation's pages or a photo search) is image research: the task's plan must allow it.
+  if (!researchPolicy.tryPermitted(args.deps?.researchPolicy, 'images', 'photo-search')) return null;
   const researched = await findResearchedPhoto(args);
   if (researched) return researched;
   // A real organisation's picture is a photograph of IT: a stock search (which knows nothing of the organisation) is not a substitute for one.

@@ -1250,6 +1250,22 @@ export const useTemplateStudioStore = create((set, get) => ({
     } catch (error) { return { ok: false, error: apiMessage(error, 'The background could not be applied.') }; }
   },
 
+  /** Opens a section in the editor with this background shown behind it as a preview. Nothing is saved: that is the Save of the editor. */
+  backgroundDraft: null, // { sectionId, media, at }: waiting for the editor of that section to open
+  previewSectionBackground: (section, media) => {
+    const list = get().pageSections[get().activePageId];
+    const index = Array.isArray(list) ? list.findIndex((item) => item.id === section.id) : -1;
+    set({ backgroundDraft: { sectionId: section.id, media, at: Date.now() } });
+    window.dispatchEvent(new CustomEvent('studio-section-action', { detail: { type: 'studio-section-open', domId: section.domId || '', name: section.name || '', index, total: Array.isArray(list) ? list.length : 0 } }));
+  },
+  /** The background waiting for this section, once (a request the editor never answered is dropped after half a minute). */
+  takeBackgroundDraft: (sectionId) => {
+    const draft = get().backgroundDraft;
+    if (!draft) return null;
+    set({ backgroundDraft: null });
+    return draft.sectionId === sectionId && Date.now() - draft.at < 30000 ? draft.media : null;
+  },
+
   /** Shows an older revision in the preview (read-only; nothing is saved). */
   previewRevision: async (number) => {
     const { activeSiteId: siteId, activePageId: pageId } = get();

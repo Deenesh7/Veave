@@ -101,10 +101,17 @@ async function runDualAgent({ runId, requireApproval = true, userId, projectId, 
     return { cancelled: true, rulesOnly: true, message: `${memory.note} The project was not changed.`, files: originalFiles };
   }
 
+  // 1c. Outside research: decided once, from what the request needs, before either agent runs. The planner and the builder do not decide
+  // it themselves; they only receive what an authorised research found.
+  const promptResearch = require('../ai/research/promptResearch');
+  const researchPlan = deps.researchPlan || await promptResearch.planFor({ prompt: request, project, workflow: 'agent', signal });
+  const researched = await (deps.researchForPrompt || promptResearch.researchForPrompt)({ prompt: request, projectName: project.name, signal, policy: researchPlan, onStep: (text) => onEvent({ type: 'stage', stage: 'researching', message: text }) });
+  const researchBlock = researched?.block || '';
+
   // 2. Planner agent.
   signal?.throwIfAborted();
   onEvent({ type: 'stage', stage: 'planning', agent: 'planner' });
-  const planned = await createPlan({ request, scrape, files: originalFiles, model: plannerModel, rules: memory.rules });
+  const planned = await createPlan({ request, scrape, files: originalFiles, model: plannerModel, rules: memory.rules, research: researchBlock });
   await trackUsage(userId, projectId, planned.model, planned.usage, 'planner');
   const { plan } = planned;
   onEvent({ type: 'plan', plan, agent: 'planner', model: planned.model });
@@ -139,7 +146,7 @@ async function runDualAgent({ runId, requireApproval = true, userId, projectId, 
     let lastError;
     for (let attempt = 1; attempt <= BUILDER_ATTEMPTS && !applied; attempt++) {
       try {
-        built = await buildTask({ request, plan, task, files: working, completed, model: builderModel, rules: memory.rules });
+        built = await buildTask({ request, plan, task, files: working, completed, model: builderModel, rules: memory.rules, research: researchBlock });
         applied = applyInMemory(working, built.actions);
         await trackUsage(userId, projectId, built.model, built.usage, 'builder');
       } catch (err) {

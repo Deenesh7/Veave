@@ -32,7 +32,6 @@ const generationPipeline = require('./generationPipeline');
 const { sourceHash } = require('./validationGate');
 const fallbackSite = require('./fallbackSite');
 const templateService = require('../templates/templateService');
-const { imagesExempt } = require('./siteCompleteness');
 const duplicateGuard = require('../clone/duplicateGuard');
 const cloneRouteGuarantee = require('./cloneRouteGuarantee');
 const { mergeText } = require('./threeWayMerge');
@@ -1253,8 +1252,27 @@ class JobManager {
       // Deep generation (on by default for every new site; a request with deepGeneration:false or DEEP_GENERATION=false turns it off): a larger sitemap, requirement coverage and section-by-section writing. New sites only.
       const deepMode = compositionEligible && payloadDeepGeneration !== false && payloadDeepGeneration !== 'false' && String(process.env.DEEP_GENERATION || 'true').toLowerCase() !== 'false';
       let deepPlan = null;
-      const wantsNoImages = /\b(no images?|without images?|text[- ]only)\b/i.test(prompt || '');
-      const namedSubjects = !documentBuild && !isIncremental && !cloneCapture && job.type !== 'clone' && Boolean(prompt) && (String(process.env.ENTITY_IMAGES || 'true').toLowerCase() !== 'false' || (compositionEligible && String(process.env.RESEARCH || 'true').toLowerCase() !== 'false'));
+      // OUTSIDE RESEARCH. One decision for this job, made from what the owner's result needs (facts about an organisation, photographs), and
+      // handed to every research and picture step below. A new website, an edit and a source refresh are decided on their own needs: naming an
+      // organisation or asking for a change does not by itself authorise any research.
+      const researchPolicy = require('./research/researchPolicy');
+      const researchApplies = Boolean(prompt) && !documentBuild && (isIncremental
+        ? (!cloneCapture && !template && !image && !prototypeStyle && !prototypeFromUrl && !sourceRefreshService.isRecloneRequest(prompt) && job.payload?.recrawlSite !== true)
+        : (!cloneCapture && job.type !== 'clone'));
+      let researchPlan;
+      if (researchApplies && canAskModel) {
+        const reading = isIncremental ? await readIntentOnce({ rules: memory.decisions }) : null;
+        const pages = (project?.files || []).filter((file) => /^src\/pages\//.test(file.path || '')).map((file) => file.path.split('/').pop().replace(/\.\w+$/, '')).slice(0, 20);
+        researchPlan = await researchPolicy.decide({
+          intent: reading, instruction: prompt, workflow: isIncremental ? 'project-edit' : 'site-create', signal: validationController.signal,
+          context: { projectName: project?.name || '', summary: isIncremental ? `an existing website${pages.length ? ` with the pages ${pages.join(', ')}` : ''}` : 'no website yet: this is a new website', selection: selectedElement ? 'an element the owner selected' : '', hasAttachments: uploadedFiles.length > 0, workflowNote: isIncremental ? '' : 'This is a request for a NEW website. Decide whether its content must come from outside facts about a real organisation, or from what the owner wrote, and whether real photographs must be found.' },
+          fallbackFlags: reading?.intent ? undefined : { web_research: false, wants_pictures: false }
+        });
+      } else researchPlan = researchPolicy.build({ workflow: isIncremental ? 'project-edit' : 'site-create', decidedBy: 'none', needs: null });
+      const wantsNoImages = !researchPolicy.permits(researchPlan, 'images');
+      job.analysis = { ...(job.analysis || {}), researchPolicy: researchPolicy.summarize(researchPlan) };
+      GenerationJob.updateOne({ jobId }, { $set: { 'analysis.researchPolicy': researchPolicy.summarize(researchPlan) } }).catch(() => {});
+      const namedSubjects = researchPolicy.permits(researchPlan, 'images') && !documentBuild && !isIncremental && !cloneCapture && job.type !== 'clone' && Boolean(prompt) && (String(process.env.ENTITY_IMAGES || 'true').toLowerCase() !== 'false' || (compositionEligible && String(process.env.RESEARCH || 'true').toLowerCase() !== 'false'));
       // Orchestration only: each stage below is a worker (workers/) that returns a result; this code decides what a failure means.
       const reportProgress = (set) => { GenerationJob.updateOne({ jobId, status: 'processing' }, { $set: set }).catch(() => {}); };
       const persistJob = (set) => GenerationJob.updateOne({ jobId }, { $set: set }).catch(() => {});
@@ -1280,13 +1298,17 @@ class JobManager {
       let browserResearch = null;
       let researchProgress = null;
       // New sites are researched from the request; an edit of an existing site only when the instruction needs real facts or pictures.
-      const researchForEdit = isIncremental && !cloneCapture && !template && !image && !prototypeStyle && !prototypeFromUrl && Boolean(prompt) && promptResearch.editNeedsResearch(prompt, project?.name) && !sourceRefreshService.isRecloneRequest(prompt) && job.payload?.recrawlSite !== true;
       let editResearchContext = '';
-      if (!documentBuild && (compositionEligible || researchForEdit) && canAskModel && String(process.env.BROWSER_RESEARCH || 'true').toLowerCase() !== 'false') {
+      const researchRuns = researchApplies && (researchPolicy.permits(researchPlan, 'content') || researchPolicy.permits(researchPlan, 'images')) && canAskModel && String(process.env.BROWSER_RESEARCH || 'true').toLowerCase() !== 'false';
+      if (!researchRuns) {
+        researchPolicy.skipped(researchPlan, 'content', 'browser-research'); researchPolicy.skipped(researchPlan, 'images', 'browser-research');
+        if (isIncremental) logger.info(`Job ${jobId} [RESEARCH_EXECUTION] this edit is written from the project's own content; external research was not invoked.`);
+      }
+      if (researchRuns) {
         // The in-memory job keeps a copy too: other stages rewrite `job.analysis` as a whole, and a later save must not drop the research record.
         researchProgress = new ResearchProgress({ persist: (queue) => { if (job.analysis) job.analysis.researchQueue = queue; return persistJob({ 'analysis.researchQueue': queue }); } });
         const browsed = await runWorker('browser-research', ({ log, signal }) => browserResearchWorker.runBrowserResearch({
-          prompt, signal, log, model, wantsNoImages, progress: researchProgress, mode: isIncremental ? 'edit' : 'create', projectName: project?.name || '', saveImages: !isIncremental,
+          prompt, signal, log, model, wantsNoImages, policy: researchPlan, progress: researchProgress, mode: isIncremental ? 'edit' : 'create', projectName: project?.name || '', saveImages: !isIncremental,
           ask: makeAsk({ model, maxTokens: 900, signal }),
           vision: imageConfig().visionEval ? makeVision({ model: imageConfig().visionModel, signal }) : null,
           onStep: (stepName) => reportProgress({ stepName })
@@ -1353,7 +1375,7 @@ class JobManager {
             if (approvalSetting !== 'auto') stageText('Image Research Preview is ready. Waiting for your approval...');
             const discover = async ({ query, exclude, regenerate }) => {
               const more = await browserResearchWorker.runBrowserResearch({
-                prompt: `Find additional real photographs of ${organisationName}${query ? ` showing: ${query}` : ''}.`, mode: 'create', saveImages: false, focus: 'images', imageQuery: query, signal: validationController.signal, model, env: process.env,
+                policy: researchPlan, prompt: `Find additional real photographs of ${organisationName}${query ? ` showing: ${query}` : ''}.`, mode: 'create', saveImages: false, focus: 'images', imageQuery: query, signal: validationController.signal, model, env: process.env,
                 known: { organization: organisationName, officialUrl: browserResearch.officialUrl, nameTokens: browserResearch.analysis?.nameTokens }, excludeUrls: exclude,
                 ask: makeAsk({ model, maxTokens: 900, signal: validationController.signal }), progress: new ResearchProgress(),
                 limits: { maxIterations: 14, maxPages: 8, maxSearches: 5, maxImageSearches: 4, maxImageInspections: 26, maxSelectedImages: 10, totalTimeoutMs: 150000 }, log: { info: (m) => logger.info(`Job ${jobId} more images: ${m}`), warn: (m) => logger.warn(`Job ${jobId} more images: ${m}`), error: (m) => logger.error(`Job ${jobId} more images: ${m}`) }
@@ -1437,7 +1459,7 @@ class JobManager {
       // site, so it is handed verified local files instead of inventing links. Failing here never stops the generation: the
       // validation and repair steps below can still find or place images, and report exactly what is missing.
       const imageCfg = imageConfig();
-      const imageEligible = imageCfg.enabled && compositionEligible && !imagesExempt(prompt) && !isolatedAssets;
+      const imageEligible = imageCfg.enabled && compositionEligible && researchPolicy.permits(researchPlan, 'images') && !isolatedAssets;
       let imageDiscoveryReport = null;
       // Pictures of named subjects already taken: a topical search must never return the same photograph again.
       const sharedTaken = { sha256: new Set(entityAssetsLocal.map((asset) => asset.sha256)), hashes: entityAssetsLocal.map((asset) => asset.hash).filter(Boolean) };
@@ -1614,6 +1636,7 @@ class JobManager {
       }
       let extraUsage = null; // model calls made after the patch was produced (LSP and visual repairs); added to tokenUsage before billing
       if (memory.readerUsage) extraUsage = sumUsageRecords(extraUsage, addBilledUsage(null, { usage: memory.readerUsage }, [], model)); // the small call that read the message for lasting rules
+      if (researchPlan.usage) extraUsage = sumUsageRecords(extraUsage, addBilledUsage(null, { usage: researchPlan.usage }, [], model)); // the small call that decided what outside research this job may use
       let lspSelection = null;
       // every model call that produced the patch (first attempt, retries, corrections), and the NLU reading of the request
       let incrementalUsage = nluRead?.usage ? addBilledUsage(null, { usage: nluRead.usage }, [], model) : null;

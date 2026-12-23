@@ -12,6 +12,7 @@
  *
  * It returns data and never edits the job or the generation prompt; the orchestrator decides what a failure means.
  */
+const researchPolicy = require('../research/researchPolicy');
 const openrouterService = require('../openrouterService');
 const entityImages = require('../entityImages');
 const { ResearchSession, researchLimits } = require('../research/browser/session');
@@ -199,7 +200,7 @@ async function materializeImages({ images, orgName, deps = {} }) {
  * @returns {Promise<null | { research, researchBlock, planningBrief, entityLocal, officialUrl, analysis }>}  null when the request names nothing to research
  */
 async function runBrowserResearch(input, deps = {}) {
-  const { mode = 'create', projectName = '', prompt, signal = null, log: rawLog = null, ask = null, vision = null, progress = new ResearchProgress(), onStep = () => {}, env = process.env, model, wantsNoImages = false } = input;
+  const { mode = 'create', projectName = '', prompt, signal = null, log: rawLog = null, ask = null, vision = null, progress = new ResearchProgress(), onStep = () => {}, env = process.env, model, wantsNoImages: wantsNoImagesInput = false } = input;
   const service = deps.service || openrouterService;
   // One id for the whole research: every log line carries it, and the stored trace and the job's coverage audit name it.
   const researchId = String(input.researchId || `R${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`).slice(0, 60);
@@ -207,10 +208,27 @@ async function runBrowserResearch(input, deps = {}) {
   const startedAt = new Date().toISOString();
   const step = (() => { let last = 0; return (text) => { const now = Date.now(); if (now - last > 700) { last = now; try { onStep(text); } catch { /* progress text is advisory */ } } }; })();
 
+  // The capabilities this run may use come from the task's research plan, never from this worker's own reading of the request: content facts
+  // and photographs are authorised apart, and a run that is authorised for neither does not start.
+  const policy = input.policy;
+  const permitContent = researchPolicy.permits(policy, 'content');
+  const permitImages = researchPolicy.permits(policy, 'images');
+  if (!permitContent && !permitImages) {
+    researchPolicy.skipped(policy, 'content', 'browser-research'); researchPolicy.skipped(policy, 'images', 'browser-research');
+    log?.info('[RESEARCH] not run: this task is authorised for neither content nor image research');
+    progress.skip?.('understand', 'research is not needed for this task'); progress.settleResearch?.();
+    return null;
+  }
+  if (permitContent) researchPolicy.assertPermitted(policy, 'content', 'browser-research'); else researchPolicy.skipped(policy, 'content', 'browser-research');
+  if (permitImages) researchPolicy.assertPermitted(policy, 'images', 'browser-research-images'); else researchPolicy.skipped(policy, 'images', 'browser-research-images');
+  const focus = permitContent ? input.focus : 'images';
+  const wantsNoImages = wantsNoImagesInput || !permitImages;
+
   progress.begin('understand', 'reading your request');
   step('Understanding your prompt...');
   // A follow-up run (more pictures, a fresh image search) already knows the organisation: nothing is read or guessed again.
   const analysis = input.known ? { organization: input.known.organization, type: input.known.type || '', location: '', officialUrl: input.known.officialUrl || '', officialUrlGiven: Boolean(input.known.officialUrl), nameTokens: input.known.nameTokens?.length ? input.known.nameTokens : nameTokens(input.known.organization), topics: [], wantsImages: true } : await understandRequest({ prompt, ask, mode, projectName, organization: input.organization || '', log });
+  analysis.wantsImages = permitImages; // authorised photographs are searched for; unauthorised ones never, whatever the reading of the request says
   if (!worthResearching(analysis)) {
     // Never silent: a skipped research is why a page is written without verified facts.
     log?.warn(`[RESEARCH] skipped: nothing specific to research (organisation read as "${analysis.organization || ''}")`);
@@ -219,12 +237,12 @@ async function runBrowserResearch(input, deps = {}) {
   // The research plan: what THIS website needs to know (categories with priorities, records, image needs, questions), made before browsing.
   // A new website only; an edit or a picture-only run keeps the request's own topics. Its categories become the topics every later check uses.
   let plan;
-  if (mode === 'create' && input.focus !== 'images' && !input.known) {
+  if (mode === 'create' && focus !== 'images' && !input.known) {
     progress.detail?.('understand', 'planning what to research');
     step('Planning the research...');
     plan = await researchPlan.buildResearchPlan({ prompt, analysis, ask: input.askPlan || (ask ? (makeContentAsk({ model, maxTokens: 2500, signal }) || ask) : null) });
     if (plan.source === 'model') analysis.topics = researchPlan.topicsOf(plan);
-  } else plan = researchPlan.fallbackPlan(analysis, input.focus === 'images' ? 'picture-only run' : (mode === 'edit' ? 'edit of an existing website' : 'known organisation'));
+  } else plan = researchPlan.fallbackPlan(analysis, focus === 'images' ? 'picture-only run' : (mode === 'edit' ? 'edit of an existing website' : 'known organisation'));
   log?.info(`[RESEARCH_PLAN] ${analysis.organization}: ${researchPlan.describePlan(plan)}`);
   progress.complete('understand', `${analysis.organization}${analysis.type ? ` · ${analysis.type}` : ''}${plan.categories.length ? ` · ${plan.categories.length} things to research` : ''}`);
   signal?.throwIfAborted();
@@ -246,9 +264,9 @@ async function runBrowserResearch(input, deps = {}) {
   const state = { finished: false, palettes: [], organization: null, summary: '', missing: [] };
   const tracker = trackEvents({ progress, session, findings: book, images, step });
   session.onEvent = tracker;
-  const toolbox = createToolbox({ session, findings: book, images, orgTokens: analysis.nameTokens, vision, state, onEvent: tracker, plan, env, wantsImages: analysis.wantsImages && !wantsNoImages, minFacts: input.focus === 'images' ? 0 : env.RESEARCH_MIN_FACTS, minPages: input.focus === 'images' ? 2 : env.RESEARCH_MIN_PAGES,
+  const toolbox = createToolbox({ session, findings: book, images, orgTokens: analysis.nameTokens, vision, state, onEvent: tracker, plan, env, wantsImages: analysis.wantsImages && !wantsNoImages, minFacts: focus === 'images' ? 0 : env.RESEARCH_MIN_FACTS, minPages: focus === 'images' ? 2 : env.RESEARCH_MIN_PAGES,
     // Coverage the research must reach before it may finish (while budget is left); all off unless configured, so existing callers behave as before.
-    topics: analysis.topics, minTopicShare: input.focus === 'images' ? 0 : env.RESEARCH_MIN_TOPIC_SHARE, minExternal: input.focus === 'images' ? 0 : env.RESEARCH_MIN_EXTERNAL, minTyped: input.focus === 'images' ? 0 : env.RESEARCH_MIN_TYPED, maxPushbacks: env.RESEARCH_MAX_PUSHBACKS });
+    topics: analysis.topics, minTopicShare: focus === 'images' ? 0 : env.RESEARCH_MIN_TOPIC_SHARE, minExternal: focus === 'images' ? 0 : env.RESEARCH_MIN_EXTERNAL, minTyped: focus === 'images' ? 0 : env.RESEARCH_MIN_TYPED, maxPushbacks: env.RESEARCH_MAX_PUSHBACKS });
 
   let agentResult;
   const gapRounds = [];
@@ -272,7 +290,7 @@ async function runBrowserResearch(input, deps = {}) {
     // The official address the owner gave is read first, before any search: it is the primary source. A page that cannot be opened is
     // reported (never assumed to exist) and the research goes on from search results.
     let officialStatus = null;
-    if (analysis.officialUrlGiven && input.focus !== 'images') {
+    if (analysis.officialUrlGiven && focus !== 'images') {
       try {
         const page = await session.openPage(analysis.officialUrl, { via: 'official' });
         officialStatus = { url: page.finalUrl || page.url, ok: true };
@@ -285,12 +303,12 @@ async function runBrowserResearch(input, deps = {}) {
     }
     state.officialStatus = officialStatus;
     agentResult = await (deps.runAgent || runResearchAgent)({
-      prompt, analysis: { focus: input.focus || undefined, organization: analysis.organization, type: analysis.type, location: analysis.location, address_in_request: analysis.officialUrl || undefined, ...(state.officialStatus ? { official_site: state.officialStatus.ok ? `already opened (${state.officialStatus.url}): read its pages and follow its menu first` : `could not be opened (${state.officialStatus.reason}); find the official site through search` } : {}), ...(plan.source === 'model' ? { research_plan: researchPlan.agentView(plan) } : { topics_to_consider: analysis.topics }), wants_images: analysis.wantsImages && !wantsNoImages },
+      prompt, analysis: { focus: focus || undefined, organization: analysis.organization, type: analysis.type, location: analysis.location, address_in_request: analysis.officialUrl || undefined, ...(state.officialStatus ? { official_site: state.officialStatus.ok ? `already opened (${state.officialStatus.url}): read its pages and follow its menu first` : `could not be opened (${state.officialStatus.reason}); find the official site through search` } : {}), ...(plan.source === 'model' ? { research_plan: researchPlan.agentView(plan) } : { topics_to_consider: analysis.topics }), wants_images: analysis.wantsImages && !wantsNoImages },
       toolbox, ctx: { session, state }, service, model, signal: stop, limits, log
     });
     // Gap rounds: the plan is compared with what was recorded, and while REQUIRED categories still lack verified facts the agent is sent back for
     // exactly those (same browser, same budgets: pages and searches already spent stay spent). A round that adds nothing ends the rounds.
-    if (mode === 'create' && input.focus !== 'images' && plan.source === 'model' && plan.categories.length && agentResult.stopReason !== 'model_error') {
+    if (mode === 'create' && focus !== 'images' && plan.source === 'model' && plan.categories.length && agentResult.stopReason !== 'model_error') {
       // The official address the first pass found aims the gap searches at the official site (site: queries).
       if (!plan.identity.officialUrl && state.organization?.officialUrl) plan.identity.officialUrl = state.organization.officialUrl;
       let evaluation = evaluate();
@@ -354,7 +372,7 @@ ${prompt}`,
     }
     // The research is only counted as done when pages were really read and facts really recorded. When the agent stopped early, the
     // site explorer searches for the official website, opens its pages by following the menu and records verified findings from each.
-    if (input.focus !== 'images' && !stop.aborted && String(env.RESEARCH_EXPLORER ?? 'true').toLowerCase() !== 'false' && (session.counters.pages < 3 || book.counts().verified < 3)) {
+    if (focus !== 'images' && !stop.aborted && String(env.RESEARCH_EXPLORER ?? 'true').toLowerCase() !== 'false' && (session.counters.pages < 3 || book.counts().verified < 3)) {
       progress.begin('explore', 'the agent stopped early: exploring the official website');
       step('Exploring the official website...');
       try {
@@ -426,7 +444,7 @@ ${prompt}`,
   for (const item of session.timings.searches) log?.info(`[RESEARCH] search “${String(item.query).slice(0, 60)}” → ${item.engine || 'FAILED'} in ${item.ms}ms (${(item.tried || []).map((t) => `${t.engine}: ${t.outcome} ${t.ms}ms`).join('; ')})`);
   // The typed knowledge base: people, figures, projects, patents, awards, facilities ... as separate records, each with its source.
   let knowledge = null;
-  if (input.focus !== 'images' && research.verifiedFacts.length) {
+  if (focus !== 'images' && research.verifiedFacts.length) {
     progress.begin('organize', 'sorting the findings into people, figures, projects, awards and facilities');
     // The findings the agent did not type itself are typed by a model into whatever kinds of record they are (KNOWLEDGE_EXTRACTION=rules keeps the offline cues only).
     knowledge = await profiler.stage('evidence_extraction', async () => {
@@ -451,7 +469,7 @@ ${prompt}`,
   research.trace = researchTrace({ researchId, startedAt, plan, session, book, images, agentResult, gapRounds, harvested, evaluation: finalEvaluation, knowledge, knowledgeOut, state });
   // Verify, organise and map the researched content (new websites only: an edit needs the facts, not a whole content plan).
   let captured = null; let checks = null; let contentPlan = null;
-  if (mode === 'create' && input.focus !== 'images' && (book.items.length || session.pages.size)) {
+  if (mode === 'create' && focus !== 'images' && (book.items.length || session.pages.size)) {
     progress.begin('verify', 'checking identity, dates, conflicts and repeated statements');
     step('Verifying the researched information...');
     captured = contentCapture.captureContent([...session.pages.values()], { orgTokens: analysis.nameTokens });

@@ -1831,13 +1831,20 @@ export function sectionVisualScript() {
     }
     else if (d.type === 'studio-bg-preview') {
       // A background chosen here shows behind the section at once; it is written into the website when Save is pressed.
+      // It looks as it will after Save: the section's own background is see-through (as the saved layer makes it) and the shade is the same.
+      // `through`: a video, which this frame cannot play. The studio plays it behind the frame, so the page itself is see-through too.
       var oldBg = document.getElementById('studio-bg-preview'); if (oldBg) oldBg.remove();
+      var oldCss = document.getElementById('studio-bg-preview-css'); if (oldCss) oldCss.remove();
       Array.prototype.forEach.call(document.querySelectorAll('[data-veave-bg]'), function (layer) { layer.style.display = d.hideSaved ? 'none' : ''; });
-      if (d.url || d.color) {
+      if (d.url || d.through) {
+        var bgCss = document.createElement('style'); bgCss.id = 'studio-bg-preview-css';
+        bgCss.textContent = 'body{position:relative;isolation:isolate}#studio-edit-root>*,#studio-edit-root>.veave-bg-host>*{background:transparent!important}' + (d.through ? 'html,body{background:transparent!important}' : '');
+        document.head.appendChild(bgCss);
+      }
+      if (d.url) {
         var bgEl = document.createElement('div'); bgEl.id = 'studio-bg-preview'; bgEl.setAttribute('data-studio-ui', '');
-        bgEl.style.cssText = 'position:absolute;top:0;left:0;right:0;bottom:0;z-index:-1;pointer-events:none;background:' + (d.url ? 'url("' + String(d.url).replace(/"/g, '%22') + '") center/cover no-repeat' : d.color);
-        if (d.url && d.overlay !== 'none') bgEl.style.boxShadow = 'inset 0 0 0 100vmax rgba(0,0,0,0.35)';
-        document.body.style.position = 'relative';
+        bgEl.style.cssText = 'position:absolute;top:0;left:0;right:0;bottom:0;z-index:-1;pointer-events:none;background:url("' + String(d.url).replace(/"/g, '%22') + '") center/cover no-repeat';
+        if (d.shade) { var shade = document.createElement('div'); shade.style.cssText = 'position:absolute;top:0;left:0;right:0;bottom:0'; shade.style.background = String(d.shade); bgEl.appendChild(shade); }
         document.body.insertBefore(bgEl, document.body.firstChild);
       }
     }

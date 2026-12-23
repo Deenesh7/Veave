@@ -15,7 +15,7 @@ import { GridGuide, GridMenu, DEFAULT_GRID, snapOf } from './SectionGuides';
 const isTextElement = (element) => Boolean(element.leafText) || ['p', 'span', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'a', 'button', 'label', 'li'].includes(element.tagName);
 import { noteRename, rekey, sequenceSources } from './identityAliases';
 import { foldDraft, appendChange, createTracker } from './draftOps';
-import { imageFilesOf, pagePhotos, matchSection, parseYouTubeUrl, cleanSource, pageAnchorLine, PENDING_FILE, applyPendingOp, movePending, codePathOfImage } from './panelLogic';
+import { imageFilesOf, pagePhotos, matchSection, parseYouTubeUrl, cleanSource, pageAnchorLine, PENDING_FILE, applyPendingOp, movePending, codePathOfImage, YOUTUBE_OVERLAYS } from './panelLogic';
 import { useImageSrc } from './imageUtils';
 import { openFrameChannel } from '../../utils/frameSecurity';
 import { SECTION_EDITOR_MESSAGES } from './frameMessages';
@@ -136,6 +136,11 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const [elementLinks, setElementLinks] = useState([]);   // links put on whole elements (picture, icon, button, card…), waiting for Save: [{ elementId, ref, url, newTab }]
   const [links, setLinks] = useState([]);               // links added or removed on the canvas, waiting for Save: [{ id, part, url, remove, old, source }]
   const [bgBusy, setBgBusy] = useState(false);
+  const [bgIndex, setBgIndex] = useState(0);            // which of the waiting backgrounds the preview shows
+  const [bgVideo, setBgVideo] = useState('');           // the waiting video's own file: played behind the (see-through) frame
+  const [bgFailed, setBgFailed] = useState(false);      // the file could not be read, so the preview cannot show it
+  const bgTurn = useRef(0);                             // only the newest preview counts (a video can take a while to load)
+  useEffect(() => () => { if (bgVideo) URL.revokeObjectURL(bgVideo); }, [bgVideo]);
   const [reloading, setReloading] = useState(0);       // bumped after a picture was swapped: the section is read again from the rebuilt website
   const [applying, setApplying] = useState(false); // the AI is changing this section; the popup stays open on it until that is done
   const pressRef = useRef(null);                      // pressing a button of the section: set below, called by the frame's messages
@@ -194,7 +199,9 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const title = match?.item?.name || payload.name || 'This section';
 
   // The sandboxed section frame cannot start YouTube, so the pop-up plays it itself, behind the (see-through) frame.
-  const youtubeId = bgItems.find((item) => item.kind === 'youtube')?.youtubeId || '';
+  const bgShown = bgPending ? bgPending[bgIndex] || null : null;
+  const youtubeId = (bgPending ? (bgShown?.kind === 'youtube' ? bgShown : null) : bgItems.find((item) => item.kind === 'youtube'))?.youtubeId || '';
+  const shadeOf = (item) => YOUTUBE_OVERLAYS.find((entry) => entry.value === (item?.overlay || 'dark'))?.color || '';
   // The page itself is only rebuilt for a background that is already saved; a waiting one is drawn into the open page (see previewBackground).
   const savedYoutubeId = bgSaved.find((item) => item.kind === 'youtube')?.youtubeId || '';
   const doc = useMemo(() => buildSectionDocument(current, { youtube: Boolean(savedYoutubeId) }), [current, savedYoutubeId]);
@@ -443,14 +450,20 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       return found ? (list.find((item) => item.id === found.id) || { id: found.id, name: found.name }) : null;
     } catch { return null; }
   };
-  useEffect(() => { if (ready && bgPending !== null) previewBackground(bgPending); }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (ready && bgPending !== null) previewBackground(bgPending, bgIndex); }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
   const [located, setLocated] = useState(null);
   useEffect(() => { if (match?.item) return undefined; let stop = false; findItem().then((item) => { if (!stop) setLocated(item); }); return () => { stop = true; }; }, [match?.item, payload.html]); // eslint-disable-line react-hooks/exhaustive-deps
   const sectionId = match?.item?.id || located?.id;
   useEffect(() => {
     if (!sectionId) return undefined;
     let stop = false;
-    useTemplateStudioStore.getState().getSectionBackground(sectionId).then((items) => { if (!stop) setBgSaved(items); });
+    useTemplateStudioStore.getState().getSectionBackground(sectionId).then((items) => {
+      if (stop) return;
+      setBgSaved(items);
+      // A background chosen outside this window (a video for a picture of the page): it is shown here first and saved with Save.
+      const draft = useTemplateStudioStore.getState().takeBackgroundDraft(sectionId);
+      if (draft) applyBackgrounds((Array.isArray(draft) ? draft : [draft]).map(toItem));
+    });
     return () => { stop = true; };
   }, [sectionId, reloading]);
 
@@ -461,26 +474,43 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     return entry ? { ...entry, kind: item.kind === 'video' ? 'video' : entry.kind } : { ...item, id: null, name: String(item.path || '').split('/').pop() };
   };
   const sameMedia = (x, y) => (x.kind === 'youtube' ? y.kind === 'youtube' && x.youtubeId === y.youtubeId : x.kind !== 'youtube' && x.path === y.path);
-  const toItem = (media) => (media.kind === 'youtube' ? { kind: 'youtube', youtubeId: media.youtubeId, overlay: media.overlay || 'dark' } : { kind: media.kind === 'video' ? 'video' : 'image', path: media.path, overlay: media.overlay || 'dark', name: media.name, id: media.id });
+  const toItem = (media) => (media.kind === 'youtube' ? { kind: 'youtube', youtubeId: media.youtubeId, overlay: media.overlay || 'dark' } : { kind: media.kind === 'video' ? 'video' : 'image', path: media.path, overlay: media.overlay || 'dark', name: media.name, id: media.id, version: media.version });
   // The list of backgrounds is shown at once and written into the website with Save (no AI). An empty list takes the background away.
   const applyBackgrounds = async (list) => {
     setBgBusy(true);
     setProblems([]);
     setBgPending(list);
     await previewBackground(list);
+    viewport.current?.scrollTo?.({ top: 0, behavior: 'smooth' });
     setBgBusy(false);
   };
   // A waiting background is drawn behind the open section (the section itself is not rebuilt, so nothing else waiting is lost).
-  const previewBackground = async (list) => {
-    const first = list[0];
-    let message = { type: 'studio-bg-preview', hideSaved: true, url: '', color: '', overlay: first?.overlay || 'dark' };
-    if (first?.kind === 'youtube') message = { ...message, url: '' };
-    else if (first?.kind === 'video') message = { ...message, color: '#2B2823' };
-    else if (first) {
-      const entry = images.find((image) => image.id === first.id || image.path === first.path || `/${image.path}` === first.path);
-      if (entry) message = { ...message, url: await shownLibraryImage(entry, '') };
-    }
-    post(message);
+  const previewBackground = async (list, index = 0) => {
+    const turn = (bgTurn.current += 1);
+    const item = list[index];
+    setBgIndex(index);
+    setBgVideo('');
+    setBgFailed(false);
+    if (!item || item.kind === 'youtube') { post({ type: 'studio-bg-preview', hideSaved: true, through: Boolean(item) }); return; }
+    const known = images.find((image) => image.id === item.id || image.path === item.path || `/${image.path}` === item.path);
+    const entry = known ? { ...known, version: item.version || known.version } : item;
+    let shown = '';
+    if (entry.id && item.kind === 'video') {
+      try { shown = URL.createObjectURL((await templateSiteService.getImageFile(activeSiteId, entry.id)).data); } catch { /* said in the preview bar */ }
+    } else if (entry.id) shown = await shownLibraryImage(entry, '');
+    if (turn !== bgTurn.current) { if (item.kind === 'video' && shown) URL.revokeObjectURL(shown); return; }
+    setBgFailed(!shown);
+    if (item.kind === 'video') setBgVideo(shown);
+    post({ type: 'studio-bg-preview', hideSaved: true, through: item.kind === 'video' && Boolean(shown), url: item.kind === 'video' ? '' : shown, shade: shadeOf(item) });
+  };
+  // The preview is thrown away: the section shows the background it has in the website again.
+  const dropBackground = () => {
+    bgTurn.current += 1;
+    setBgPending(null);
+    setBgIndex(0);
+    setBgVideo('');
+    setBgFailed(false);
+    post({ type: 'studio-bg-preview', hideSaved: false });
   };
   // A chosen background (picture, uploaded video or YouTube link, one or several) is added to the ones the section already has and put behind it at once; it never goes through the instruction bar.
   const chooseBackground = async (media) => {
@@ -629,6 +659,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     if (!result.ok) return [{ text: 'Background', reason: result.error }];
     setBgSaved(bgPending);
     setBgPending(null);
+    setBgVideo('');
     revisionRef.current = null; // the section's own wrapper changed the code: the next selection reads the new baseline
     return [];
   };
@@ -1270,6 +1301,14 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
 
         <div className="relative flex min-h-0 flex-1 flex-col md:flex-row">
         <div ref={viewport} style={{ scrollbarGutter: 'stable' }} className={`min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-[#F4F4F2] px-4 py-4`}>
+          {bgPending !== null ? (
+            <div role="status" className={`sticky top-0 z-30 mx-auto mb-3 flex max-w-[1180px] flex-wrap items-center gap-2 rounded-lg border ${line} bg-[#FBF9F4] px-3 py-2 text-xs shadow ${ink}`}>
+              <span className="min-w-0 flex-1"><b>Background preview.</b> {bgBusy ? 'Loading…' : bgFailed ? 'This file could not be shown here. You can still save it, or choose another one.' : bgPending.length ? 'This is how it will look. It is not on your website until you press Save.' : 'The background is removed here. It stays on your website until you press Save.'}</span>
+              {bgPending.length > 1 ? <button type="button" disabled={saving || bgBusy} onClick={() => previewBackground(bgPending, (bgIndex + 1) % bgPending.length)} className="rounded-md border border-[#E2DCCF] bg-white px-2 py-1 font-medium hover:bg-[#EFEBE1] disabled:opacity-50">Showing {bgIndex + 1} of {bgPending.length} · Next</button> : null}
+              <GhostButton disabled={busyAny} onClick={dropBackground}>{bgPending.length ? "Don't use it" : 'Keep the background'}</GhostButton>
+              <PrimaryButton disabled={!canSave || bgBusy} onClick={() => save()}>Save</PrimaryButton>
+            </div>
+          ) : null}
           <div ref={outerBox} style={{ height: fitScale < 1 ? Math.ceil(frameHeight * fitScale) : undefined, maxWidth: device === 'desktop' ? 1180 : undefined, margin: '0 auto' }}>
           <div className="mx-auto rounded-lg bg-white shadow-[0_8px_30px_rgba(0,0,0,0.10)] ring-1 ring-black/5 transition-[max-width]" style={{ maxWidth: device === 'tablet' ? 768 : device === 'mobile' ? 390 : undefined, width: device === 'desktop' ? layoutW : undefined, marginLeft: device === 'desktop' && cw > 0 ? Math.max(0, (cw - layoutW * fitScale) / 2) : undefined, transform: fitScale < 1 || device === 'desktop' ? `scale(${fitScale})` : undefined, transformOrigin: device === 'desktop' ? 'top left' : 'top center' }}>
             <div className="relative">
@@ -1278,9 +1317,16 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
                   <iframe key={youtubeId} title="" tabIndex={-1} allow="autoplay; encrypted-media" referrerPolicy="strict-origin-when-cross-origin"
                     src={`https://www.youtube-nocookie.com/embed/${youtubeId}?autoplay=1&mute=1&loop=1&playlist=${youtubeId}&start=0&controls=0&playsinline=1&modestbranding=1&rel=0&iv_load_policy=3&disablekb=1&fs=0`}
                     style={{ position: 'absolute', top: '50%', left: '50%', width: 'max(100cqw, 177.78cqh)', height: 'max(100cqh, 56.25cqw)', maxWidth: 'none', transform: 'translate(-50%, -50%)', border: 0, pointerEvents: 'none' }} />
+                  {bgPending && shadeOf(bgShown) ? <span className="absolute inset-0" style={{ background: shadeOf(bgShown) }} /> : null}
                 </div>
               ) : null}
-              <iframe ref={frame} title={`Section ${title}`} srcDoc={doc} allow="autoplay; encrypted-media" sandbox="allow-scripts" scrolling="no" onLoad={() => { channel.current?.close(); channel.current = openFrameChannel(frame.current, { schemas: SECTION_EDITOR_MESSAGES, onMessage: (message) => frameMessage.current?.(message) }); }} style={{ height: frameHeight }} className={`relative block w-full border-0 ${youtubeId ? 'bg-transparent' : 'bg-white'} transition-opacity ${applying || refreshing ? 'opacity-40 blur-[5px]' : ''}`} />
+              {bgVideo ? (
+                <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden bg-[#2B2823]">
+                  <video key={bgVideo} src={bgVideo} autoPlay muted loop playsInline className="h-full w-full object-cover" onError={() => { setBgVideo(''); setBgFailed(true); }} />
+                  {shadeOf(bgShown) ? <span className="absolute inset-0" style={{ background: shadeOf(bgShown) }} /> : null}
+                </div>
+              ) : null}
+              <iframe ref={frame} title={`Section ${title}`} srcDoc={doc} allow="autoplay; encrypted-media" sandbox="allow-scripts" scrolling="no" onLoad={() => { channel.current?.close(); channel.current = openFrameChannel(frame.current, { schemas: SECTION_EDITOR_MESSAGES, onMessage: (message) => frameMessage.current?.(message) }); }} style={{ height: frameHeight }} className={`relative block w-full border-0 ${youtubeId || bgVideo ? 'bg-transparent' : 'bg-white'} transition-opacity ${applying || refreshing ? 'opacity-40 blur-[5px]' : ''}`} />
               <GridGuide box={guideBox} grid={grid} active={dragging} />
               {selected?.rect && !applying && !refreshing ? (
                 isTextElement(selected) ? (

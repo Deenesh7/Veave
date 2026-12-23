@@ -95,12 +95,13 @@ function resolvePlannerModel(override) {
   return override || openRouterService.model; // GPT-6 Luna, the only model Veave uses
 }
 
-async function createPlan({ request, scrape = null, files = [], model, complete, rules = '' } = {}) {
+async function createPlan({ request, scrape = null, files = [], model, complete, rules = '', research = '' } = {}) {
   if (!request || !String(request).trim()) throw new AIError('A request is required to create a plan');
   const call = complete || ((messages, opts) => openRouterService.generateCompletion(messages, opts));
   const brief = summarizeScrape(scrape);
 
   const parts = [`USER REQUEST:\n${request}`];
+  if (research) parts.push(`REAL INFORMATION (read from web pages by the research browser; use only this for factual claims):\n${research}`);
   if (rules) parts.push(`${rules}\nThe plan must keep to these rules: no task may change what a rule says must stay, and every task must respect the rules that require something.`);
   if (brief) parts.push(`SCRAPED WEBSITE DATA (collected by the backend):\n${JSON.stringify(brief, null, 2)}`);
   if (files.length) parts.push(`EXISTING PROJECT FILES (paths only):\n${files.map((f) => f.path).join('\n')}`);

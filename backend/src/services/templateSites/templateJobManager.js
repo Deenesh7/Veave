@@ -516,6 +516,7 @@ class TemplateJobManager {
       ...this.deps,
       driveMedia: this.deps.driveMedia !== undefined ? this.deps.driveMedia : this.driveFor(job),
       onResearchProgress: this.researchWriter(job),
+      researchPolicy: job.researchPlan || undefined,
       ...(setting === 'off' || this.deps.imageReview === null ? {} : { imageReview: { jobId: job.jobId, mode: job.type === 'site-customize' && setting !== 'auto' ? 'manual' : 'auto', onState: (text) => this.progress(job.jobId, 'processing', text).catch(() => {}), onStage: setStage } })
     };
   }
@@ -850,7 +851,7 @@ class TemplateJobManager {
       if (!analysis.organization || !require('./templateWebResearch').namesOrganisation(analysis.organization)) return;
       const engine = require('../ai/intentUnderstandingService');
       const replaceScope = ['entire_website', 'multiple_pages'].includes(intent.scope) || intent.intent === 'website_wide_change' ? 'website' : 'page';
-      const merged = engine.validateIntent({ ...intent, subject: analysis.organization, replaces_existing_content: true, replace_scope: replaceScope, web_research: true, content_change: true });
+      const merged = engine.validateIntent({ ...intent, subject: analysis.organization, replaces_existing_content: true, replace_scope: replaceScope, web_research: true, content_change: true, information_needs: { ...(intent.information_needs || {}), content: 'external', subject: analysis.organization, depth: 'comprehensive', reason: 'the request replaces the content for a named organisation, whose facts are not in the project' } });
       if (!merged) return;
       result.intent = { ...intent, ...merged, subject: analysis.organization };
       logger.info(`Template job ${job.jobId}: the reading named no subject; the request was read again for what it is about: "${analysis.organization}"${analysis.type ? ` (${analysis.type})` : ''}.`);
@@ -894,6 +895,7 @@ class TemplateJobManager {
     // What the instruction MEANS, read once for the whole job (with the page, the selection and the earlier turns); every later step works
     // from it. A request that cannot be acted on safely is asked about here, before any picture is made or any token is spent on the page.
     const nlu = await this.readInstruction({ job, site, pages, files, page, signal });
+    await this.decideResearch({ job, site, page, files, nlu, signal });
     this.shareResearch({ job, site, files, nlu });
     // What the request requires is written down now, before anything runs: the end of the job is judged against it, not against "the AI answered".
     const requirements = require('./templateRequirements').extractRequirements({ instruction: job.instruction, intent: nlu?.intent || null });
@@ -1057,7 +1059,7 @@ class TemplateJobManager {
     for (let attemptNo = 1; attemptNo <= HEAL_TRIES; attemptNo += 1) {
       const attemptInstruction = (text) => (lastProblem ? `${text}\n\n(A previous try at this same instruction failed: ${lastProblem}. Take a different, simpler and safer way to make the same change: keep every import and component name valid, make sure every opening tag has its closing tag and the code builds. If the failure was a syntax or build error, return the complete file with "modify" instead of patches. If it was content of the old website, change exactly the file and text it names, or stop rendering that component on this page.)` : text);
       try {
-        result = await require('../../utils/jobProfiler').attempt(attemptNo, async () => generator.regeneratePage({ template, page, pages, files, instruction: attemptInstruction(baseInstruction), sourceMaterial: sourceText, attachments: photos, deps: { ...this.deps, onResearchProgress, ...(priorResearch ? { priorResearch } : {}), ...(priorAttempt ? { priorAttempt } : {}), onResearchResult: (found) => { priorResearch = found; }, onEvidence: (entry) => { this.recordEvidence(job, page, entry).catch(() => {}); }, onContext: this.contextWriter(job, page) }, signal, onState: this.onState(job), onTiming: (entry) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $push: { callTimings: { $each: [entry], $slice: -40 } } }).catch(() => {}); }, siteContext: { ...siteContextFor(site, pages, [], { mode: (job.rewrite || adapted) ? 'website' : 'edit' }), rules: job.memory?.rules || '', decisions: job.memory?.decisions || [], pageLocked: Boolean(await siteService.allowedPageIds({ _id: job.userId }, site)) }, history, onIntent, onResearch, onTask, focusSource: job.focusSource || null, focusSection: job.focusSection || '', nlu: adapted ? null : nlu }));
+        result = await require('../../utils/jobProfiler').attempt(attemptNo, async () => generator.regeneratePage({ template, page, pages, files, instruction: attemptInstruction(baseInstruction), sourceMaterial: sourceText, attachments: photos, deps: { ...this.deps, onResearchProgress, ...(job.researchPlan ? { researchPolicy: job.researchPlan } : {}), onResearchPolicy: (plan) => { if (!job.researchPlan) { job.researchPlan = plan; TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { researchPolicy: require('../ai/research/researchPolicy').summarize(plan) } }).catch(() => {}); } }, ...(priorResearch ? { priorResearch } : {}), ...(priorAttempt ? { priorAttempt } : {}), onResearchResult: (found) => { priorResearch = found; }, onEvidence: (entry) => { this.recordEvidence(job, page, entry).catch(() => {}); }, onContext: this.contextWriter(job, page) }, signal, onState: this.onState(job), onTiming: (entry) => { TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $push: { callTimings: { $each: [entry], $slice: -40 } } }).catch(() => {}); }, siteContext: { ...siteContextFor(site, pages, [], { mode: (job.rewrite || adapted) ? 'website' : 'edit' }), rules: job.memory?.rules || '', decisions: job.memory?.decisions || [], pageLocked: Boolean(await siteService.allowedPageIds({ _id: job.userId }, site)) }, history, onIntent, onResearch, onTask, focusSource: job.focusSource || null, focusSection: job.focusSection || '', nlu: adapted ? null : nlu }));
         break;
       } catch (error) {
         if (signal?.aborted || !isHealable(error) || attemptNo === HEAL_TRIES) throw error;
@@ -1144,6 +1146,29 @@ class TemplateJobManager {
   }
 
   /**
+   * What outside research this job may use (facts about an organisation, photographs), decided ONCE from what the owner's result needs and
+   * kept on the job: every page, retry, repair and picture step of the job gets this same plan, so none of them can switch research on.
+   */
+  async decideResearch({ job, site, page = null, files = [], nlu = null, signal }) {
+    if (job.researchPlan) return job.researchPlan;
+    const researchPolicy = require('../ai/research/researchPolicy');
+    const validation = require('./templateValidationService');
+    const webResearch = require('./templateWebResearch');
+    const wide = job.type === 'site-customize';
+    const names = (() => { try { return page ? require('./templatePageService').sectionBlocks((files.find((file) => file.path === page.componentPath) || {}).content || '').map((block) => block.name).filter(Boolean).join('; ') : ''; } catch { return ''; } })();
+    const words = wide ? cleanBrief(site.brief) : validation.ownerWords(job.instruction);
+    const plan = await researchPolicy.decide({
+      intent: nlu, instruction: words, workflow: wide ? 'template-site' : 'template-page', signal, deps: this.deps,
+      context: { projectName: site.name || '', summary: page ? `the ${page.name} page${names ? ` with the sections: ${names}` : ''}` : 'a new website made from the owner\'s description', selection: job.focusSection ? 'a section the owner ticked' : (job.focusSource ? 'an element the owner selected' : ''), hasAttachments: (job.attachments || []).length > 0, workflowNote: wide ? 'This is the brief for a NEW website. Decide whether its content must come from outside facts about a real organisation, or from what the owner wrote.' : '' },
+      switches: { content: webResearch.enabled(this.deps) }
+    });
+    if (plan.usage) await this.noteExtraTokens(job, Number(plan.usage.total_tokens ?? plan.usage.totalTokens ?? 0) || 0);
+    job.researchPlan = plan;
+    await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { researchPolicy: researchPolicy.summarize(plan) } }).catch(() => {});
+    return plan;
+  }
+
+  /**
    * One research per organisation in a job: when this change will research its organisation in depth (a rewrite for a named organisation),
    * the picture stage starts that same research (facts and photographs together) and the page writer joins it, instead of a separate
    * photo research followed by a second, deeper one of the same organisation.
@@ -1156,8 +1181,10 @@ class TemplateJobManager {
       const validation = require('./templateValidationService');
       const webResearch = require('./templateWebResearch');
       const target = generator.targetOrganisation({ intent: nlu?.intent || null, text: job.instruction, ownerWords: validation.ownerWords(job.instruction), siteContext: { plan: site.plan, name: site.name }, intentEngine: require('../ai/intentUnderstandingService'), brand: '' });
-      if (!target?.rewrite || nlu?.intent?.text_only) return;
-      Object.assign(shared, { organisation: target.name, officialUrl: target.officialUrl || '', depth: 'comprehensive', request: webResearch.ownerPart(job.instruction) });
+      // One shared research exists only when this job's plan authorises BOTH kinds (facts and photographs of the same organisation).
+      const researchPolicy = require('../ai/research/researchPolicy');
+      if (!target || !researchPolicy.permits(job.researchPlan, 'content') || !researchPolicy.permits(job.researchPlan, 'images')) return;
+      Object.assign(shared, { organisation: target.name, officialUrl: target.officialUrl || '', depth: job.researchPlan.content.depth, request: webResearch.ownerPart(job.instruction) });
       logger.info(`Template job ${job.jobId}: one shared research of ${target.name} for the pictures and the page.`);
     } catch (error) { logger.warn(`Template job ${job.jobId}: the shared research context was not set (${error.message}).`); }
   }
@@ -1686,6 +1713,8 @@ class TemplateJobManager {
   async runCustomize(job, signal) {
     let ctx = await this.context(job);
     await this.openMemory({ job, site: ctx.site, signal });
+    // Whether this new website needs facts about a real organisation and/or photographs of it, decided once for every page of the job.
+    await this.decideResearch({ job, site: ctx.site, signal });
     let tokens = job.usage?.totalTokens || 0;
     const tokensOf = (usage) => Number(usage?.totalTokens ?? usage?.total_tokens ?? 0) || 0;
 
@@ -1808,7 +1837,7 @@ class TemplateJobManager {
           try {
             result = await generator.regeneratePage({
               template: ctx.template, page, pages: ctx.pages, files: ctx.files, instruction: lastProblem ? `${pagePrompt(ctx.site, page)}\n\n(A previous try at this page failed: ${lastProblem}. Take a different, simpler and safer way: keep every import valid, close every tag, and fix exactly what was named.)` : pagePrompt(ctx.site, page), attachments: photos,
-              deps: { ...this.deps, buildGate: null, onResearchProgress: this.researchWriter(job), onContext: this.contextWriter(job, page) }, signal, onState: () => {}, siteContext: { ...siteContextFor(ctx.site, ctx.pages, written, { plan: sitePlan, mode: 'website' }), rules: job.memory?.rules || '', decisions: job.memory?.decisions || [] }
+              deps: { ...this.deps, buildGate: null, onResearchProgress: this.researchWriter(job), onContext: this.contextWriter(job, page), ...(job.researchPlan ? { researchPolicy: job.researchPlan } : {}) }, signal, onState: () => {}, siteContext: { ...siteContextFor(ctx.site, ctx.pages, written, { plan: sitePlan, mode: 'website' }), rules: job.memory?.rules || '', decisions: job.memory?.decisions || [] }
             });
             break;
           } catch (error) {

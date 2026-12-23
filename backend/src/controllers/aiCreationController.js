@@ -14,7 +14,7 @@ const { GSAP_ANIMATION_RULES } = require('../services/ai/prompts/gsapRules');
 const mongoose = require('mongoose');
 const sessionManager = require('../services/ai/sessionManager');
 const jobManager = require('../services/ai/jobManager');
-const { researchForPrompt } = require('../services/ai/research/promptResearch');
+const { researchForPrompt, planFor } = require('../services/ai/research/promptResearch');
 const fallbackSite = require('../services/ai/fallbackSite');
 const { AppError, AIError } = require('../utils/errors');
 const projectAccess = require('../services/collaboration/projectAccess');
@@ -1010,7 +1010,8 @@ exports.modifyDesign = async (req, res, next) => {
       try {
         const currentApp = appFile.content;
         // An instruction that needs real facts or pictures is researched in a real browser first (bounded; never blocks the edit).
-        const found = await researchForPrompt({ prompt, projectName: project.name, signal: req.signal });
+        const policy = await planFor({ prompt, project, workflow: 'workspace-edit', signal: req.signal });
+        const found = await researchForPrompt({ prompt, projectName: project.name, signal: req.signal, policy });
         const researchText = found ? `\n\nREAL INFORMATION (read from web pages by the research browser; use only this for factual claims, and invent nothing that is not here):\n${found.block}\n` : '';
         const modPrompt = `Given this current React component code:
 
