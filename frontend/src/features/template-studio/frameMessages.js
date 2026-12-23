@@ -1,4 +1,4 @@
-import { T } from '../../utils/frameSecurity';
+import { T } from '../../utils/frameSecurity.js';
 
 /**
  * What the section editor's frame is allowed to tell the studio (nothing else is accepted), and the shape each message must have.
@@ -30,7 +30,10 @@ export const SECTION_EDITOR_MESSAGES = {
 };
 
 /** What the live website preview (a generated site plus the studio's own scripts) may tell the studio. */
-const anyText = T.opt(T.str(200000));
+// The HTML and stylesheets of a whole section: a big section (many cards, photos and code marks) is well over 200,000 characters.
+const sectionText = T.opt(T.large(8 * 1024 * 1024));
+/** The largest message the preview may send (a whole section with its stylesheets). */
+export const SITE_PREVIEW_MAX_BYTES = 24 * 1024 * 1024;
 export const SITE_PREVIEW_MESSAGES = {
   'preview-rendered': {},
   'preview-route-changed': { route: T.opt(T.str(2000)) },
@@ -44,8 +47,8 @@ export const SITE_PREVIEW_MESSAGES = {
   'studio-text-deselected': {},
   'studio-text-typed': {},
   'studio-scroll': { y: T.opt(T.num()) },
-  'studio-section-html': { key: T.opt(T.str(200)), html: anyText, head: anyText },
-  'studio-section-edit': {},
+  'studio-section-html': { key: T.opt(T.str(200)), html: sectionText, head: sectionText },
+  'studio-section-edit': { html: sectionText, head: sectionText },
   'studio-section-missing': {},
   'studio-chrome-missing': {},
   'studio-lift-state': {},

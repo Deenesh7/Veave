@@ -772,6 +772,7 @@ export default function ContentEditorPanel({ className = '' }) {
               <PrimaryButton type="submit" className="w-full !py-2.5" disabled={!canSend}>
                 {busy.regenerate || running ? <Spinner /> : <Sparkles className="h-4 w-4" />}{running && mine ? (focusName ? 'Updating section…' : 'Regenerating…') : 'Regenerate Page'}
               </PrimaryButton>
+              {job && mine && running && job.type === 'page-regenerate' ? <GhostButton onClick={() => useTemplateStudioStore.getState().openProgress()} className="w-full !py-2"><Eye className="h-3 w-3" />View progress</GhostButton> : null}
               {job && mine && running && job.status !== 'committing' ? <GhostButton onClick={cancelJob} className="w-full !py-2"><X className="h-3 w-3" />Cancel</GhostButton> : null}
               {job && mine ? <TemplateResearchStatus job={job} className="mt-2" /> : null}
               <p className={`text-[11px] leading-relaxed ${muted}`}>

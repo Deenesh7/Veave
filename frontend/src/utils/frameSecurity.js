@@ -101,7 +101,9 @@ export const T = {
   obj: () => (v) => v !== null && typeof v === 'object' && !Array.isArray(v),
   arr: (max = 500) => (v) => Array.isArray(v) && v.length <= max,
   oneOf: (...values) => (v) => values.includes(v),
-  opt: (check) => (v) => v === undefined || v === null || check(v)
+  opt: (check) => { const wrapped = (v) => v === undefined || v === null || check(v); if (check.large) wrapped.large = true; return wrapped; },
+  // A long text field (the HTML or stylesheets of a whole section) that may go past the usual length limit of cleanData, up to `max`.
+  large: (max = 8 * 1024 * 1024) => { const check = (v) => typeof v === 'string' && v.length <= max; check.large = true; return check; }
 };
 
 /**
@@ -112,8 +114,13 @@ export function validateMessage(schemas, message) {
   if (!message || typeof message !== 'object' || typeof message.type !== 'string') return null;
   const rules = Object.prototype.hasOwnProperty.call(schemas, message.type) ? schemas[message.type] : null;
   if (!rules) return null;
-  const clean = cleanData(message);
+  // Fields the schema marks as large are checked by their own rule and kept out of cleanData's usual length limit; every other field is
+  // cleaned as before. (A section with many cards and photos is far more than 200,000 characters of HTML: it used to be refused silently.)
+  const large = Object.entries(rules).filter(([, check]) => check.large).map(([field]) => field);
+  const rest = large.length ? Object.fromEntries(Object.entries(message).filter(([key]) => !large.includes(key))) : message;
+  const clean = cleanData(rest);
   if (!clean || typeof clean !== 'object') return null;
+  for (const field of large) if (message[field] !== undefined) clean[field] = message[field];
   for (const [field, check] of Object.entries(rules)) if (!check(clean[field])) return null;
   return clean;
 }
@@ -128,7 +135,9 @@ export const framesOfThisPage = () => Array.from(document.querySelectorAll('ifra
  * the studio (a limit per second), an oversized one is dropped, and with `schemas` only the listed types of the listed shape get through.
  * `handler(event)` receives { data (cleaned), source, origin }. Returns the cleanup.
  */
-export function guardWindowMessages(getFrames, handler, { schemas = null, maxBytes = 2 * 1024 * 1024, perSecond = 300, burst = 600 } = {}) {
+export function guardWindowMessages(getFrames, handler, { schemas = null, maxBytes = 2 * 1024 * 1024, perSecond = 300, burst = 600, onRefused = null } = {}) {
+  // A message of the frame that is dropped (too large, wrong shape) is reported, so the studio can say so instead of doing nothing.
+  const refuse = (type, reason) => { try { onRefused?.(type, reason); } catch { /* the report is optional */ } };
   let tokens = burst;
   let at = performance.now();
   const onMessage = (event) => {
@@ -141,10 +150,10 @@ export function guardWindowMessages(getFrames, handler, { schemas = null, maxByt
     if (tokens < 1) return;
     tokens -= 1;
     let size = 0;
-    try { size = JSON.stringify(data).length; } catch { return; }
-    if (size > maxBytes) return;
+    try { size = JSON.stringify(data).length; } catch { refuse(data.type, 'unreadable'); return; }
+    if (size > maxBytes) { refuse(data.type, 'size'); return; }
     const clean = schemas ? validateMessage(schemas, data) : cleanData(data);
-    if (!clean) return;
+    if (!clean) { refuse(data.type, 'schema'); return; }
     handler({ data: clean, source: event.source, origin: event.origin });
   };
   window.addEventListener('message', onMessage);

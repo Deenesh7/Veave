@@ -643,6 +643,7 @@ export const useTemplateStudioStore = create((set, get) => ({
   sectionsError: {},       // { [pageId]: message }
   sectionsLoading: false,
   lastRequest: null,       // the last regeneration that was sent, so a failed one can be retried
+  progressOpen: false,     // the progress dialog of a page rewrite (closing it never stops the job)
   versionsOpen: false,
   versionHistory: { entries: [], versions: [], dirty: false, loaded: false, loading: false, error: null, filter: 'all' },
   branches: [],
@@ -902,7 +903,7 @@ export const useTemplateStudioStore = create((set, get) => ({
       const res = await templateSiteService.regeneratePage(siteId, pageId, { instruction, attachments, ...(focusSection ? { focusSection } : {}), ...(focusSource ? { focusSource } : {}), idempotencyKey: `regen-${pageId}-${Date.now()}` });
       set((state) => ({ lastRequest: { pageId, instruction, attachments, focusSection, focusSource, ...(Array.isArray(focusSections) && focusSections.length ? { focusSections } : {}), typed: typed === null ? null : String(typed) }, job: res.data.job, jobPageId: pageId, pages: state.pages.map((page) => (page.id === pageId ? { ...page, status: 'generating', lastError: null } : page)) }));
       get().followJob(res.data.job.id);
-      useJobNoticeStore.getState().showStarted(JOB_LABELS['page-regenerate'], res.data.job.estimate);
+      set({ progressOpen: true }); // the progress dialog follows this job (the same job state the editor shows)
       return true;
     } catch (error) { if (!blockedNotice(error)) get().flash('error', apiMessage(error, 'The page could not be regenerated.')); return false; }
     finally { get().setBusy('regenerate', false); }
@@ -932,7 +933,7 @@ export const useTemplateStudioStore = create((set, get) => ({
       set({ job: res.data.job, jobPageId: pageId });
       await get().refreshPages().catch(() => {});
       get().followJob(res.data.job.id);
-      useJobNoticeStore.getState().showStarted(JOB_LABELS['page-regenerate'], res.data.job.estimate);
+      set({ progressOpen: true }); // the progress dialog follows this job (the same job state the editor shows)
       return true;
     } catch (error) { if (!blockedNotice(error)) get().flash('error', apiMessage(error, 'The page could not be generated again.')); return false; }
     finally { get().setBusy(`retry:${pageId}`, false); }
@@ -940,6 +941,9 @@ export const useTemplateStudioStore = create((set, get) => ({
 
   // The Cancel buttons open a confirmation (rendered by the studio); the job is only stopped when it is confirmed.
   cancelPrompt: false,
+  openProgress: () => set({ progressOpen: true }),
+  closeProgress: () => set({ progressOpen: false }),
+
   cancelJob: () => { if (get().job && !get().busy?.cancel) set({ cancelPrompt: true }); },
   dismissCancelPrompt: () => { if (!get().busy?.cancel) set({ cancelPrompt: false }); },
   confirmCancelJob: async () => {
@@ -1002,7 +1006,11 @@ export const useTemplateStudioStore = create((set, get) => ({
         failures = 0; permanent = 0;
         let job = res.data?.job;
         if (!job) throw new Error('The server answered without a job.');
-        set({ job });
+        // An answer identical to the last one (same job, status and write time) is not stored again: the editor and the preview read the
+        // whole store, and re-rendering them every poll for nothing made typing in the editor stutter during a long job.
+        const held = get().job;
+        if (held && held.id === job.id && held.status === job.status && held.updatedAt && held.updatedAt === job.updatedAt && held.stepName === job.stepName) job = held;
+        else set({ job });
         // Whole-website generation: when another page is saved (or fails), show it: new statuses, and the preview reloads with that page.
         const signature = (job.plan || []).map((entry) => entry.state).join(',');
         if (job.type === 'site-customize' && signature !== lastSignature) {

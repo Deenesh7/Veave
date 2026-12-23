@@ -41,7 +41,10 @@ const page = (doc) => ({
 
 const job = (doc) => ({
   id: doc.jobId, updatedAt: doc.updatedAt, siteId: String(doc.siteId), pageId: doc.pageId ? String(doc.pageId) : null, baseVersionId: doc.baseVersionId ? String(doc.baseVersionId) : null, sourceDocument: doc.sourceDocument ? { documentId: doc.sourceDocument.documentId, name: doc.sourceDocument.documentName } : null, queue: doc.sourceDocument?.queue ? { id: doc.sourceDocument.queue.id, index: doc.sourceDocument.queue.index, total: doc.sourceDocument.queue.total, labels: doc.sourceDocument.queue.steps.map((step) => step.label), nextJobId: doc.sourceDocument.queue.nextJobId || null, error: doc.sourceDocument.queue.error || null } : null, type: doc.type, status: doc.status, progress: doc.progress,
-  stepName: doc.stepName, error: doc.error, errorCode: doc.errorCode, result: doc.result, requirements: doc.requirements || [], outcome: doc.outcome || null, instruction: doc.instruction,
+  stepName: doc.stepName, phase: doc.phase || '',
+  // The steps the job really went through ({ state, step, phase, at }, the last 80): the studio's progress view is built from these, never simulated.
+  timeline: (doc.timeline || []).slice(-80).map((entry) => ({ state: entry.state, step: entry.step, phase: entry.phase || '', at: entry.at })),
+  error: doc.error, errorCode: doc.errorCode, result: doc.result, requirements: doc.requirements || [], outcome: doc.outcome || null, instruction: doc.instruction,
   attachments: doc.attachments || [], imageResearch: doc.imageResearch ? { ...doc.imageResearch, records: (doc.imageResearch.records || []).map(({ hash, ...record }) => record), missing: require('../services/ai/research/imageResearch').missingSections(doc.imageResearch.records || [], doc.imageResearch.selected || [], doc.imageResearch.mappings || {}) } : null, researchQueue: doc.researchQueue || null, stages: doc.stages || null, missingPictures: doc.missingPictures || [], contentValidation: doc.contentValidation || null, research: doc.research || null, plan: Array.isArray(doc.plan) ? doc.plan.map(({ pageId, name, route, state, error, revision }) => ({ pageId, name, route, state, error, revision })) : [], createdAt: doc.createdAt, completedAt: doc.completedAt, estimate: require('../services/ai/jobEstimate').forTemplateJob(doc)
 });
 

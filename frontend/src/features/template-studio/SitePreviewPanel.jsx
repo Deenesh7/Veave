@@ -8,7 +8,7 @@ import { templateSiteService, apiMessage } from '../../services/templateSiteServ
 import { ASSET_BASE_PLACEHOLDER } from '../../services/previewService';
 import ThemePanel from './ThemePanel';
 import { guardWindowMessages } from '../../utils/frameSecurity';
-import { SITE_PREVIEW_MESSAGES } from './frameMessages';
+import { SITE_PREVIEW_MESSAGES, SITE_PREVIEW_MAX_BYTES } from './frameMessages';
 import { THEME_LISTENER, TEXT_EDIT_SCRIPT, FOCUS_SCRIPT, IMAGE_BUTTONS_ALWAYS_SCRIPT, YOUTUBE_LIVE_SCRIPT } from './previewScripts';
 import ImageChangeModal, { pathInCode } from './ImageChangeModal';
 import { cleanSource, resolveBusySections } from './panelLogic';
@@ -281,7 +281,11 @@ export default function SitePreviewPanel({ className = '' }) {
       }
     };
     // The site is untrusted code: only these messages, of this shape, from this frame, at a bounded rate.
-    return guardWindowMessages(() => [iframeRef.current], onMessage, { schemas: SITE_PREVIEW_MESSAGES });
+    // A section the studio cannot take (far too large) is said out loud: the pen used to do nothing at all.
+    const onRefused = (type) => {
+      if (type === 'studio-section-edit') useTemplateStudioStore.getState().flash('error', 'This section is too large to open in the editor. Edit its texts in the preview, or ask the AI to change it.');
+    };
+    return guardWindowMessages(() => [iframeRef.current], onMessage, { schemas: SITE_PREVIEW_MESSAGES, maxBytes: SITE_PREVIEW_MAX_BYTES, onRefused });
   }, [selectPage, showRoute, sendTextMode, revisionPreview, pageForRoute]);
 
   // YouTube backgrounds are played here, behind the (see-through) preview frame; the frame tells where each one is.

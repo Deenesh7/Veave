@@ -11,6 +11,7 @@ import PublishModal from './PublishModal';
 import DriveMediaSettings from './DriveMediaSettings';
 import TemplateImageReview from './TemplateImageReview';
 import { ink, muted, line, ConfirmModal } from './ui';
+import GenerationProgressModal from './GenerationProgressModal';
 
 const TABS = [['pages', 'Pages'], ['content', 'Content'], ['preview', 'Preview']];
 
@@ -96,6 +97,7 @@ export default function TemplateStudio() {
         message="Your website stays exactly as it is now. Nothing from this run will be saved."
         onClose={dismissCancelPrompt} onConfirm={confirmCancelJob}
       />
+      <GenerationProgressModal />
     </div>
   );
 }
