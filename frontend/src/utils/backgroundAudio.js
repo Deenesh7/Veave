@@ -46,4 +46,5 @@ function withBackgroundAudio(input) {
 return { withBackgroundAudio, hasBackgroundVideo, FILE };
 };
 
-export const { withBackgroundAudio } = create(RUNTIME);
+const { withBackgroundAudio } = create(RUNTIME);
+export { withBackgroundAudio };

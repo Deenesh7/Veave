@@ -20,7 +20,8 @@ if (fs.existsSync(path.dirname(audioDest))) {
 const RUNTIME = ${JSON.stringify(fs.readFileSync(path.join(audio, 'runtime.js'), 'utf8'))};
 
 ${fs.readFileSync(path.join(audio, 'core.js'), 'utf8').replace('module.exports = (RUNTIME) =>', 'const create = (RUNTIME) =>')}
-export const { withBackgroundAudio } = create(RUNTIME);
+const { withBackgroundAudio } = create(RUNTIME);
+export { withBackgroundAudio };
 `;
   if (!fs.existsSync(audioDest) || fs.readFileSync(audioDest, 'utf8') !== copy) {
     fs.writeFileSync(audioDest, copy);
