@@ -1830,8 +1830,8 @@ export function sectionVisualScript() {
       refresh();
     }
     else if (d.type === 'studio-bg-preview') {
-      // A background chosen here shows behind the section at once; it is written into the website when Save is pressed.
-      // It looks as it will after Save: the section's own background is see-through (as the saved layer makes it) and the shade is the same.
+      // A background chosen here shows behind the section at once, while it is being saved.
+      // It looks as it will in the website: the section's own background is see-through (as the saved layer makes it) and the shade is the same.
       // `through`: a video, which this frame cannot play. The studio plays it behind the frame, so the page itself is see-through too.
       var oldBg = document.getElementById('studio-bg-preview'); if (oldBg) oldBg.remove();
       var oldCss = document.getElementById('studio-bg-preview-css'); if (oldCss) oldCss.remove();

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { 
   Home, 
@@ -49,6 +49,13 @@ export default function Sidebar({ collapsed, mobileMenuOpen, onCloseMobileMenu }
     if (pathname.startsWith('/template-studio')) setView('studio');
   }, [pathname]);
 
+  // The admin view has no Studio pane: switching back to Admin from the User view (where Studio may be open) shows the admin menu.
+  const wasAdmin = useRef(isAdmin);
+  useEffect(() => {
+    if (isAdmin && !wasAdmin.current) setView('menu');
+    wasAdmin.current = isAdmin;
+  }, [isAdmin]);
+
   useEffect(() => {
     if (view === 'studio' && !useTemplateStudioStore.getState().sitesLoaded) initStudio();
   }, [view, initStudio]);
@@ -86,7 +93,7 @@ export default function Sidebar({ collapsed, mobileMenuOpen, onCloseMobileMenu }
         {!isAdmin && <SearchBar />}
 
         {/* Animated Bounce Sidebar Navigation */}
-        <BounceSidebar items={navItems} dotColor="#18181B" />
+        <BounceSidebar key={isAdmin ? 'admin' : 'user'} items={navItems} dotColor="#18181B" />
       </div>
 
       {/* Bottom Sidebar: Documentation */}

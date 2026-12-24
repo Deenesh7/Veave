@@ -2076,6 +2076,7 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
     // Hover highlighting: only active in Edit Mode and not while actively scrolling
     window.addEventListener('mouseover', function(e) {
       if (!inspectModeActive || document.body.dataset.veaveInspect === 'false' || isScrollingPreview) return;
+      if (e.target && e.target.closest && e.target.closest('[data-veave-audio]')) return;
       var el = e.target;
       if (!el || el === document.body || el.id === 'root' || (el.getAttribute && el.getAttribute('data-veave-overlay'))) return;
       el = resolveSelectableTarget(el);
@@ -2115,6 +2116,7 @@ export function buildPreviewHTML(files, dependencies = [], options = {}) {
     window.addEventListener('click', function(e) {
       var el = e.target;
       if (!el) return;
+      if (el.closest && el.closest('[data-veave-audio]')) return; // the visitor's audio choice works in every mode, it is not content to edit
 
       // When clicking empty background outside elements, deselect in Edit Mode
       if (el === document.body || el.id === 'root') {

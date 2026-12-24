@@ -307,17 +307,11 @@ export default function ContentEditorPanel({ className = '' }) {
     const video = link ? parseYouTubeUrl(link[0]) : null;
     if (video?.ok) {
       if (!checkedNumbers.length) { store.flash('error', 'Tick the section that should get the video background first, then send the link again.'); return; }
-      if (checkedNumbers.length === 1) {
-        // One section: shown first. It opens with the video behind it, and Save there writes it. The rest of the instruction stays in the box.
-        setDraft(activePageId, text.replace(link[0], '').replace(/\s{2,}/g, ' ').trim());
-        store.previewSectionBackground(sections[checkedNumbers[0] - 1], { kind: 'youtube', youtubeId: video.id, overlay: 'dark' });
-        return;
-      }
       for (const n of checkedNumbers) {
         const done = await store.setSectionBackground(sections[n - 1].id, { kind: 'youtube', youtubeId: video.id, overlay: 'dark' });
         if (!done.ok) { store.flash('error', done.error); return; }
       }
-      store.flash('success', 'The YouTube video now plays behind the sections.');
+      store.flash('success', checkedNumbers.length === 1 ? 'The YouTube video now plays behind the section.' : 'The YouTube video now plays behind the sections.');
       const rest = text.replace(link[0], '').replace(/\s{2,}/g, ' ').trim();
       setDraft(activePageId, rest);
       setChecked([]);

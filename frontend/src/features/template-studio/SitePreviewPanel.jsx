@@ -6,6 +6,7 @@ import { Monitor, Tablet, Smartphone, RefreshCw, Maximize2, Minimize2, History, 
 import { useTemplateStudioStore, readUi, writeUi } from '../../store/templateStudioStore';
 import { templateSiteService, apiMessage } from '../../services/templateSiteService';
 import { ASSET_BASE_PLACEHOLDER } from '../../services/previewService';
+import { audioStartScript, keepAudioChoice, savedAudioChoice, withAudioChoice } from '../../utils/previewAudio';
 import ThemePanel from './ThemePanel';
 import { guardWindowMessages } from '../../utils/frameSecurity';
 import { SITE_PREVIEW_MESSAGES, SITE_PREVIEW_MAX_BYTES } from './frameMessages';
@@ -234,6 +235,12 @@ export default function SitePreviewPanel({ className = '' }) {
         const items = (Array.isArray(event.data.items) ? event.data.items : []).filter((item) => /^[A-Za-z0-9_-]{11}$/.test(String(item?.id))).map((item) => ({ id: String(item.id), x: Number(item.x) || 0, y: Number(item.y) || 0, w: Math.max(0, Number(item.w) || 0), h: Math.max(0, Number(item.h) || 0) }));
         setYtLayers({ items, bg: String(event.data.bg || '#fff').slice(0, 60) });
       }
+      // The visitor's audio choice, tried in the preview: kept here for this website (the sandboxed page cannot keep it), and the YouTube video
+      // that is heard now, which the studio plays behind the frame.
+      if (event.data?.type === 'studio-audio') {
+        keepAudioChoice(useTemplateStudioStore.getState().site?.projectId, event.data.preference);
+        setYtHeard(/^[A-Za-z0-9_-]{11}$/.test(event.data.youtube || '') ? event.data.youtube : '');
+      }
       if (event.data?.type === 'preview-rendered') { showRoute(routeRef.current); sendTextMode(); setTimeout(() => window.dispatchEvent(new CustomEvent('studio-request-texts')), 400); }
       if (event.data?.type === 'studio-edit-texts') window.dispatchEvent(new CustomEvent('studio-edit-texts', { detail: { name: String(event.data.name || 'This section'), items: (Array.isArray(event.data.items) ? event.data.items : []).slice(0, 120) } }));
       if (event.data?.type === 'studio-text-list') window.dispatchEvent(new CustomEvent('studio-text-list', { detail: { items: Array.isArray(event.data.items) ? event.data.items : [] } }));
@@ -290,6 +297,11 @@ export default function SitePreviewPanel({ className = '' }) {
 
   // YouTube backgrounds are played here, behind the (see-through) preview frame; the frame tells where each one is.
   const [ytLayers, setYtLayers] = useState({ items: [], bg: '#fff' });
+  const [ytHeard, setYtHeard] = useState('');
+  const ytBox = useRef(null);
+  useEffect(() => {
+    ytBox.current?.querySelectorAll('iframe[data-yt]').forEach((frame) => frame.contentWindow?.postMessage(JSON.stringify({ event: 'command', func: frame.dataset.yt === ytHeard ? 'unMute' : 'mute', args: [] }), '*'));
+  }, [ytHeard]);
   const width = DEVICES.find((item) => item.id === device)?.width || '100%';
   const regenerating = job && !['completed', 'failed', 'cancelled'].includes(job.status);
   const hasSamePageReq = Boolean(job && job.pageId && lastRequest && lastRequest.pageId === job.pageId);
@@ -334,13 +346,13 @@ export default function SitePreviewPanel({ className = '' }) {
   const raw = old ? oldHtml : state.html;
   const injected = THEME_LISTENER + `<script>(${blocksScript.toString()})();</script>` + TEXT_EDIT_SCRIPT + FOCUS_SCRIPT + `<script>(${penScript.toString()})();</script>` + '<script>window.__studioImgNeedsMode=true;</script>' + IMAGE_BUTTONS_ALWAYS_SCRIPT + YOUTUBE_LIVE_SCRIPT;
   const frameKey = old ? `rev-${old.number}` : `${state.hash}:${manualKey}`;
-  useEffect(() => { setYtLayers({ items: [], bg: '#fff' }); }, [frameKey]);
+  useEffect(() => { setYtLayers({ items: [], bg: '#fff' }); setYtHeard(''); }, [frameKey]);
   // A rebuilt website (after a finished job, a refresh) starts ON the page being edited instead of Home. The route is fixed per frame, so
   // moving between pages never reloads the frame.
-  if (startRouteRef.current.key !== frameKey) startRouteRef.current = { key: frameKey, route: routeRef.current || '/' };
-  const startScript = `<script>window.__veaveInitialRoute=${JSON.stringify(startRouteRef.current.route).replace(/</g, '\\u003c')};</script>`;
+  if (startRouteRef.current.key !== frameKey) startRouteRef.current = { key: frameKey, route: routeRef.current || '/', audio: savedAudioChoice(site?.projectId) };
+  const startScript = `<script>window.__veaveInitialRoute=${JSON.stringify(startRouteRef.current.route).replace(/</g, '\\u003c')};</script>${audioStartScript(startRouteRef.current.audio)}`;
   const withRuntime = raw && !old ? (raw.includes('<head>') ? raw.replace('<head>', () => `<head>${startScript}${siteAiRuntime(site?.projectId)}`) : `${startScript}${siteAiRuntime(site?.projectId)}${raw}`) : raw;
-  const html = raw && !old ? (withRuntime.includes('</body>') ? withRuntime.replace('</body>', () => `${injected}</body>`) : withRuntime + injected) : raw;
+  const html = raw && !old ? (withRuntime.includes('</body>') ? withRuntime.replace('</body>', () => `${injected}</body>`) : withRuntime + injected) : withAudioChoice(raw, site?.projectId);
   const loading = revisionPreview?.status === 'loading' || (!old && site && state.status === 'loading' && !state.html);
   const frameError = revisionPreview?.status === 'error' ? revisionPreview.error : (!old && site && state.status === 'error' ? state.error : null);
 
@@ -390,11 +402,11 @@ export default function SitePreviewPanel({ className = '' }) {
           <ErrorNote onRetry={revisionPreview ? () => (revisionPreview.kind === 'version' ? useTemplateStudioStore.getState().previewVersion(revisionPreview.versionId, revisionPreview.label) : previewRevision(revisionPreview.number)) : () => setManualKey((value) => value + 1)}>{frameError}</ErrorNote>
         ) : null}
         {site && html && !frameError ? (
-          <div className={`relative mx-auto h-full overflow-hidden bg-white transition-[width] duration-200 ${width === '100%' ? '' : `border-x ${line} shadow-sm`}`} style={{ width, maxWidth: '100%', ...(ytLayers.items.length ? { backgroundColor: ytLayers.bg } : {}) }} data-viewport={device}>
+          <div ref={ytBox} className={`relative mx-auto h-full overflow-hidden bg-white transition-[width] duration-200 ${width === '100%' ? '' : `border-x ${line} shadow-sm`}`} style={{ width, maxWidth: '100%', ...(ytLayers.items.length ? { backgroundColor: ytLayers.bg } : {}) }} data-viewport={device}>
             {ytLayers.items.map((item, index) => (
               <div key={`${item.id}:${index}`} aria-hidden="true" className="pointer-events-none absolute overflow-hidden" style={{ left: item.x, top: item.y, width: item.w, height: item.h, containerType: 'size' }}>
-                <iframe title="" tabIndex={-1} allow="autoplay; encrypted-media" referrerPolicy="strict-origin-when-cross-origin"
-                  src={`https://www.youtube-nocookie.com/embed/${item.id}?autoplay=1&mute=1&loop=1&playlist=${item.id}&controls=0&playsinline=1&modestbranding=1&rel=0&iv_load_policy=3&disablekb=1&fs=0`}
+                <iframe title="" data-yt={item.id} tabIndex={-1} allow="autoplay; encrypted-media" referrerPolicy="strict-origin-when-cross-origin"
+                  src={`https://www.youtube-nocookie.com/embed/${item.id}?autoplay=1&mute=1&enablejsapi=1&loop=1&playlist=${item.id}&controls=0&playsinline=1&modestbranding=1&rel=0&iv_load_policy=3&disablekb=1&fs=0`}
                   style={{ position: 'absolute', top: '50%', left: '50%', width: 'max(100cqw, 177.78cqh)', height: 'max(100cqh, 56.25cqw)', maxWidth: 'none', transform: 'translate(-50%, -50%)', border: 0 }} />
               </div>
             ))}

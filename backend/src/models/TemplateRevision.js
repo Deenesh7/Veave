@@ -22,6 +22,9 @@ const templateRevisionSchema = new mongoose.Schema({
   before: { type: [fileSchema], default: [] },
   validation: { type: mongoose.Schema.Types.Mixed, default: null },
   jobId: { type: String, default: null },
+  // What was different in the section afterwards, in words, for the version history: [{ kind, what, name, from, to }], and remarks of the job.
+  changes: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  changeNotes: { type: [String], default: [] },
   restoredFrom: { type: Number, default: null },
   siteRevision: { type: Number, default: null },
   // The page a site-level change (a visual edit) was made on, for the website history (pageId stays null: these have no page revision number).

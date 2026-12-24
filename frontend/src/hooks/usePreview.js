@@ -1,6 +1,8 @@
 import { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import { guardWindowMessages } from '../utils/frameSecurity';
 import { buildPreviewHTML } from '../utils/codeTransformer';
+import { withBackgroundAudio } from '../utils/backgroundAudio';
+import { listenForAudioChoice, withAudioChoice } from '../utils/previewAudio';
 import { useEditorStore } from '../store/editorStore';
 import { useProjectStore } from '../store/projectStore';
 import { computePreviewHash } from '../utils/previewHash';
@@ -36,6 +38,8 @@ const withAssetRetry = (html) => (typeof html === 'string' && html.includes('/ap
 
 export function usePreview({ validation, files: currentFiles, previewKey = 0, projectId = null, skipBuiltPreview = false, onPreviewError, onPreviewRendered } = {}) {
   const iframeRef = useRef(null);
+  const audioKey = projectId || 'open-project'; // the visitor's audio choice, kept across rebuilds of the preview
+  useEffect(() => listenForAudioChoice(audioKey), [audioKey]);
   const onPreviewErrorRef = useRef(onPreviewError);
   const onPreviewRenderedRef = useRef(onPreviewRendered);
   const buildIdRef = useRef(0);
@@ -99,7 +103,7 @@ export function usePreview({ validation, files: currentFiles, previewKey = 0, pr
         if (stored?.match && stored.html) {
           const base = `${window.location.origin}/api/preview-assets/${stored.token}`;
           if (stored.assetReport?.missingCount) console.warn(`The stored preview refers to ${stored.assetReport.missingCount} picture(s) that are not in the project, for example ${stored.assetReport.missing.slice(0, 3).join(', ')}.`);
-          const html = withAssetRetry(stored.html.split(ASSET_BASE_PLACEHOLDER).join(base));
+          const html = withAudioChoice(withAssetRetry(stored.html.split(ASSET_BASE_PLACEHOLDER).join(base)), audioKey);
           setPreview({ html, url: '', precompiled: true, fingerprint, validationKey, buildId });
           return html;
         }
@@ -112,7 +116,7 @@ export function usePreview({ validation, files: currentFiles, previewKey = 0, pr
     try {
       // Binary assets are not held in the editor (contentOmitted); point the local compile at the asset server instead.
       const token = files.some((file) => file?.contentOmitted) ? useProjectStore.getState().currentProject?.previewAssetToken : null;
-      const html = withAssetRetry(buildPreviewHTML(files, [], token ? { assetBase: `${window.location.origin}/api/preview-assets/${token}` } : {}));
+      const html = withAudioChoice(withAssetRetry(buildPreviewHTML(withBackgroundAudio(files), [], token ? { assetBase: `${window.location.origin}/api/preview-assets/${token}` } : {})), audioKey);
       setPreview({ html, url: '', fingerprint, validationKey, buildId });
       return html;
     } catch (err) {

@@ -81,6 +81,7 @@ async function enhanceForSearch(files, { baseUrl, sourceFiles = [], log = () => 
     server = served.server;
     browser = await launchChromium({ browserType: chromium });
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+    await context.addInitScript(() => { window.__veaveAudioQuiet = true; }); // Veave's own look at the page: the visitor's audio choice (backgroundAudio) must not cover it or end up in it
     // Only the local copy of the site is fetched; external images/fonts/scripts are skipped (the HTML keeps their URLs).
     await context.route('**/*', (route) => (route.request().url().startsWith(served.origin) || route.request().url().startsWith('data:') ? route.continue() : route.abort()));
     const deadline = Date.now() + timeoutMs;
@@ -94,7 +95,13 @@ async function enhanceForSearch(files, { baseUrl, sourceFiles = [], log = () => 
         await page.waitForTimeout(400);
         const textLength = await page.evaluate(() => (document.getElementById('root')?.innerText || '').trim().length);
         if (textLength < 40) { log(`SEO: ${route} rendered almost no text; left as client-rendered.`, 'warn'); continue; }
-        const html = `<!DOCTYPE html>\n${await page.evaluate(() => document.documentElement.outerHTML)}`;
+        // React sets "muted" only as a property, so it is lost in the saved HTML; a visitor's browser would then start an autoplaying video
+        // WITH sound before any script of the page has run. Written as the attribute (defaultMuted), every background video starts silent;
+        // one the owner chose "with audio" for is unmuted by the page after the visitor's first click (backgroundAudio).
+        const html = `<!DOCTYPE html>\n${await page.evaluate(() => {
+          document.querySelectorAll('video').forEach((video) => { if (video.autoplay || video.muted) video.setAttribute('muted', ''); });
+          return document.documentElement.outerHTML;
+        })}`;
         const filePath = route === '/' ? 'index.html' : `${route.replace(/^\//, '')}/index.html`;
         out.set(filePath, { path: filePath, buffer: Buffer.from(html, 'utf8') });
         done += 1;

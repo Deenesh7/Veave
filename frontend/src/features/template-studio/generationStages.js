@@ -87,7 +87,7 @@ export function wordingOf(job, { focusName = '' } = {}) {
   if (status === 'completed') {
     const partial = Boolean(job?.outcome) && job.outcome.state && job.outcome.state !== 'COMPLETED';
     return partial
-      ? { title: `Your ${target} is updated`, description: 'The update was applied, but some of what you asked for needs your review (see below).' }
+      ? { title: `Your ${target} is updated`, description: 'The update was applied, but some of what you asked for could not be done (see below).' }
       : { title: `Your ${target} is ready!`, description: 'Your updated content has been generated and successfully applied.' };
   }
   if (status === 'failed') return { title: "We couldn't complete the update.", description: 'Your previous page is unchanged.' };

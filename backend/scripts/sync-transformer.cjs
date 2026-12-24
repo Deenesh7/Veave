@@ -11,3 +11,19 @@ if (fs.existsSync(src)) {
     console.log('Synced codeTransformer.mjs from frontend');
   }
 }
+
+// The other way round: the visitor's audio choice is kept in the backend, and the frontend, which compiles previews in the browser, gets a copy.
+const audio = path.resolve(__dirname, '../src/services/project/backgroundAudio');
+const audioDest = path.resolve(__dirname, '../../frontend/src/utils/backgroundAudio.js');
+if (fs.existsSync(path.dirname(audioDest))) {
+  const copy = `// Written by backend/scripts/sync-transformer.cjs from backend/src/services/project/backgroundAudio. Do not edit it here.
+const RUNTIME = ${JSON.stringify(fs.readFileSync(path.join(audio, 'runtime.js'), 'utf8'))};
+
+${fs.readFileSync(path.join(audio, 'core.js'), 'utf8').replace('module.exports = (RUNTIME) =>', 'const create = (RUNTIME) =>')}
+export const { withBackgroundAudio } = create(RUNTIME);
+`;
+  if (!fs.existsSync(audioDest) || fs.readFileSync(audioDest, 'utf8') !== copy) {
+    fs.writeFileSync(audioDest, copy);
+    console.log('Synced backgroundAudio.js to frontend');
+  }
+}

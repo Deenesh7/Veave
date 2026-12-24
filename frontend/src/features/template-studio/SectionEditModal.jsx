@@ -8,6 +8,8 @@ import { useVisualEditorStore } from '../visual-editor/visualEditorStore';
 import SectionInspector, { ElementActions } from './SectionInspector';
 import VoiceInputButton from './VoiceInputButton';
 import { buildSectionDocument } from './sectionDocument';
+import { describeSectionChanges, withTypedTexts } from './sectionChanges';
+import VersionChanges from './VersionChanges';
 import { sectionOutline, sectionItems } from './sectionOutline';
 import TextToolbar, { ImageToolbar } from './TextToolbar';
 import { GridGuide, GridMenu, DEFAULT_GRID, snapOf } from './SectionGuides';
@@ -20,6 +22,7 @@ import { useImageSrc } from './imageUtils';
 import { openFrameChannel } from '../../utils/frameSecurity';
 import { SECTION_EDITOR_MESSAGES } from './frameMessages';
 import ImageChangeModal, { pathInCode } from './ImageChangeModal';
+import VideoSoundAsk from './VideoSoundAsk';
 import SectionLayoutModal from './SectionLayoutModal';
 import Dropdown from './Dropdown';
 import { desktopFit, DESKTOP_WIDTH, MAX_SECTION_HEIGHT } from './sectionFit';
@@ -131,14 +134,14 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const [imageEdit, setImageEdit] = useState(null);   // a picture of this section opened with its image button
   const [bgPicker, setBgPicker] = useState(false);     // choosing a picture or video to play behind this section
   const [bgSaved, setBgSaved] = useState([]);           // the backgrounds this section has in the website now
-  const [bgPending, setBgPending] = useState(null);     // a new list of backgrounds waiting for Save (null: unchanged)
-  const bgItems = bgPending ?? bgSaved;                 // the backgrounds shown (several play one after the other)
+  const [bgPending, setBgPending] = useState(null);     // a just chosen list, drawn over the open section until the section is read again from the website (null: none)
+  const bgItems = bgPending ?? bgSaved;
+  const [soundAsk, setSoundAsk] = useState(null);       // a YouTube link typed in the bar: with sound or without, asked first                 // the backgrounds shown (several play one after the other)
   const [elementLinks, setElementLinks] = useState([]);   // links put on whole elements (picture, icon, button, card…), waiting for Save: [{ elementId, ref, url, newTab }]
   const [links, setLinks] = useState([]);               // links added or removed on the canvas, waiting for Save: [{ id, part, url, remove, old, source }]
   const [bgBusy, setBgBusy] = useState(false);
-  const [bgIndex, setBgIndex] = useState(0);            // which of the waiting backgrounds the preview shows
-  const [bgVideo, setBgVideo] = useState('');           // the waiting video's own file: played behind the (see-through) frame
-  const [bgFailed, setBgFailed] = useState(false);      // the file could not be read, so the preview cannot show it
+  const [bgVideo, setBgVideo] = useState('');           // the chosen video's own file: played behind the (see-through) frame until then
+  const bgExpected = useRef(null);                      // the backgrounds just saved: the section is read again once the website shows them
   const bgTurn = useRef(0);                             // only the newest preview counts (a video can take a while to load)
   useEffect(() => () => { if (bgVideo) URL.revokeObjectURL(bgVideo); }, [bgVideo]);
   const [reloading, setReloading] = useState(0);       // bumped after a picture was swapped: the section is read again from the rebuilt website
@@ -146,6 +149,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const pressRef = useRef(null);                      // pressing a button of the section: set below, called by the frame's messages
   const [fresh, setFresh] = useState(null);         // the section as it is after the AI changed it: { html, head, htmlClass, bodyClass }
   const [updated, setUpdated] = useState(false);
+  const beforeAi = useRef(null);                    // the section as it was when the AI started: { html, byHand }
   const [refreshing, setRefreshing] = useState(false); // the section is being read again after a copy, move, delete or picture change
   const [log, setLog] = useState({ items: [], at: 0, savedAt: 0 });  // style and attribute changes made in this window: undo/redo position and how many of them are already in the source
   const [history, setHistory] = useState({ past: [], future: [] }); // saved structural edits (move, copy, delete, add): their revision numbers, for undo and redo
@@ -199,10 +203,10 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const title = match?.item?.name || payload.name || 'This section';
 
   // The sandboxed section frame cannot start YouTube, so the pop-up plays it itself, behind the (see-through) frame.
-  const bgShown = bgPending ? bgPending[bgIndex] || null : null;
+  const bgShown = bgPending?.[0] || null;
   const youtubeId = (bgPending ? (bgShown?.kind === 'youtube' ? bgShown : null) : bgItems.find((item) => item.kind === 'youtube'))?.youtubeId || '';
   const shadeOf = (item) => YOUTUBE_OVERLAYS.find((entry) => entry.value === (item?.overlay || 'dark'))?.color || '';
-  // The page itself is only rebuilt for a background that is already saved; a waiting one is drawn into the open page (see previewBackground).
+  // The page itself is only rebuilt for a background that is already saved; a just chosen one is drawn into the open page (see drawBackground).
   const savedYoutubeId = bgSaved.find((item) => item.kind === 'youtube')?.youtubeId || '';
   const doc = useMemo(() => buildSectionDocument(current, { youtube: Boolean(savedYoutubeId) }), [current, savedYoutubeId]);
 
@@ -291,10 +295,20 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       for (let attempt = 0; attempt < 16 && !stop; attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 900 : 700));
         const got = await read();
-        if (got) { found = got; if (squash(got.html) !== before) break; }
+        // With texts typed by hand the page is saved twice: the first answer can be the page with only those in it.
+        if (got) { found = got; if (squash(got.html) !== before && (!beforeAi.current || describeSectionChanges(beforeAi.current.html, got.html).length)) break; }
       }
       if (stop) return;
-      if (found) { setFresh({ html: found.html, head: found.head || payload.head, htmlClass: found.htmlClass ?? payload.htmlClass, bodyClass: found.bodyClass ?? payload.bodyClass }); setReady(false); setEdits([]); setPrompt(''); setUpdated(true); }
+      if (found) { setFresh({ html: found.html, head: found.head || payload.head, htmlClass: found.htmlClass ?? payload.htmlClass, bodyClass: found.bodyClass ?? payload.bodyClass }); if (found.html !== current.html || (found.head && found.head !== current.head)) setReady(false); /* the same page is not loaded again, so it stays ready */ setEdits([]); setPrompt(''); setUpdated(true); }
+      const from = beforeAi.current;
+      beforeAi.current = null;
+      if (found && from && job.result?.revision) {
+        // The change is kept as it is. What is different is written down with its version, for the Version history.
+        const outcome = job.outcome?.state && job.outcome.state !== 'COMPLETED' ? [job.outcome.summary] : [];
+        const notes = [...new Set([...outcome, ...(job.result.notices || []), ...(from.byHand ? ['Changes made by hand just before are included in this list.'] : [])].map((note) => String(note || '').trim()).filter(Boolean))];
+        templateSiteService.describeRevision(activeSiteId, activePageId, job.result.revision, { changes: describeSectionChanges(from.html, found.html), notes })
+          .then(() => useTemplateStudioStore.getState().loadRevisions?.(activePageId)).catch(() => { /* the version itself is saved; only its list is missing */ });
+      } else if (!found) setProblems([{ text: title, reason: 'The change is saved, but the section could not be read again to show it. Close this window and open the section again.' }]);
       setApplying(false);
     })();
     return () => { stop = true; };
@@ -317,16 +331,18 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       for (let attempt = 0; attempt < 40 && !stop; attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 900 : 700));
         const got = await read();
-        if (got && squash(got.html) !== before) { setFresh({ html: got.html, head: got.head || payload.head, htmlClass: got.htmlClass ?? payload.htmlClass, bodyClass: got.bodyClass ?? payload.bodyClass }); setReady(false); setEdits([]); break; }
+        // After a new background: the page that shows it (texts saved just before make the page rebuild twice); after a while any newer one.
+        const awaited = bgExpected.current && attempt < 14 && !bgExpected.current.every((item) => got?.html.includes(encodeURIComponent(String(item.path || item.youtubeId).replace(/^\/+/, ''))));
+        if (got && !awaited && squash(got.html) !== before) { setFresh({ html: got.html, head: got.head || payload.head, htmlClass: got.htmlClass ?? payload.htmlClass, bodyClass: got.bodyClass ?? payload.bodyClass }); setReady(false); setEdits([]); break; }
       }
-      if (!stop) setRefreshing(false);
+      if (!stop) { bgExpected.current = null; setRefreshing(false); }
     })();
     return () => { stop = true; };
   }, [reloading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Closing with changes that were not saved asks first, so nothing typed or styled is lost by accident.
   const [discardAsk, setDiscardAsk] = useState(false);
-  const dirty = edits.some((item) => item.next !== item.old) || log.at !== log.savedAt || deletes.length > 0 || inserts.length > 0 || queuedMoves.length > 0 || links.length > 0 || elementLinks.length > 0 || bgPending !== null;
+  const dirty = edits.some((item) => item.next !== item.old) || log.at !== log.savedAt || deletes.length > 0 || inserts.length > 0 || queuedMoves.length > 0 || links.length > 0 || elementLinks.length > 0;
   // Opens another section of the page in this same window (the page behind is covered, so it cannot be clicked).
   const [switching, setSwitching] = useState(false);
   const switchTo = (at) => {
@@ -450,7 +466,9 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       return found ? (list.find((item) => item.id === found.id) || { id: found.id, name: found.name }) : null;
     } catch { return null; }
   };
-  useEffect(() => { if (ready && bgPending !== null) previewBackground(bgPending, bgIndex); }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setReady(false); }, [savedYoutubeId]); // the page is rebuilt for it, so what is drawn over it is drawn again
+  useEffect(() => { setBgPending(null); setBgVideo(''); }, [fresh]); // the section as the website has it now shows its own background
+  useEffect(() => { if (ready && bgPending !== null) drawBackground(bgPending); }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
   const [located, setLocated] = useState(null);
   useEffect(() => { if (match?.item) return undefined; let stop = false; findItem().then((item) => { if (!stop) setLocated(item); }); return () => { stop = true; }; }, [match?.item, payload.html]); // eslint-disable-line react-hooks/exhaustive-deps
   const sectionId = match?.item?.id || located?.id;
@@ -460,9 +478,6 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     useTemplateStudioStore.getState().getSectionBackground(sectionId).then((items) => {
       if (stop) return;
       setBgSaved(items);
-      // A background chosen outside this window (a video for a picture of the page): it is shown here first and saved with Save.
-      const draft = useTemplateStudioStore.getState().takeBackgroundDraft(sectionId);
-      if (draft) applyBackgrounds((Array.isArray(draft) ? draft : [draft]).map(toItem));
     });
     return () => { stop = true; };
   }, [sectionId, reloading]);
@@ -473,58 +488,81 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     const entry = images.find((image) => image.path === item.path || `/${image.path}` === item.path || image.path === `/${item.path}`);
     return entry ? { ...entry, kind: item.kind === 'video' ? 'video' : entry.kind } : { ...item, id: null, name: String(item.path || '').split('/').pop() };
   };
-  const sameMedia = (x, y) => (x.kind === 'youtube' ? y.kind === 'youtube' && x.youtubeId === y.youtubeId : x.kind !== 'youtube' && x.path === y.path);
-  const toItem = (media) => (media.kind === 'youtube' ? { kind: 'youtube', youtubeId: media.youtubeId, overlay: media.overlay || 'dark' } : { kind: media.kind === 'video' ? 'video' : 'image', path: media.path, overlay: media.overlay || 'dark', name: media.name, id: media.id, version: media.version });
-  // The list of backgrounds is shown at once and written into the website with Save (no AI). An empty list takes the background away.
-  const applyBackgrounds = async (list) => {
+  const toItem = (media) => (media.kind === 'youtube' ? { kind: 'youtube', youtubeId: media.youtubeId, overlay: media.overlay || 'dark', sound: media.sound === true } : { kind: media.kind === 'video' ? 'video' : 'image', ...(media.kind === 'video' ? { sound: media.sound === true } : {}), path: media.path, overlay: media.overlay || 'dark', name: media.name, id: media.id, version: media.version });
+  // The list of backgrounds is shown at once and saved into the website straight away (no AI). An empty list takes the background away.
+  // It changes the code around the section, so changes waiting in this window are saved with it (as for a copy or a move).
+  const applyBackgrounds = async (list, done, acceptShared = false) => {
+    if (busyAny || bgBusy) return;
     setBgBusy(true);
+    setWorking(true);
     setProblems([]);
     setBgPending(list);
-    await previewBackground(list);
     viewport.current?.scrollTo?.({ top: 0, behavior: 'smooth' });
-    setBgBusy(false);
+    const drawn = drawBackground(list);
+    const fail = (items) => { dropBackground(); setProblems(items); };
+    try {
+      const item = await findItem();
+      if (!item) { fail([{ text: 'Background', reason: 'This section could not be found in the page, so the background was not saved. Close this window and open the section again.' }]); return; }
+      const waiting = await persistManual({ acceptShared });
+      if (waiting.shared) { dropBackground(); setSharedAsk({ files: waiting.shared, retry: () => applyBackgrounds(list, done, retryFlag(waiting.shared)) }); return; }
+      if (waiting.failed.length) { fail([...waiting.failed, { text: 'Background', reason: 'It was not saved, because the change above could not be saved first.' }]); return; }
+      const result = await useTemplateStudioStore.getState().setSectionBackground(item.id, list.length ? list : null);
+      if (!result.ok) { fail([{ text: 'Background', reason: result.error }]); return; }
+      await drawn;
+      if (result.changed === false && !waiting.opsSaved && !waiting.saved.length) { dropBackground(); flash('info', 'The section already has this background.'); return; }
+      revisionRef.current = null; // the section's own wrapper changed the code: the next selection reads the new baseline
+      bgExpected.current = list;
+      setBgSaved(list);
+      startKey.current = useTemplateStudioStore.getState().previewKey;
+      setRefreshing(true);
+      setReloading((n) => n + 1);
+      setUpdated(true);
+      flash('success', done);
+    } catch (error) {
+      fail([{ text: 'Background', ...reason(error, 'The background could not be saved.') }]);
+    } finally {
+      setBgBusy(false);
+      setWorking(false);
+    }
   };
-  // A waiting background is drawn behind the open section (the section itself is not rebuilt, so nothing else waiting is lost).
-  const previewBackground = async (list, index = 0) => {
+  // A chosen background is drawn behind the open section, so it is seen before the website has rebuilt. If its file cannot be read here
+  // nothing is drawn: the section shows it as soon as it is read again.
+  const drawBackground = async (list) => {
     const turn = (bgTurn.current += 1);
-    const item = list[index];
-    setBgIndex(index);
+    const item = list[0];
     setBgVideo('');
-    setBgFailed(false);
     if (!item || item.kind === 'youtube') { post({ type: 'studio-bg-preview', hideSaved: true, through: Boolean(item) }); return; }
     const known = images.find((image) => image.id === item.id || image.path === item.path || `/${image.path}` === item.path);
     const entry = known ? { ...known, version: item.version || known.version } : item;
     let shown = '';
     if (entry.id && item.kind === 'video') {
-      try { shown = URL.createObjectURL((await templateSiteService.getImageFile(activeSiteId, entry.id)).data); } catch { /* said in the preview bar */ }
+      try { shown = URL.createObjectURL((await templateSiteService.getImageFile(activeSiteId, entry.id)).data); } catch { /* shown once the section is read again */ }
     } else if (entry.id) shown = await shownLibraryImage(entry, '');
     if (turn !== bgTurn.current) { if (item.kind === 'video' && shown) URL.revokeObjectURL(shown); return; }
-    setBgFailed(!shown);
+    if (!shown) return;
     if (item.kind === 'video') setBgVideo(shown);
-    post({ type: 'studio-bg-preview', hideSaved: true, through: item.kind === 'video' && Boolean(shown), url: item.kind === 'video' ? '' : shown, shade: shadeOf(item) });
+    post({ type: 'studio-bg-preview', hideSaved: true, through: item.kind === 'video', url: item.kind === 'video' ? '' : shown, shade: shadeOf(item) });
   };
-  // The preview is thrown away: the section shows the background it has in the website again.
+  // It could not be saved: the section shows the background it has in the website again.
   const dropBackground = () => {
     bgTurn.current += 1;
     setBgPending(null);
-    setBgIndex(0);
     setBgVideo('');
-    setBgFailed(false);
     post({ type: 'studio-bg-preview', hideSaved: false });
   };
-  // A chosen background (picture, uploaded video or YouTube link, one or several) is added to the ones the section already has and put behind it at once; it never goes through the instruction bar.
+  // A chosen background (picture, uploaded video or YouTube link) takes the place of the one the section has. Several chosen together play
+  // one after the other. It never goes through the instruction bar.
   const chooseBackground = async (media) => {
-    if (!media || saving || applying || running || bgBusy) return;
-    const picked = (Array.isArray(media) ? media : [media]).map(toItem);
-    const overlay = picked[0].overlay;
-    const kept = bgItems.filter((old) => !picked.some((item) => sameMedia(old, item))).map((old) => ({ ...old, overlay }));
-    await applyBackgrounds([...kept, ...picked].slice(0, 8), picked.length > 1 || kept.length ? 'The backgrounds were applied. They play one after the other.' : 'The background was applied to this section.');
+    if (!media) return;
+    const picked = (Array.isArray(media) ? media : [media]).map(toItem).slice(0, 1); // a section has one background
+    if (!picked.length) return;
+    await applyBackgrounds(picked, bgItems.length ? 'The new background was saved in place of the old one.' : 'The background was saved.');
   };
   const removeBackground = (index) => applyBackgrounds(bgItems.filter((_, i) => i !== index), bgItems.length > 1 ? 'The background was removed.' : 'The background was removed from this section.');
   const changePrompt = (value) => {
     const found = youtubeIn(value);
     if (!found) { setPrompt(value); return; }
-    chooseBackground({ kind: 'youtube', id: `youtube:${found.id}`, youtubeId: found.id, url: found.raw, name: 'YouTube video', overlay: 'dark' });
+    setSoundAsk({ resolve: (sound) => { setSoundAsk(null); if (sound !== null) chooseBackground({ kind: 'youtube', id: `youtube:${found.id}`, youtubeId: found.id, url: found.raw, name: 'YouTube video', overlay: 'dark', sound }); } });
     setPrompt(value.replace(found.raw, '').replace(/\s{2,}/g, ' ').trimStart());
   };
 
@@ -535,7 +573,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const latest = useRef({});
   latest.current = { changed, links, elementOps, deletes, inserts, queuedMoves, elementLinks, log };
   const busyAny = saving || applying || running || working || refreshing;
-  const canSave = !saving && !applying && !running && !working && !refreshing && !busy.regenerate && (changed.length > 0 || elementOps.length > 0 || links.length > 0 || bgPending !== null || prompt.trim().length > 0 || chosenPhotos.length > 0);
+  const canSave = !saving && !applying && !running && !working && !refreshing && !busy.regenerate && (changed.length > 0 || elementOps.length > 0 || links.length > 0 || prompt.trim().length > 0 || chosenPhotos.length > 0);
 
   const formatProblemError = (error) => {
     const errData = error?.response?.data?.error;
@@ -649,19 +687,6 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
     useVisualEditorStore.setState((state) => (state.selectedElement && state.selectedElement.elementId === target.elementId ? { selectedElement: { ...state.selectedElement, attributes: { ...state.selectedElement.attributes, href: remove ? '' : url, linkNewTab: newTab } } } : {}));
     flash('success', remove ? 'The link will be removed when you press Save.' : 'The link will be saved when you press Save.');
     return true;
-  };
-  // A waiting background is written into the website with everything else.
-  const persistBackground = async () => {
-    if (bgPending === null) return [];
-    const item = await findItem();
-    if (!item) return [{ text: 'Background', reason: 'This section could not be found in the page. Close this window and open the section again.' }];
-    const result = await useTemplateStudioStore.getState().setSectionBackground(item.id, bgPending.length ? bgPending : null);
-    if (!result.ok) return [{ text: 'Background', reason: result.error }];
-    setBgSaved(bgPending);
-    setBgPending(null);
-    setBgVideo('');
-    revisionRef.current = null; // the section's own wrapper changed the code: the next selection reads the new baseline
-    return [];
   };
   const reason = (error, fallback) => ({ ...formatProblemError(error), reason: serverReason(error, fallback) });
 
@@ -823,9 +848,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
         }
       }
     }
-    // A background is written last, by its own request; it stays waiting when that fails.
-    if (withOps && !failed.length && !shared) failed.push(...await persistBackground());
-    return { saved, failed, opsSaved: opsSaved + (withOps && bgPending !== null && !failed.length ? 1 : 0), shared };
+    return { saved, failed, opsSaved, shared };
   };
 
   // Copy, move and delete change the structure of the code, so they are saved at once (together with whatever was changed before) and
@@ -1036,7 +1059,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   useEffect(() => { if (ready) toFrame({ type: 'sec-fill', height: frameHeight }); }, [ready, frameHeight, doc]);
   // The side panel opens only with its button: opening it on a click would narrow the canvas, the section would reflow under the
   // pointer, and the next drag would grab a different element than the one that was clicked.
-  const saveState = saving || working || applying || refreshing ? 'saving' : problems.length ? 'failed' : (elementOps.length || changed.length || links.length || bgPending !== null || prompt.trim() || chosenPhotos.length ? 'unsaved' : 'saved');
+  const saveState = saving || working || applying || refreshing ? 'saving' : problems.length ? 'failed' : (elementOps.length || changed.length || links.length || prompt.trim() || chosenPhotos.length ? 'unsaved' : 'saved');
 
   // What the owner changed by hand in this window, in words, for the AI: it must keep all of it (it is written just before the AI runs).
   const manualSummary = () => {
@@ -1052,7 +1075,6 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       else if (['reorder', 'moveTo', 'move', 'duplicate'].includes(op.op)) lines.push(`${where(op.ref)} ${op.op === 'duplicate' ? 'copied' : 'moved'}`);
     });
     draft.links.forEach((link) => lines.push(`the words "${(link.part || link.old || '').slice(0, 40)}" ${link.remove ? 'unlinked' : `linked to ${link.url}`}`));
-    if (bgPending !== null) lines.push(bgPending.length ? `the section background set (${bgPending.length} item${bgPending.length === 1 ? '' : 's'})` : 'the section background removed');
     return lines.length ? `${lines.slice(0, 14).map((line) => `- ${line}`).join('\n')}${lines.length > 14 ? `\n- …and ${lines.length - 14} more` : ''}` : '';
   };
 
@@ -1078,6 +1100,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       const context = outline ? `\n\nSECTION CONTENT (what the visitor sees in this section right now, with the typed changes applied; for reference, change only what the instruction asks):\n${outline}` : '';
       const instruction = `${head}${context}`.slice(0, MAX_TEXT);
       startKey.current = useTemplateStudioStore.getState().previewKey;
+      beforeAi.current = { html: withTypedTexts(current.html, saved), byHand: opsSaved > 0 };
       // A video plays behind the section it is given to; a picture is placed in it.
       const photoEntries = chosenPhotos.map((image) => (image.kind === 'video'
         ? { path: image.path, placement: 'background', note: `Play this video as the background of the section "${String(title).replace(/"/g, "'")}" (only that section)` }
@@ -1175,7 +1198,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const versionEntries = (pageRevisions || []).filter((revision) => revision.section && (revision.section.name ? sameName(revision.section.name) : match && revision.section.number === match.number));
   const versionsLoaded = !revisionsLoading;
   const [restoringKey, setRestoringKey] = useState(null);
-  const hasPending = changed.length > 0 || elementOps.length > 0 || links.length > 0 || bgPending !== null;
+  const hasPending = changed.length > 0 || elementOps.length > 0 || links.length > 0;
   // Brings this ONE section back as it was at an earlier version; the rest of the page is not touched, and the restore is saved as a new version.
   const restoreSectionVersion = async (entry, which) => {
     if (restoringKey || !sectionId || !activeSiteId || !activePageId) return;
@@ -1231,6 +1254,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
               <li key={entry.number} className={`border-b ${line} px-4 py-2.5`}>
                 <span className="flex items-center gap-1.5"><span className={`line-clamp-2 text-xs font-medium ${ink}`}>{entry.instruction || `Change ${entry.number}`}</span>{entry.current ? <span className="shrink-0 rounded bg-[#5E7B5F] px-1.5 py-0.5 text-[9px] font-medium text-white">Current</span> : null}</span>
                 <span className={`mt-0.5 block text-[11px] ${muted}`}>{entry.createdAt ? new Date(entry.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : ''}</span>
+                <VersionChanges changes={entry.changes} notes={entry.changeNotes} />
                 {entry.current ? null : restoreButton(entry, 'after', 'Go back to this version')}
               </li>
             ))}
@@ -1301,14 +1325,6 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
 
         <div className="relative flex min-h-0 flex-1 flex-col md:flex-row">
         <div ref={viewport} style={{ scrollbarGutter: 'stable' }} className={`min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-[#F4F4F2] px-4 py-4`}>
-          {bgPending !== null ? (
-            <div role="status" className={`sticky top-0 z-30 mx-auto mb-3 flex max-w-[1180px] flex-wrap items-center gap-2 rounded-lg border ${line} bg-[#FBF9F4] px-3 py-2 text-xs shadow ${ink}`}>
-              <span className="min-w-0 flex-1"><b>Background preview.</b> {bgBusy ? 'Loading…' : bgFailed ? 'This file could not be shown here. You can still save it, or choose another one.' : bgPending.length ? 'This is how it will look. It is not on your website until you press Save.' : 'The background is removed here. It stays on your website until you press Save.'}</span>
-              {bgPending.length > 1 ? <button type="button" disabled={saving || bgBusy} onClick={() => previewBackground(bgPending, (bgIndex + 1) % bgPending.length)} className="rounded-md border border-[#E2DCCF] bg-white px-2 py-1 font-medium hover:bg-[#EFEBE1] disabled:opacity-50">Showing {bgIndex + 1} of {bgPending.length} · Next</button> : null}
-              <GhostButton disabled={busyAny} onClick={dropBackground}>{bgPending.length ? "Don't use it" : 'Keep the background'}</GhostButton>
-              <PrimaryButton disabled={!canSave || bgBusy} onClick={() => save()}>Save</PrimaryButton>
-            </div>
-          ) : null}
           <div ref={outerBox} style={{ height: fitScale < 1 ? Math.ceil(frameHeight * fitScale) : undefined, maxWidth: device === 'desktop' ? 1180 : undefined, margin: '0 auto' }}>
           <div className="mx-auto rounded-lg bg-white shadow-[0_8px_30px_rgba(0,0,0,0.10)] ring-1 ring-black/5 transition-[max-width]" style={{ maxWidth: device === 'tablet' ? 768 : device === 'mobile' ? 390 : undefined, width: device === 'desktop' ? layoutW : undefined, marginLeft: device === 'desktop' && cw > 0 ? Math.max(0, (cw - layoutW * fitScale) / 2) : undefined, transform: fitScale < 1 || device === 'desktop' ? `scale(${fitScale})` : undefined, transformOrigin: device === 'desktop' ? 'top left' : 'top center' }}>
             <div className="relative">
@@ -1322,7 +1338,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
               ) : null}
               {bgVideo ? (
                 <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden bg-[#2B2823]">
-                  <video key={bgVideo} src={bgVideo} autoPlay muted loop playsInline className="h-full w-full object-cover" onError={() => { setBgVideo(''); setBgFailed(true); }} />
+                  <video key={bgVideo} src={bgVideo} autoPlay muted loop playsInline className="h-full w-full object-cover" onError={() => setBgVideo('')} />
                   {shadeOf(bgShown) ? <span className="absolute inset-0" style={{ background: shadeOf(bgShown) }} /> : null}
                 </div>
               ) : null}
@@ -1431,6 +1447,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       {imageEdit ? <ImageChangeModal key={`${imageEdit.src}|${imageEdit.alt}`} target={imageEdit} zClass="z-[90]" onClose={() => setImageEdit(null)} onDone={() => setReloading((n) => n + 1)} onVideo={(media) => chooseBackground(media || null)} /> : null}
       {swapPicker ? <ImageChangeModal key="swap" target={{ src: selected?.attributes?.src || '', width: selected?.imageInfo?.width || 0, height: selected?.imageInfo?.height || 0 }} title="Replace this picture" zClass="z-[90]" onClose={() => setSwapPicker(false)} onChoose={(image) => swapTo(image)} onVideo={(media) => chooseBackground(media || null)} /> : null}
       {insertPicker ? <ImageChangeModal key="ins" target={{ src: '' }} multiple zClass="z-[90]" onVideo={(media) => chooseBackground(media || null)} onClose={() => setInsertPicker(false)} onChooseMany={async (images) => { insertMany(await Promise.all(images.map(async (image) => { const path = codePathOfImage(image); return { kind: 'image', src: path, alt: image.alt || image.name || '', shown: await shownLibraryImage(image, path) }; }))); }} /> : null}
+      <VideoSoundAsk ask={soundAsk} zClass="z-[100]" />
       {bgPicker ? <ImageChangeModal key="bg" target={{ src: '' }} mode="background" zClass="z-[90]" onClose={() => setBgPicker(false)} onPick={(media) => chooseBackground(media || null)} /> : null}
     </div>,
     document.body

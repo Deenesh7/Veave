@@ -11,11 +11,13 @@ const ASSET_BASE_PLACEHOLDER = '__VEAVE_ASSET_BASE__';
 const MAX_HTML_BYTES = 12 * 1024 * 1024; // stays well under MongoDB's 16 MB document limit
 const SCHEDULE_DELAY_MS = 1500;
 
-// Changing the transformer must invalidate documents it already compiled (they may contain its old bugs).
+const { withBackgroundAudio, VERSION: AUDIO_VERSION } = require('../project/backgroundAudio');
+
+// Changing the transformer (or the audio choice added to a website) must invalidate documents it already compiled (they may contain its old bugs).
 const COMPILER_VERSION = (() => {
   try {
     const { transformerPath } = require('./frontendAssets');
-    return createHash('sha1').update(require('node:fs').readFileSync(transformerPath)).digest('hex').slice(0, 16);
+    return createHash('sha1').update(require('node:fs').readFileSync(transformerPath)).update(AUDIO_VERSION).digest('hex').slice(0, 16);
   } catch { return 'unknown'; }
 })();
 
@@ -60,7 +62,7 @@ function previewSourceHash(files = []) {
 
 function runCompileWorker(files, options) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(path.join(__dirname, 'compileWorker.js'), { workerData: { files, options }, execArgv: ['--no-warnings'] });
+    const worker = new Worker(path.join(__dirname, 'compileWorker.js'), { workerData: { files: withBackgroundAudio(files), options }, execArgv: ['--no-warnings'] });
     let settled = false;
     worker.once('message', (message) => {
       settled = true;

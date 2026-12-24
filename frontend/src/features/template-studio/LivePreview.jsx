@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Monitor, Tablet, Smartphone, RefreshCw } from 'lucide-react';
 import { templateSiteService, apiMessage } from '../../services/templateSiteService';
 import { ASSET_BASE_PLACEHOLDER } from '../../services/previewService';
+import { quietPreview } from '../../utils/previewAudio';
 import { Skeleton, ErrorNote, IconButton, Spinner, ink, muted, line } from './ui';
 
 const DEVICES = [
@@ -39,7 +40,7 @@ export default function LivePreview({ template, pages = [], theme, onTheme }) {
     templateSiteService.templateSiteHtml(template.id, template.version)
       .then((res) => {
         if (!alive) return;
-        const html = res.data.html.split(ASSET_BASE_PLACEHOLDER).join(`${window.location.origin}/api/templates/${encodeURIComponent(template.id)}/assets`);
+        const html = quietPreview(res.data.html.split(ASSET_BASE_PLACEHOLDER).join(`${window.location.origin}/api/templates/${encodeURIComponent(template.id)}/assets`));
         cache.set(key, html);
         setState({ status: 'ready', html, error: null });
       })

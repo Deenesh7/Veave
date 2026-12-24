@@ -1,13 +1,15 @@
 import React, { useMemo } from 'react';
 import { previewSandbox } from '../../utils/frameSecurity';
 import { buildPreviewHTML } from '../../utils/codeTransformer';
+import { withBackgroundAudio } from '../../utils/backgroundAudio';
+import { quietPreview } from '../../utils/previewAudio';
 
 export default function ProjectPreview({ project }) {
   const previewUrl = project?.validation?.previewUrl || '';
   const previewHtml = useMemo(() => {
     if (previewUrl || !Array.isArray(project?.files) || project.files.length === 0) return '';
     try {
-      return buildPreviewHTML(project.files, project.dependencies || []);
+      return quietPreview(buildPreviewHTML(withBackgroundAudio(project.files), project.dependencies || []));
     } catch (error) {
       return '';
     }

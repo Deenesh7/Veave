@@ -12,6 +12,10 @@ const esc = (value) => String(value || '').replace(/&/g, '&amp;').replace(/"/g, 
 const LAZY = /\sloading\s*=\s*(?:"lazy"|'lazy'|lazy)(?=[\s>/])/gi;
 export const eagerImages = (html) => String(html || '').replace(/<img\b[^>]*>/gi, (tag) => tag.replace(LAZY, ' loading="eager"'));
 
+// The copy of a section loses "muted" (the browser keeps it as a state of the video, not in the markup), so a background video would play
+// with its audio here, whatever the owner chose. Every video is silent in the popup; the page preview and the website play the sound.
+const silentVideos = (html) => html.replace(/<video\b(?=[\s>])/gi, '<video muted');
+
 // Pictures that a script fills in later (data-src, data-lazy-src) have no such script in the popup: the address is put into src here.
 function fillPictures() {
   var empty = function (value) { return !value || /^data:image\/(?:gif|svg\+xml);base64,(?:R0lGODlhAQABA|PHN2ZyB)/i.test(value) || /^about:blank$/i.test(value); };
@@ -29,5 +33,5 @@ export const SECTION_FRAME_CSS = `html,body{margin:0;background:transparent;over
 export function buildSectionDocument(payload, { youtube = false } = {}) {
   return `<!doctype html><html class="${esc(payload.htmlClass)}"><head><meta charset="utf-8"><script>(${frameShimScript.toString()})();</script>${payload.head}
 <style>${SECTION_FRAME_CSS}${youtube ? 'iframe[src*="youtube"]{display:none!important}' : ''}</style></head>
-<body class="${esc(payload.bodyClass)}"><div id="studio-edit-root">${eagerImages(payload.html)}</div><script>(${fillPictures.toString()})();</script><script>(${throughShim(sectionLayoutScript.toString())})();</script><script>(${throughShim(sectionEditScript.toString())})();</script><script>(${throughShim(sectionVisualScript.toString())})();</script><script>(${throughShim(sectionResizeScript.toString())})();</script><script>(${throughShim(sectionDesignScript.toString())})();</script>${youtube ? '' : YOUTUBE_STILL_SCRIPT}</body></html>`;
+<body class="${esc(payload.bodyClass)}"><div id="studio-edit-root">${silentVideos(eagerImages(payload.html))}</div><script>(${fillPictures.toString()})();</script><script>(${throughShim(sectionLayoutScript.toString())})();</script><script>(${throughShim(sectionEditScript.toString())})();</script><script>(${throughShim(sectionVisualScript.toString())})();</script><script>(${throughShim(sectionResizeScript.toString())})();</script><script>(${throughShim(sectionDesignScript.toString())})();</script>${youtube ? '' : YOUTUBE_STILL_SCRIPT}</body></html>`;
 }

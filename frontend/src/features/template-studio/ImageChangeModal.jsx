@@ -7,6 +7,7 @@ import { validatePhotoFile, isVideoFile, matchSection, wholeSectionNote, parseYo
 import { useImageSrc } from './imageUtils';
 import CompareSlider from './CompareSlider';
 import DriveBrowser from './DriveBrowser';
+import VideoSoundAsk from './VideoSoundAsk';
 
 // The address the website names for a picture: the preview serves the site's files under /api/preview-assets/<token>/…, the code names them as /…
 export const pathInCode = (src) => {
@@ -109,16 +110,30 @@ function EnhanceStatus({ siteId, image, compare, onRetry, rejected, busy, onUse,
 /** Opened by the image button in the preview: pick a picture from the library or upload one (it is stored in the site's storage), then use it. */
 export default function ImageChangeModal({ target, onClose, mode = 'swap', onPick = null, onVideo = null, onDone = null, zClass = 'z-50', container = null, onRemove = null, onChoose = null, onChooseMany = null, title = '', multiple = false }) {
   const background = mode === 'background';
-  // Several pictures or videos can be chosen at once: for a background, and when adding pictures to a section.
-  const many = background || multiple;
+  // A video put behind the section: with sound or without, asked first. Resolves with the media marked (sound: true / false), or null when cancelled.
+  const [soundAsk, setSoundAsk] = useState(null);
+  const withSound = (media) => {
+    const list = Array.isArray(media) ? media : [media];
+    const count = list.filter((item) => item && (item.kind === 'video' || item.kind === 'youtube')).length;
+    if (!count) return Promise.resolve(media);
+    return new Promise((resolve) => setSoundAsk({ count, resolve: (sound) => {
+      setSoundAsk(null);
+      if (sound === null) { resolve(null); return; }
+      const mark = (item) => (item && (item.kind === 'video' || item.kind === 'youtube') ? { ...item, sound } : item);
+      resolve(Array.isArray(media) ? media.map(mark) : mark(media));
+    } }));
+  };
   // A video cannot replace a picture, but when the section of the picture is known it can play behind that section.
   const videoOk = background || Boolean(target.section) || Boolean(onVideo);
+  // A section has ONE background: only one picture or video can be chosen for it. Several pictures can be chosen only when adding pictures
+  // to a section (and of those, at most one video, which goes behind the section).
+  const many = multiple;
   const canYouTube = videoOk;
   const { activeSiteId: siteId, activePageId, images, imagesLoaded, loadImages, flash, pageSections, regenerate, removeImage: removeLibraryImage } = useTemplateStudioStore();
   const [chosenId, setChosenId] = useState(null);
   const [deleting, setDeleting] = useState(null);   // the library picture or video the owner is about to delete
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const [chosenIds, setChosenIds] = useState([]);       // background mode: several pictures and videos can be picked; they play one after the other
+  const [chosenIds, setChosenIds] = useState([]);       // adding pictures to a section: several pictures can be picked
   const [uploading, setUploading] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState(null);
@@ -135,7 +150,18 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
   const needle = libraryQuery.trim().toLowerCase();
   const visible = library.filter((image) => (!needle || [image.name, image.alt, image.caption, ...(image.tags || [])].some((text) => String(text || '').toLowerCase().includes(needle))) && (!unusedOnly || !(image.usedOn || []).length));
   const isChosen = (id) => (many ? chosenIds.includes(id) : chosenId === id);
-  const choose = (id) => { if (many) setChosenIds((list) => (list.includes(id) ? list.filter((item) => item !== id) : [...list, id])); else setChosenId(id); };
+  const choose = (id) => {
+    if (!many) { setChosenId(id); return; }
+    const isVideo = (key) => library.find((image) => image.id === key)?.kind === 'video';
+    // Only one video: it would be the section's background, and a section has one.
+    setChosenIds((list) => (list.includes(id) ? list.filter((item) => item !== id) : [...(isVideo(id) ? list.filter((item) => !isVideo(item)) : list), id]));
+  };
+  // Selected without being unticked (an upload or an import of a file the library already holds).
+  const select = (id) => {
+    if (!many) { setChosenId(id); return; }
+    const isVideo = (key) => library.find((image) => image.id === key)?.kind === 'video';
+    setChosenIds((list) => (list.includes(id) ? list : [...(isVideo(id) ? list.filter((item) => !isVideo(item)) : list), id]));
+  };
   const chosen = library.find((image) => image.id === chosenId) || null;
   const chosenIsVideo = chosen?.kind === 'video';
   const [prompt, setPrompt] = useState('');
@@ -170,7 +196,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
       const res = await templateSiteService.generateImage(siteId, { prompt: text, aspect });
       const photo = res.data.photo;
       await loadImages();
-      choose(photo.id);
+      select(photo.id);
       setPrompt('');
       // The new picture is in the library and selected: the owner looks at it, and can make another or choose a different one, then confirms.
       flash('success', 'The picture was made and added to your library. It is selected: press the button below to use it.');
@@ -181,6 +207,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
     }
   };
 
+  const pickUploaded = (id) => select(id);
   const uploadOne = async (file, select = true) => {
     if (!videoOk && isVideoFile(file)) { setError('A video cannot replace a picture. To play a video, open the section with its pen icon and use the Background button.'); return; }
     const problem = validatePhotoFile(file, { allowVideo: videoOk });
@@ -188,7 +215,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
     setError(null); setUploading(true);
     try {
       const res = await templateSiteService.uploadPhoto(siteId, file, { pageId: activePageId });
-      if (select) choose(res.data.photo.id);
+      if (select) pickUploaded(res.data.photo.id);
       await loadImages();
     } catch (failure) {
       setError(apiMessage(failure, 'The picture could not be uploaded.'));
@@ -299,22 +326,30 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
       return hit ? (sections.find((item) => item.id === hit.id) || { id: hit.id, name: hit.name }) : null;
     } catch { return null; }
   };
-  const putBehindSection = async (media) => {
+  const putBehindSection = async (asked) => {
+    const media = await withSound(asked);
+    if (!media) return false;
     setError(null); setApplying(true);
     const section = await findSection();
     if (!section) { setApplying(false); setError('This section could not be found in the page, so nothing was changed. Open the section with its pen icon and use Background there.'); return false; }
+    const result = await useTemplateStudioStore.getState().setSectionBackground(section.id, media);
     setApplying(false);
-    // Shown first: the section opens in the editor with the video behind it, and Save there writes it into the website.
-    onClose();
-    useTemplateStudioStore.getState().previewSectionBackground(section, media);
+    if (!result.ok) { setError(result.error); return false; }
+    flash('success', media.kind === 'youtube' ? 'The YouTube video now plays behind the section.' : 'The background was saved.');
+    onDone?.(); onClose();
     return true;
   };
 
   const applyYouTube = async () => {
     if (!youtube.ok || busy) return;
-    const media = { kind: 'youtube', id: `youtube:${youtube.id}`, youtubeId: youtube.id, url: ytUrl.trim(), name: 'YouTube video', overlay };
-    if (background) { onPick?.([media]); onClose(); return; }
-    if (onVideo) { onVideo(media); onClose(); return; }
+    const plain = { kind: 'youtube', id: `youtube:${youtube.id}`, youtubeId: youtube.id, url: ytUrl.trim(), name: 'YouTube video', overlay };
+    if (background || onVideo) {
+      const media = await withSound(plain);
+      if (!media) return;
+      if (background) onPick?.([media]); else onVideo(media);
+      onClose(); return;
+    }
+    const media = plain;
     // Opened from a picture of the page: the video goes behind the section that holds the picture, straight into the code (no AI, so it can
     // never end up on the whole page).
     await putBehindSection(media);
@@ -322,7 +357,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
 
   const apply = async ({ everywhere = false, sharedOk = false } = {}) => {
     if (background) {
-      let picked = chosenIds.map((id) => library.find((image) => image.id === id)).filter(Boolean);
+      let picked = chosen ? [chosen] : [];
       if (!picked.length || busy) return;
       if (enhance && picked.some((image) => image.kind !== 'video')) {
         setError(null); setApplying(true);
@@ -331,7 +366,9 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
         if (!alive.current) return;
         setApplying(false);
       }
-      onPick?.(picked.map((image) => ({ ...image, overlay }))); onClose(); return;
+      const marked = await withSound(picked.map((image) => ({ ...image, overlay })));
+      if (!marked) return;
+      onPick?.(marked); onClose(); return;
     }
     if (multiple) {
       const list = chosenIds.map((id) => library.find((image) => image.id === id)).filter(Boolean);
@@ -345,12 +382,15 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
         if (!alive.current) return;
         setApplying(false);
       }
+      // Asked first, so nothing is used when the question is cancelled.
+      const markedVideos = videos.length ? await withSound(videos.map((image) => ({ ...image, overlay }))) : [];
+      if (!markedVideos) return;
       if (pictures.length) { if (onChooseMany) onChooseMany(pictures); else pictures.forEach((image) => onChoose?.(image)); }
-      if (videos.length) onVideo?.(videos.map((image) => ({ ...image, overlay })));
+      if (markedVideos.length) onVideo?.(markedVideos);
       onClose(); return;
     }
     if (!chosenId || busy) return;
-    if (chosenIsVideo && onVideo) { onVideo({ ...chosen, overlay }); onClose(); return; }
+    if (chosenIsVideo && onVideo) { const media = await withSound({ ...chosen, overlay }); if (!media) return; onVideo(media); onClose(); return; }
     if (onChoose) {
       if (!chosen || chosenIsVideo) return;
       if (!enhance) { onChoose(chosen); onClose(); return; }
@@ -457,7 +497,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
           {source === 'drive' ? (
             <>
               <DriveBrowser siteId={siteId} pageId={activePageId} videoOk={videoOk} disabled={busy}
-                onImported={async (photo) => { choose(photo.id); await loadImages(); setSource('upload'); setError(null); flash('success', `${photo.kind === 'video' ? 'The video' : 'The picture'} was imported from Google Drive into your library and is selected: press the button below to use it.`); }} />
+                onImported={async (photo) => { select(photo.id); await loadImages(); setSource('upload'); setError(null); flash('success', `${photo.kind === 'video' ? 'The video' : 'The picture'} was imported from Google Drive into your library and is selected: press the button below to use it.`); }} />
               <div className="flex justify-end"><GhostButton disabled={busy} onClick={onClose}>Cancel</GhostButton></div>
             </>
           ) : null}
@@ -487,7 +527,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
               <p className={`text-[11px] ${muted}`}>The video becomes the background of the whole section: it plays muted on a loop, with no player controls, and fills the section on desktop, tablet and mobile. Your text and layout stay on top.</p>
               <div className="flex justify-end gap-2">
                 <GhostButton disabled={busy} onClick={onClose}>Cancel</GhostButton>
-                <PrimaryButton disabled={!youtube.ok || busy} onClick={applyYouTube}>{applying ? <Spinner className="h-4 w-4" /> : null}Preview background</PrimaryButton>
+                <PrimaryButton disabled={!youtube.ok || busy} onClick={applyYouTube}>{applying ? <Spinner className="h-4 w-4" /> : null}Use as background</PrimaryButton>
               </div>
             </div>
           ) : (<>
@@ -515,7 +555,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
               </div>
             ) : null}
           </div>
-          {(background ? (chosenIds.length > 0 && !chosenList.length) : chosenIsVideo) ? null : (
+          {(background ? (Boolean(chosenId) && !chosenList.length) : chosenIsVideo) ? null : (
             <div className={`rounded-md border px-3 py-2 transition-colors ${enhance ? 'border-[#5E7B5F] bg-[#E8F0E8]' : `${line} bg-white`}`}>
               <div className="flex items-start gap-2.5">
               <Sparkles className={`mt-0.5 h-4 w-4 shrink-0 ${enhance ? 'text-[#33503A]' : muted}`} aria-hidden="true" />
@@ -533,7 +573,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
           )}
           {background ? promptBar : null}
           <div>
-            <p className={`mb-1 text-[11px] font-medium uppercase tracking-wide ${muted}`}>{many ? 'Or choose from your library (pick one or several)' : 'Or choose from your library'}</p>
+            <p className={`mb-1 text-[11px] font-medium uppercase tracking-wide ${muted}`}>{many ? 'Or choose from your library (pick one or several)' : background ? 'Or choose from your library (pick one)' : 'Or choose from your library'}</p>
             {!imagesLoaded ? <Skeleton className="h-16 w-full" /> : library.length ? (<>
               <div className="mb-1.5 flex items-center gap-2"><input type="search" value={libraryQuery} onChange={(event) => setLibraryQuery(event.target.value)} placeholder="Search your pictures" aria-label="Search the library" className="min-w-0 flex-1 rounded-md border border-[#E2DCCF] bg-white px-2 py-1 text-xs focus:border-[#5E7B5F] focus:outline-none" /><label className={`flex shrink-0 items-center gap-1 text-[11px] ${muted}`}><input type="checkbox" checked={unusedOnly} onChange={(event) => setUnusedOnly(event.target.checked)} className="accent-[#5E7B5F]" />Not used yet</label></div>
               {!visible.length ? <p className={`text-xs ${muted}`}>No picture matches.</p> : null}
@@ -553,8 +593,8 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
               </div>
             </>) : <p className={`text-xs ${muted}`}>No pictures yet. Upload one above.</p>}
           </div>
-          <p className={`text-[11px] ${muted}`}>{background ? 'The files are saved to your site\'s storage and shown behind this section as a preview. Your website changes only when you press Save. The AI is used only if "Enhance with AI" is on. With several, each one fades into the next.' : chosenIsVideo ? (onVideo ? 'The video is saved to your site\'s storage. You see it behind this section first; it is added to your website when you press Save. The picture itself stays as it is.' : 'The video is saved to your site\'s storage. The section opens with the video behind it as a preview; it is added to your website when you press Save. The picture itself stays as it is.') : 'The new picture is saved to your site\'s storage and replaces this one everywhere it is used on the website.'}</p>
-          {background && chosenIds.length ? overlayPicker : null}
+          <p className={`text-[11px] ${muted}`}>{background ? 'The files are saved to your site\'s storage and saved behind this section right away, in place of the background it has now. The AI is used only if "Enhance with AI" is on.' : chosenIsVideo ? (onVideo ? 'The video is saved to your site\'s storage. It is saved behind this section right away, in place of the background it has now. The picture itself stays as it is.' : 'The video is saved to your site\'s storage. It is saved behind this section right away, in place of the background it has now. The picture itself stays as it is.') : 'The new picture is saved to your site\'s storage and replaces this one everywhere it is used on the website.'}</p>
+          {background && chosenId ? overlayPicker : null}
           {error ? <p role="alert" className="text-xs text-[#A4493A]">{error}</p> : null}
           {globalOffer && !busy ? <p className={`text-[11px] ${muted}`}>Only this one picture was tried. <button type="button" className="font-medium text-[#5E7B5F] underline underline-offset-2" onClick={() => { setGlobalOffer(false); apply({ everywhere: true }); }}>Replace it everywhere this picture is used</button> (every place that shows the same picture changes).</p> : null}
           {candidates.length ? (
@@ -568,7 +608,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
           ) : null}
           <div className="flex justify-end gap-2">
             <GhostButton disabled={busy && !(applying && enhance)} onClick={onClose}>Cancel</GhostButton>
-            <PrimaryButton disabled={(many ? !chosenIds.length : !chosenId) || busy || fetching} onClick={apply}>{applying ? <Spinner className="h-4 w-4" /> : null}{applying && enhance ? 'Enhancing…' : background ? (chosenIds.length > 1 ? `Preview ${chosenIds.length} backgrounds` : 'Preview background') : multiple ? (chosenIds.length > 1 ? `Add ${chosenIds.length} to this section` : 'Add to this section') : chosenIsVideo ? 'Preview as section background' : 'Use this image'}</PrimaryButton>
+            <PrimaryButton disabled={(many ? !chosenIds.length : !chosenId) || busy || fetching} onClick={apply}>{applying ? <Spinner className="h-4 w-4" /> : null}{applying && enhance ? 'Enhancing…' : background ? 'Use as background' : multiple ? (chosenIds.length > 1 ? `Add ${chosenIds.length} to this section` : 'Add to this section') : chosenIsVideo ? 'Use as section background' : 'Use this image'}</PrimaryButton>
           </div>
           </>)}
         </div>
@@ -584,6 +624,7 @@ export default function ImageChangeModal({ target, onClose, mode = 'swap', onPic
           setDeleteBusy(false);
           if (ok) { setChosenIds((list) => list.filter((id) => id !== target.id)); setChosenId((id) => (id === target.id ? null : id)); setDeleting(null); }
         }} />
+      <VideoSoundAsk ask={soundAsk} zClass="z-[100]" />
     </Modal>
   );
 }

@@ -79,18 +79,24 @@ export default function GenerationProgressModal() {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [open, close]);
 
-  if (!open || !job || (job.type && job.type !== 'page-regenerate')) return null;
-  const sameRequest = lastRequest && job.pageId && lastRequest.pageId === job.pageId;
-  const focusName = String((sameRequest ? lastRequest.focusSection : '') || job.focusSection || '').trim();
-  const { stages, active, detail } = stagesOf(job);
-  const { title, description } = wordingOf(job, { focusName });
-  const failures = status === 'completed' && job.outcome && job.outcome.state !== 'COMPLETED' ? (job.outcome.failures || []).slice(0, 4) : [];
-  // "Review the changes" takes the owner to what changed: a rewritten section is brought into view and outlined in the preview (asked again
-  // while the preview reloads with the new version, as the page route is). After a whole-page rewrite the preview already shows that page.
-  const review = () => {
+  const mine = Boolean(job) && (!job.type || job.type === 'page-regenerate');
+  const sameRequest = Boolean(lastRequest && job?.pageId && lastRequest.pageId === job.pageId);
+  const focusName = String((sameRequest ? lastRequest.focusSection : '') || job?.focusSection || '').trim();
+  // Finished with everything done: nothing to confirm or review, the dialog makes way for the result by itself. It stays only when part of
+  // the request could not be done, so that is not missed.
+  const finished = mine && status === 'completed' && (!job.outcome?.state || job.outcome.state === 'COMPLETED');
+  // Closes onto the result: a rewritten section is brought into view and outlined in the preview (asked again while the preview reloads
+  // with the new version, as the page route is). After a whole-page rewrite the preview already shows that page.
+  const showResult = () => {
     close();
     if (focusName) [0, 900, 2200].forEach((ms) => setTimeout(() => window.dispatchEvent(new CustomEvent('studio-scroll-section', { detail: { name: focusName } })), ms));
   };
+  useEffect(() => { if (open && finished) showResult(); }, [open, finished]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!open || !mine || finished) return null;
+  const { stages, active, detail } = stagesOf(job);
+  const { title, description } = wordingOf(job, { focusName });
+  const failures = status === 'completed' ? (job.outcome?.failures || []).slice(0, 4) : [];
   const retry = async () => { if (!sameRequest || retrying) return; await regenerate(lastRequest.instruction, lastRequest.attachments, lastRequest.focusSection, lastRequest.typed, lastRequest.focusSource || null, lastRequest.focusSections || null); };
 
   return createPortal(
@@ -140,7 +146,7 @@ export default function GenerationProgressModal() {
           <div className="flex items-center gap-2">
             {running ? <button type="button" onClick={close} className="rounded-lg border border-[#E2DCCF] bg-white px-3.5 py-2 text-[13px] font-medium text-[#2B2823] hover:bg-[#FBF9F4]">Continue working</button> : null}
             {status === 'failed' && sameRequest ? <button type="button" onClick={retry} disabled={retrying} className="flex items-center gap-1.5 rounded-lg bg-[#2B2823] px-3.5 py-2 text-[13px] font-medium text-white hover:bg-black disabled:opacity-50"><RotateCcw className="h-3.5 w-3.5" />Try again</button> : null}
-            {status === 'completed' ? <button type="button" onClick={review} autoFocus className="rounded-lg bg-[#2B2823] px-3.5 py-2 text-[13px] font-medium text-white hover:bg-black">Review the changes</button> : null}
+            {status === 'completed' ? <button type="button" onClick={showResult} autoFocus className="rounded-lg bg-[#2B2823] px-3.5 py-2 text-[13px] font-medium text-white hover:bg-black">{focusName ? 'Show the section' : 'Show the page'}</button> : null}
             {(status === 'failed' || status === 'cancelled') ? <button type="button" onClick={close} className="rounded-lg border border-[#E2DCCF] bg-white px-3.5 py-2 text-[13px] font-medium text-[#2B2823] hover:bg-[#FBF9F4]">Close</button> : null}
           </div>
         </div>

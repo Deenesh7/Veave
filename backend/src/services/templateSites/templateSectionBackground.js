@@ -26,11 +26,13 @@ const number = (value) => String(Math.round(value * 1000) / 1000);
 function mediaFor(media) {
   if (media.kind === 'youtube') {
     const id = media.youtubeId;
-    const src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&mute=1&loop=1&playlist=${id}&start=0&controls=0&playsinline=1&modestbranding=1&rel=0&iv_load_policy=3&disablekb=1&fs=0`;
-    return `<iframe src="${src}" title="" tabIndex={-1} allow="autoplay; encrypted-media" referrerPolicy="strict-origin-when-cross-origin" style={{ position: 'absolute', top: '50%', left: '50%', width: 'max(100cqw, 177.78cqh)', height: 'max(100cqh, 56.25cqw)', maxWidth: 'none', transform: 'translate(-50%, -50%)', border: 0, pointerEvents: 'none' }} />`;
+    const sound = `data-veave-sound="${media.sound ? 'on' : 'off'}"`; // the owner's choice: with sound, or always silent
+    const src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&mute=1&enablejsapi=1&loop=1&playlist=${id}&start=0&controls=0&playsinline=1&modestbranding=1&rel=0&iv_load_policy=3&disablekb=1&fs=0`;
+    return `<iframe ${sound} src="${src}" title="" tabIndex={-1} allow="autoplay; encrypted-media" referrerPolicy="strict-origin-when-cross-origin" style={{ position: 'absolute', top: '50%', left: '50%', width: 'max(100cqw, 177.78cqh)', height: 'max(100cqh, 56.25cqw)', maxWidth: 'none', transform: 'translate(-50%, -50%)', border: 0, pointerEvents: 'none' }} />`;
   }
   if (media.kind === 'video') {
-    return `<video src="${attr(media.path)}" autoPlay muted loop playsInline preload="auto" tabIndex={-1} onLoadedData={(e) => { e.currentTarget.muted = true; e.currentTarget.currentTime = 0; e.currentTarget.play().catch(() => {}); }} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />`;
+    // The owner's choice: with sound (it starts once the visitor has used the page, as browsers require), or silent with the volume at zero.
+    return `<video data-veave-sound="${media.sound ? 'on' : 'off'}" src="${attr(media.path)}" autoPlay muted loop playsInline preload="auto" tabIndex={-1} onLoadedData={(e) => { e.currentTarget.muted = true;${media.sound ? '' : ' e.currentTarget.volume = 0;'} e.currentTarget.currentTime = 0; e.currentTarget.play().catch(() => {}); }} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />`;
   }
   return `<img src="${attr(media.path)}" alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />`;
 }
@@ -49,7 +51,7 @@ function layerFor(input) {
   const many = list.length > 1;
   const overlay = Object.prototype.hasOwnProperty.call(OVERLAYS, first.overlay) ? OVERLAYS[first.overlay] : OVERLAYS.dark;
   const hasYoutube = list.some((media) => media.kind === 'youtube');
-  const items = encodeURIComponent(JSON.stringify(list.map((media) => (media.kind === 'youtube' ? { kind: 'youtube', youtubeId: media.youtubeId, overlay: first.overlay } : { kind: media.kind, path: media.path, overlay: first.overlay }))));
+  const items = encodeURIComponent(JSON.stringify(list.map((media) => (media.kind === 'youtube' ? { kind: 'youtube', youtubeId: media.youtubeId, overlay: first.overlay, sound: Boolean(media.sound) } : { kind: media.kind, path: media.path, overlay: first.overlay, ...(media.kind === 'video' ? { sound: Boolean(media.sound) } : {}) }))));
   // The section's own background is made see-through (the host's direct child), otherwise it would hide the media behind it.
   let css = '.veave-bg-host > * { background: transparent !important; }';
   if (many) {
@@ -79,7 +81,7 @@ function itemsOf(source, start) {
     const youtube = /embed\/([A-Za-z0-9_-]{11})/.exec(layerText);
     if (youtube) return [{ kind: 'youtube', youtubeId: youtube[1] }];
     const video = /<video[^>]*\ssrc="([^"]+)"/.exec(layerText);
-    if (video) return [{ kind: 'video', path: video[1].replace(/&amp;/g, '&') }];
+    if (video) return [{ kind: 'video', path: video[1].replace(/&amp;/g, '&'), sound: /data-veave-sound="on"/.test(layerText) }];
     const image = /<img[^>]*\ssrc="([^"]+)"/.exec(layerText);
     return image ? [{ kind: 'image', path: image[1].replace(/&amp;/g, '&') }] : [];
   }
@@ -141,12 +143,12 @@ async function resolveOne(site, media) {
   const overlay = Object.prototype.hasOwnProperty.call(OVERLAYS, media?.overlay) ? media.overlay : 'dark';
   if (media?.kind === 'youtube') {
     if (!YOUTUBE_ID.test(String(media.youtubeId || ''))) throw new ValidationError('That YouTube link is not valid. Copy the link again from YouTube.');
-    return { kind: 'youtube', youtubeId: media.youtubeId, overlay };
+    return { kind: 'youtube', youtubeId: media.youtubeId, overlay, sound: media.sound === true };
   }
   if (media?.kind === 'video' || media?.kind === 'image') {
     const [asset] = await resolveAttachments(site, [{ path: String(media.path || '') }]);
     if (!asset) throw new ValidationError('Choose a picture or video from your library.');
-    return { kind: asset.kind === 'video' ? 'video' : 'image', path: asset.path, overlay };
+    return asset.kind === 'video' ? { kind: 'video', path: asset.path, overlay, sound: media.sound === true } : { kind: 'image', path: asset.path, overlay };
   }
   throw new ValidationError('Choose a picture, a video or a YouTube link.');
 }

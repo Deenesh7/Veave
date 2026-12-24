@@ -139,4 +139,21 @@ async function restoreSectionRevision({ user, siteId, pageId, number, which = 'a
   }
 }
 
-module.exports = { listRevisions, recordPageRevision, restoreRevision, restoreSectionRevision, NOT_RESTORED };
+const CHANGE_KINDS = new Set(['changed', 'added', 'removed', 'look', 'link', 'moved']);
+/**
+ * Keeps what an AI change made different, in words, with its revision (the studio compares the section before and after). It is written
+ * once and only describes: the files of the revision are not touched.
+ */
+async function describeRevision({ user, siteId, pageId, number, changes, notes }) {
+  const { site, page } = await getPage(user, siteId, pageId);
+  const text = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  const list = (Array.isArray(changes) ? changes : []).filter((item) => item && CHANGE_KINDS.has(item.kind)).slice(0, 60)
+    .map((item) => ({ kind: item.kind, what: text(item.what, 40), ...Object.fromEntries(['name', 'from', 'to'].map((key) => [key, text(item[key], 300)]).filter(([, value]) => value)) }));
+  const remarks = (Array.isArray(notes) ? notes : []).map((note) => text(note, 400)).filter(Boolean).slice(0, 8);
+  const revision = await TemplateRevision.findOne({ siteId: site._id, pageId: page._id, number: Number(number) || 0 }).select('_id jobId');
+  if (!revision?.jobId) throw new NotFoundError('Revision');
+  const written = await TemplateRevision.updateOne({ _id: revision._id, 'changes.0': { $exists: false }, 'changeNotes.0': { $exists: false } }, { $set: { changes: list, changeNotes: remarks } });
+  return { recorded: written.modifiedCount > 0 };
+}
+
+module.exports = { describeRevision, listRevisions, recordPageRevision, restoreRevision, restoreSectionRevision, NOT_RESTORED };

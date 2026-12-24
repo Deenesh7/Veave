@@ -10,6 +10,8 @@ import {
   Play
 } from 'lucide-react';
 import { buildPreviewHTML } from '../../utils/codeTransformer';
+import { withBackgroundAudio } from '../../utils/backgroundAudio';
+import { listenForAudioChoice, withAudioChoice } from '../../utils/previewAudio';
 import { CanvasLoadingOverlay } from '../../components/common/CanvasLoadingOverlay';
 
 const VIEWPORT_SIZES = {
@@ -37,11 +39,12 @@ export function PreviewPanel({
   }, [isOpen, refreshKey]);
 
   const frameRef = useRef(null);
+  React.useEffect(() => listenForAudioChoice(`code:${projectName}`), [projectName]);
   React.useEffect(() => relayExternalLinks(() => [frameRef.current]), []); // links to other websites are opened by the studio
   const previewHtml = useMemo(() => {
     if (!files || files.length === 0) return '';
-    return buildPreviewHTML(files);
-  }, [files, refreshKey]);
+    return withAudioChoice(buildPreviewHTML(withBackgroundAudio(files)), `code:${projectName}`);
+  }, [files, refreshKey, projectName]);
 
   if (!isOpen) return null;
 

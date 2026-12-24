@@ -184,6 +184,7 @@ async function withSharedBrowserContext(contextOptions, fn) {
 }
 
 async function routeLocalPreviewDependencies(context, previewHtml = '') {
+  await context.addInitScript?.(() => { window.__veaveAudioQuiet = true; }); // Veave's own look at the page: the visitor's audio choice (backgroundAudio) must not cover it or end up in it
   const assets = loadRuntimeAssets();
   await context.route('**/*', async (route) => {
     const url = new URL(route.request().url());

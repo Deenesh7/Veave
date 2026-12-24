@@ -40,6 +40,7 @@ export const SITE_PREVIEW_MESSAGES = {
   'veave-component-registry': {},
   'studio-open-external': { url: T.str(2048) },
   'studio-yt-layers': { items: T.opt(T.arr(200)) },
+  'studio-audio': { youtube: T.opt(T.str(20)), preference: T.opt(T.str(10)) },
   'studio-edit-texts': { items: T.opt(T.arr(2000)) },
   'studio-text-list': { items: T.opt(T.arr(5000)) },
   'studio-text-part': {},

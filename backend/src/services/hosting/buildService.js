@@ -6,6 +6,7 @@ const { hostingConfig } = require('./config');
 const { resolveInside } = require('./safePath');
 const { validateFilePaths, formatDiagnostics } = require('../ai/generationPipeline');
 const { executeProject, dependencyPolicy, isDockerAvailable } = require('../ai/executionRunner');
+const { withBackgroundAudio } = require('../project/backgroundAudio');
 const { scaffoldReactProject } = require('../project/reactScaffolder');
 
 class BuildError extends Error {
@@ -49,7 +50,7 @@ function run(command, args, { cwd, env, timeout, signal, maxOutput = 4 * 1024 * 
 function prepareProjectFiles(projectFiles, projectName) {
   const source = (projectFiles || []).map(({ path: filePath, content, language, encoding }) => ({ path: filePath, content: content ?? '', language, encoding }));
   if (!source.length) throw new BuildError('This project has no files to publish.');
-  const files = source.some((file) => file.path === 'package.json') ? source : scaffoldReactProject(source, { projectName });
+  const files = withBackgroundAudio(source.some((file) => file.path === 'package.json') ? source : scaffoldReactProject(source, { projectName }));
   const pathErrors = validateFilePaths(files);
   if (pathErrors.length) throw new BuildError(`Project structure is invalid: ${formatDiagnostics(pathErrors)}`);
   try { dependencyPolicy(files); } catch (error) { throw new BuildError(error.message); }

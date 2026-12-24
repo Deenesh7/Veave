@@ -216,7 +216,7 @@ exports.reorderPages = wrap(async (req, res) => {
 
 exports.listRevisions = wrap(async (req, res) => {
   const result = await revisionService.listRevisions(req.user, req.params.siteId, req.params.pageId);
-  send(res, { revisions: result.revisions.map((revision) => ({ number: revision.number, kind: revision.kind, instruction: revision.instruction, section: revision.section || null, current: revision.current, restoredFrom: revision.restoredFrom, createdAt: revision.createdAt })) });
+  send(res, { revisions: result.revisions.map((revision) => ({ number: revision.number, kind: revision.kind, instruction: revision.instruction, section: revision.section || null, current: revision.current, restoredFrom: revision.restoredFrom, createdAt: revision.createdAt, changes: revision.changes || [], changeNotes: revision.changeNotes || [] })) });
 });
 
 exports.getRevision = wrap(async (req, res) => {
@@ -229,6 +229,10 @@ exports.getRevision = wrap(async (req, res) => {
 exports.restoreRevision = wrap(async (req, res) => {
   const result = await revisionService.restoreRevision({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, number: req.params.number });
   send(res, { unchanged: result.unchanged, page: page(result.page) });
+});
+
+exports.describeRevision = wrap(async (req, res) => {
+  send(res, await revisionService.describeRevision({ user: req.user, siteId: req.params.siteId, pageId: req.params.pageId, number: req.params.number, changes: req.body?.changes, notes: req.body?.notes }));
 });
 
 exports.restoreSectionRevision = wrap(async (req, res) => {
