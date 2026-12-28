@@ -1,4 +1,6 @@
 const rateLimit = require('express-rate-limit');
+const { authSettings } = require('../config/securityConfig');
+const { refreshSessionIdOf } = require('../services/auth/sessionService');
 
 const isDev = process.env.NODE_ENV !== 'production';
 
@@ -31,6 +33,19 @@ const authLimiter = rateLimit({
   legacyHeaders: false,
   skip: (req) => isDev || isLocalhost(req),
   message: { success: false, error: { message: 'Too many authentication attempts, please try again later.' } }
+});
+
+// Renewing a session is not a login attempt: it has its own limit, counted per session (a guessed refresh token is useless: its secret is
+// 256 random bits), so people sharing one network address never use up each other's renewals and get signed out.
+const { refreshRateWindowMs, refreshRateMax } = authSettings();
+const refreshLimiter = rateLimit({
+  windowMs: refreshRateWindowMs,
+  max: refreshRateMax,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => isDev || isLocalhost(req),
+  keyGenerator: (req) => { const sessionId = refreshSessionIdOf(req); return sessionId ? `session:${sessionId}` : `ip:${req.ip}`; },
+  message: { success: false, error: { message: 'Too many session renewals, please try again shortly.', code: 'REFRESH_RATE_LIMITED' } }
 });
 
 const aiLimiter = rateLimit({
@@ -81,4 +96,4 @@ const paymentLimiter = rateLimit({
   message: { success: false, error: { message: 'Too many payment attempts. Please wait a few minutes and try again.' } }
 });
 
-module.exports = { paymentLimiter, generalLimiter, authLimiter, aiLimiter, uploadLimiter, adminLimiter, adminSensitiveLimiter };
+module.exports = { paymentLimiter, generalLimiter, authLimiter, refreshLimiter, aiLimiter, uploadLimiter, adminLimiter, adminSensitiveLimiter };

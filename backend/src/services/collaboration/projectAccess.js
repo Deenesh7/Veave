@@ -9,7 +9,7 @@ const { NotFoundError, ForbiddenError } = require('../../utils/errors');
 /**
  * Single source of truth for "what may this user do with this project".
  *
- *   owner   the project's creator (or any logged-in user for a legacy ownerless project)
+ *   owner   the project's owner account (a project without an owner has no owner level: see levelForProject)
  *   admin   may manage sharing and permissions of the project
  *   editor  may change files and run the AI on the project
  *   viewer  read-only
@@ -42,11 +42,14 @@ async function activeMemberships(userId) {
 async function levelForProject(project, userId) {
   const uid = idOf(userId);
   const ownerId = idOf(project.userId);
-  if (!ownerId) return { level: 'owner', via: 'legacy-ownerless', ai: true }; // ownerless projects keep their old behaviour
+  // Access always comes from an account. A missing owner never grants anything: projects are only created with an owner (Project
+  // model), so an ownerless project is legacy data that only the root administrator can open, until it is given an owner with
+  // scripts/assign-ownerless-project.cjs. A project id on its own is never a credential.
   if (!uid) return { level: null, via: null, ai: false };
-  if (ownerId === uid) return { level: 'owner', via: 'owner', ai: true };
+  if (ownerId && ownerId === uid) return { level: 'owner', via: 'owner', ai: true };
   // The root administrator can open, edit and use the AI on any project (its own unlimited credits pay for it).
   if (await User.exists({ _id: asObjectId(uid), role: 'ADMIN', isRootAdmin: true, status: { $ne: 'suspended' } })) return { level: 'admin', via: { type: 'root' }, ai: true, pageIds: null };
+  if (!ownerId) return { level: null, via: null, ai: false };
 
   const memberships = await activeMemberships(uid);
   const roleByGroup = new Map(memberships.map((m) => [String(m.groupId), m.role]));

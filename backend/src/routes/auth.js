@@ -2,23 +2,25 @@ const express = require('express');
 const router = express.Router();
 const authController = require('../controllers/authController');
 const auth = require('../middleware/auth');
-const { authLimiter } = require('../middleware/rateLimiter');
+const { authLimiter, refreshLimiter } = require('../middleware/rateLimiter');
 
-// Standard Auth
+// Starting a provider sign-in reads the session if there is one ("connect Google" while signed in); a broken session is just no session.
+const sessionIfAny = (req, res, next) => auth.optionalAuth(req, res, (error) => { if (error) req.user = null; next(); });
+
+// Standard Auth (sessions live in HttpOnly cookies; see services/auth/sessionService)
 router.post('/register', authLimiter, authController.register);
 router.post('/login', authLimiter, authController.login);
-router.post('/logout', auth, authController.logout);
+router.post('/logout', sessionIfAny, authController.logout);
+router.post('/logout-all', auth, authController.logoutAll);
 router.get('/profile', auth.optionalAuth, authController.getProfile);
-router.post('/refresh', authLimiter, authController.refreshToken);
+router.post('/refresh', refreshLimiter, authController.refreshToken);
 
-// Google OAuth
-router.get('/google', authController.googleAuthInit);
-router.get('/google/callback', authController.googleAuthCallback);
-router.post('/google', authLimiter, authController.googleAuthVerify);
-
-// Apple OAuth
-router.get('/apple', authController.appleAuthInit);
-router.post('/apple/callback', authController.appleAuthCallback);
-router.post('/apple', authLimiter, authController.appleAuthVerify);
+// Google / Apple: redirect flow only (state, nonce, PKCE, one-time exchange). The old endpoints that accepted an ID token posted by the
+// page (no state or nonce binding) are gone.
+router.get('/google', authLimiter, sessionIfAny, authController.googleAuthInit);
+router.get('/google/callback', authLimiter, authController.googleAuthCallback);
+router.get('/apple', authLimiter, sessionIfAny, authController.appleAuthInit);
+router.post('/apple/callback', authLimiter, authController.appleAuthCallback);
+router.post('/oauth/exchange', authLimiter, authController.oauthExchange);
 
 module.exports = router;

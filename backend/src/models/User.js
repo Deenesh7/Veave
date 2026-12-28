@@ -38,6 +38,9 @@ const userSchema = new mongoose.Schema({
   // A suspended account cannot sign in or use the API until an admin restores it.
   status: { type: String, enum: ['active', 'suspended'], default: 'active', index: true },
   suspendedAt: { type: Date, default: null },
+  // Raised whenever all of the account's sessions must end (password changed, "sign out everywhere"): tokens carry the value they were
+  // issued with and stop working once it differs. Never sent to the client.
+  tokenVersion: { type: Number, default: 0 },
   suspensionReason: { type: String, default: '' },
   lastActiveAt: { type: Date, default: null },
   lastLoginAt: { type: Date, default: null },
@@ -53,10 +56,21 @@ userSchema.pre('validate', function setIndianCreationTime() {
 
 userSchema.pre('save', async function(next) {
   this.updatedAt = Date.now();
+  // A changed password ends every existing session of the account (whoever knew the old one is signed out).
+  if (!this.isNew && this.isModified('password')) {
+    this.tokenVersion = (this.tokenVersion || 0) + 1;
+    this.$locals.revokeSessions = true;
+  }
   if (!this.isModified('password') || !this.password) return next();
   const salt = await bcrypt.genSalt(10);
   this.password = await bcrypt.hash(this.password, salt);
   next();
+});
+
+userSchema.post('save', async function revokeSessionsAfterPasswordChange(doc) {
+  if (!doc.$locals.revokeSessions) return;
+  doc.$locals.revokeSessions = false;
+  await require('./AuthSession').updateMany({ userId: doc._id, revokedAt: null }, { $set: { revokedAt: new Date(), revokedReason: 'password-changed' } });
 });
 
 userSchema.methods.comparePassword = async function(candidatePassword) {
@@ -66,6 +80,7 @@ userSchema.methods.comparePassword = async function(candidatePassword) {
 userSchema.set('toJSON', {
   transform: function(doc, ret) {
     delete ret.password;
+    delete ret.tokenVersion;
     return ret;
   }
 });

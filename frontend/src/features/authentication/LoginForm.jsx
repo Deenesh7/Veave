@@ -14,15 +14,18 @@ export function LoginForm() {
   const [searchParams] = useSearchParams();
 
   useEffect(() => {
-    const token = searchParams.get('token');
+    // A Google/Apple sign-in comes back with a one-time code in the fragment (never a token). It is removed from the address bar at
+    // once, then exchanged: only this browser (which started the sign-in) can use it, and only once.
+    const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const oauthCode = fragment.get('oauth');
     const oauthError = searchParams.get('error');
 
-    if (token) {
-      useAuthStore.getState().loginWithToken(token).then((user) => {
+    if (oauthCode) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      useAuthStore.getState().completeOAuth(oauthCode).then(({ user, linked }) => {
+        if (linked) { navigate('/settings?connected=' + encodeURIComponent(linked), { replace: true }); return; }
         navigate(user?.role === 'ADMIN' && user?.isRootAdmin === true ? '/admin' : '/template-studio', { replace: true });
-      }).catch((err) => {
-        console.error('OAuth login failed:', err);
-      });
+      }).catch(() => { /* the store shows the reason */ });
     } else if (oauthError) {
       useAuthStore.setState({ error: oauthError }); // searchParams.get() already decodes it
     } else if (searchParams.get('suspended')) {

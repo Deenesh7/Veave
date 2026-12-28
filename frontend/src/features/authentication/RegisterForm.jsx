@@ -18,19 +18,12 @@ export function RegisterForm() {
   const [searchParams] = useSearchParams();
 
   useEffect(() => {
-    const token = searchParams.get('token');
+    // Provider sign-ins finish on the login page (one-time code); only their errors may arrive here.
     const oauthError = searchParams.get('error');
-
-    if (token) {
-      useAuthStore.getState().loginWithToken(token).then(() => {
-        navigate('/template-studio', { replace: true });
-      }).catch((err) => {
-        console.error('OAuth registration failed:', err);
-      });
-    } else if (oauthError) {
+    if (oauthError) {
       useAuthStore.setState({ error: oauthError });
     }
-  }, [searchParams, navigate]);
+  }, [searchParams]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();

@@ -1,6 +1,6 @@
-const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { AuthError, ForbiddenError } = require('../utils/errors');
+const sessions = require('../services/auth/sessionService');
 
 // Records when an account was last seen, at most once every 5 minutes per account (no write on every request).
 const SEEN_EVERY_MS = 5 * 60 * 1000;
@@ -20,76 +20,51 @@ function assertNotSuspended(user) {
   }
 }
 
+/**
+ * Loads the account behind the request's access token (Bearer header or the HttpOnly session cookie). The token must verify (algorithm,
+ * signature, expiry, issuer, audience), its session must still be live (not signed out, not revoked by a password change or suspension)
+ * and the account must exist and not be suspended. A cookie-authenticated request that changes something must pass the CSRF check.
+ */
+async function authenticate(req) {
+  const { token, viaCookie } = sessions.tokenOf(req);
+  if (!token) return null;
+  const claims = sessions.verifyAccessToken(token);
+  const user = await User.findById(claims.userId);
+  if (!user || !(await sessions.sessionIsLive(claims, user, token))) {
+    const error = new AuthError('Your session has ended. Please log in again.');
+    error.code = 'TOKEN_INVALID';
+    throw error;
+  }
+  assertNotSuspended(user);
+  if (viaCookie) sessions.assertCsrf(req);
+  req.authSession = { id: claims.sessionId, legacy: claims.legacy, viaCookie };
+  return user;
+}
+
+function signedIn(req, user) {
+  req.user = user;
+  touchActive(user);
+  require('../utils/aiContext').enter({ userId: user._id });
+}
+
 const auth = async (req, res, next) => {
   try {
-    let token;
-    
-    if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-      token = req.headers.authorization.split(' ')[1];
-    } else if (req.cookies.token) {
-      token = req.cookies.token;
-    }
-
-    if (token === 'null' || token === 'undefined') {
-      token = null;
-    }
-
-    if (!token) {
-      throw new AuthError('Not authorized to access this route');
-    }
-
-    try {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      req.user = await User.findById(decoded.id);
-      if (!req.user) {
-        throw new AuthError('User not found');
-      }
-      assertNotSuspended(req.user);
-      touchActive(req.user);
-      require('../utils/aiContext').enter({ userId: req.user._id });
-      next();
-    } catch (err) {
-      if (err instanceof ForbiddenError) throw err;
-      throw new AuthError('Not authorized to access this route');
-    }
+    const user = await authenticate(req);
+    if (!user) throw new AuthError('Not authorized to access this route');
+    signedIn(req, user);
+    next();
   } catch (error) {
     next(error);
   }
 };
 
 // Guests (no token) are allowed. A token that is present but expired/invalid is NOT a guest: answering 401
-// lets the client re-login instead of silently saving work under no account.
+// lets the client refresh or re-login instead of silently saving work under no account.
 const optionalAuth = async (req, res, next) => {
   try {
-    let token;
-    if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-      token = req.headers.authorization.split(' ')[1];
-    } else if (req.cookies && req.cookies.token) {
-      token = req.cookies.token;
-    }
-
-    if (!token || token === 'null' || token === 'undefined' || token === 'none') {
-      req.user = null;
-      return next();
-    }
-
-    let decoded;
-    try {
-      decoded = jwt.verify(token, process.env.JWT_SECRET);
-    } catch (err) {
-      const error = new AuthError(err.name === 'TokenExpiredError' ? 'Your session expired. Please log in again.' : 'Invalid session. Please log in again.');
-      error.code = 'TOKEN_INVALID';
-      return next(error);
-    }
-    req.user = await User.findById(decoded.id);
-    if (!req.user) {
-      const error = new AuthError('Account not found. Please log in again.');
-      error.code = 'TOKEN_INVALID';
-      return next(error);
-    }
-    assertNotSuspended(req.user);
-    touchActive(req.user);
-    require('../utils/aiContext').enter({ userId: req.user._id });
+    const user = await authenticate(req);
+    if (!user) { req.user = null; return next(); }
+    signedIn(req, user);
     return next();
   } catch (error) {
     return next(error);

@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { API_URL } from '../config';
+import { csrfHeaders, refreshSession, markSignedOut, REFRESH } from './session';
 import { getKnownRevision, noteRevisionsFromResponseBody, projectIdForRevisionedWrite } from '../utils/projectRevisions';
 
 const api = axios.create({
@@ -9,10 +10,8 @@ const api = axios.create({
 });
 
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('veave_token');
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
-  }
+  // The session is in HttpOnly cookies (same origin); a request that changes something proves it comes from this app (CSRF header).
+  Object.assign(config.headers, csrfHeaders(config.method));
   // Saves to a project say which revision they were based on (the server enforces it on shared projects).
   const projectId = projectIdForRevisionedWrite(config.method, config.url);
   if (projectId && config.data && typeof config.data === 'object' && config.data.baseRevision === undefined) {
@@ -27,8 +26,21 @@ api.interceptors.response.use(
     noteRevisionsFromResponseBody(response.data);
     return response;
   },
-  (error) => {
+  async (error) => {
     const failure = error.response?.data?.error;
+    // An expired access token: renew it once with the refresh cookie and repeat the request. The user is signed out below only when the
+    // server says the session is over; a renewal that failed for a passing reason (offline, restart, rate limit) leaves the session alone.
+    const original = error.config;
+    let sessionEnded = error.response?.status === 401 && failure?.code !== 'TOKEN_EXPIRED';
+    if (error.response?.status === 401 && failure?.code === 'TOKEN_EXPIRED' && original && !String(original.url || '').includes('/auth/refresh')) {
+      if (!original._sessionRetried) {
+        original._sessionRetried = true;
+        const outcome = await refreshSession();
+        if (outcome === REFRESH.RENEWED) return api(original);
+        sessionEnded = outcome === REFRESH.ENDED;
+      }
+      // Already renewed once and still expired: a cookie update still on its way. The next request renews again; nothing is ended here.
+    }
     const code = typeof failure === 'object' ? failure?.code : null;
     const limitCode = error.response?.data?.code || code;
     if (limitCode === 'PLAN_LIMIT_REACHED') {
@@ -42,12 +54,12 @@ api.interceptors.response.use(
     }
     if (code === 'ACCOUNT_SUSPENDED') {
       // An administrator suspended this account: end the session right away.
-      localStorage.removeItem('veave_token');
+      markSignedOut();
       window.dispatchEvent(new Event('veave:unauthorized'));
       if (window.location.pathname !== '/login') window.location.href = '/login?suspended=1';
     }
-    if (error.response?.status === 401) {
-      localStorage.removeItem('veave_token');
+    if (sessionEnded) {
+      markSignedOut();
       // Let the auth store drop its stale "logged in" state so screens stop retrying with a dead token.
       window.dispatchEvent(new Event('veave:unauthorized'));
       // Do not interrupt user browsing on workspace, dashboard, editor, or design studio pages

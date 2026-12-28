@@ -2,7 +2,10 @@ const axios = require('axios');
 const { OAuth2Client } = require('google-auth-library');
 const appleSignin = require('apple-signin-auth');
 const User = require('../models/User');
-const { AuthError, ValidationError } = require('../utils/errors');
+const crypto = require('node:crypto');
+const { AuthError, ValidationError, ForbiddenError } = require('../utils/errors');
+
+const sameText = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 
 // One place decides the redirect URI so the auth URL, token exchange and the setup hint always agree.
 const googleRedirectUri = () => String(process.env.GOOGLE_CALLBACK_URL || `http://localhost:${process.env.PORT || 5001}/api/auth/google/callback`).trim();
@@ -41,96 +44,70 @@ class OAuthService {
   }
 
   /**
-   * Generates Google OAuth consent screen URL
+   * Google's consent screen URL for one sign-in transaction: state (login CSRF), nonce (ID token replay) and PKCE (code interception).
    */
-  getGoogleAuthUrl() {
+  getGoogleAuthUrl({ state, nonce, codeChallenge }) {
     if (!process.env.GOOGLE_CLIENT_ID) {
       throw new ValidationError('GOOGLE_CLIENT_ID is not configured in backend environment.');
     }
-
-    const redirectUri = googleRedirectUri();
+    if (!state || !nonce || !codeChallenge) throw new ValidationError('A Google sign-in needs a state, a nonce and a PKCE challenge.');
     const params = new URLSearchParams({
       client_id: String(process.env.GOOGLE_CLIENT_ID).trim(),
-      redirect_uri: redirectUri,
+      redirect_uri: googleRedirectUri(),
       response_type: 'code',
       scope: 'openid email profile',
-      access_type: 'offline',
-      prompt: 'consent'
+      state,
+      nonce,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
+      prompt: 'select_account'
     });
-
     return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
   }
 
   /**
-   * Exchanges Google authorization code for user profile
+   * Exchanges the authorization code (with the PKCE verifier) and returns the VERIFIED ID token claims: signature, audience, issuer and
+   * expiry are checked by Google's library. An answer without an ID token is refused (no unverified userinfo fallback).
    */
-  async verifyGoogleCode(code) {
-    const redirectUri = googleRedirectUri();
-    
+  async verifyGoogleCode(code, codeVerifier) {
     try {
-      // Exchange code for tokens
       const tokenResponse = await axios.post('https://oauth2.googleapis.com/token', {
         code,
         client_id: String(process.env.GOOGLE_CLIENT_ID).trim(),
         client_secret: String(process.env.GOOGLE_CLIENT_SECRET || '').trim(),
-        redirect_uri: redirectUri,
-        grant_type: 'authorization_code'
-      });
-
-      const { id_token, access_token } = tokenResponse.data;
-
-      // Verify ID token or fetch userinfo
-      let googleUser = null;
-      if (id_token) {
-        googleUser = await this.verifyGoogleIdToken(id_token);
-      } else {
-        const userInfoRes = await axios.get('https://www.googleapis.com/oauth2/v3/userinfo', {
-          headers: { Authorization: `Bearer ${access_token}` }
-        });
-        googleUser = {
-          googleId: userInfoRes.data.sub,
-          email: userInfoRes.data.email,
-          name: userInfoRes.data.name || userInfoRes.data.email.split('@')[0],
-          avatar: userInfoRes.data.picture || ''
-        };
-      }
-
-      return googleUser;
+        redirect_uri: googleRedirectUri(),
+        grant_type: 'authorization_code',
+        code_verifier: codeVerifier
+      }, { timeout: 15000, maxRedirects: 0 });
+      const idToken = tokenResponse.data && tokenResponse.data.id_token;
+      if (!idToken) throw new Error('Google did not return an ID token.');
+      const ticket = await this.googleClient.verifyIdToken({ idToken, audience: String(process.env.GOOGLE_CLIENT_ID).trim() });
+      return ticket.getPayload();
     } catch (error) {
       const errDetail = error.response?.data?.error_description || error.message;
       throw new AuthError(`Failed to authenticate with Google: ${errDetail}`);
     }
   }
 
-  /**
-   * Verifies Google ID Token sent directly from client-side SDK
-   */
-  async verifyGoogleIdToken(idToken) {
-    try {
-      const ticket = await this.googleClient.verifyIdToken({
-        idToken,
-        audience: process.env.GOOGLE_CLIENT_ID
-      });
-      const payload = ticket.getPayload();
-
-      return {
-        googleId: payload.sub,
-        email: payload.email,
-        name: payload.name || payload.email.split('@')[0],
-        avatar: payload.picture || ''
-      };
-    } catch (error) {
-      throw new AuthError(`Invalid Google ID token: ${error.message}`);
-    }
+  /** The account details Veave trusts from verified Google claims, after the nonce and verified-email checks. */
+  googleIdentity(claims, expectedNonce) {
+    if (!claims || typeof claims !== 'object') throw new AuthError('Google did not confirm the sign-in.');
+    if (!['accounts.google.com', 'https://accounts.google.com'].includes(claims.iss)) throw new AuthError('The sign-in did not come from Google.');
+    if (!expectedNonce || !claims.nonce || !sameText(claims.nonce, expectedNonce)) throw new AuthError('The Google sign-in could not be matched to this browser. Please try again.');
+    if (!claims.sub) throw new AuthError('Google did not return an account id.');
+    if (!claims.email) throw new ValidationError('Google did not return an email address.');
+    if (claims.email_verified !== true && claims.email_verified !== 'true') throw new AuthError('This Google account\'s email address is not verified. Verify it with Google, then try again.');
+    return { providerId: String(claims.sub), email: String(claims.email).toLowerCase(), emailVerified: true, name: claims.name || String(claims.email).split('@')[0], avatar: claims.picture || '' };
   }
 
   /**
    * Generates Apple Sign-In authorization URL
    */
-  getAppleAuthUrl() {
+  getAppleAuthUrl({ state, nonce }) {
     if (!process.env.APPLE_CLIENT_ID) {
       throw new ValidationError('APPLE_CLIENT_ID is not configured in backend environment.');
     }
+    if (!state || !nonce) throw new ValidationError('An Apple sign-in needs a state and a nonce.');
 
     const redirectUri = process.env.APPLE_CALLBACK_URL || `http://localhost:${process.env.PORT || 5001}/api/auth/apple/callback`;
     const params = new URLSearchParams({
@@ -138,7 +115,9 @@ class OAuthService {
       redirect_uri: redirectUri,
       response_type: 'code id_token',
       scope: 'name email',
-      response_mode: 'form_post'
+      response_mode: 'form_post',
+      state,
+      nonce
     });
 
     return `https://appleid.apple.com/auth/authorize?${params.toString()}`;
@@ -147,70 +126,89 @@ class OAuthService {
   /**
    * Verifies Apple ID Token from client SDK or form_post callback
    */
-  async verifyAppleIdToken(idToken) {
+  async verifyAppleIdToken(idToken, expectedNonce) {
+    let payload;
     try {
-      const payload = await appleSignin.verifyIdToken(idToken, {
+      payload = await appleSignin.verifyIdToken(idToken, {
         audience: process.env.APPLE_CLIENT_ID,
-        ignoreExpiration: process.env.NODE_ENV !== 'production'
+        nonce: expectedNonce,
+        ignoreExpiration: false
       });
-
-      return {
-        appleId: payload.sub,
-        email: payload.email
-      };
     } catch (error) {
       throw new AuthError(`Invalid Apple ID token: ${error.message}`);
     }
+    if (!expectedNonce || !payload.nonce || !sameText(payload.nonce, expectedNonce)) throw new AuthError('The Apple sign-in could not be matched to this browser. Please try again.');
+    if (!payload.sub) throw new AuthError('Apple did not return an account id.');
+    const verified = payload.email_verified === true || payload.email_verified === 'true';
+    return { providerId: String(payload.sub), email: payload.email ? String(payload.email).toLowerCase() : '', emailVerified: verified };
   }
 
   /**
-   * Find existing user or create a new user from OAuth profile
+   * The account a verified provider identity signs in to (WP2 / F-SEC3):
+   *
+   *   1. the account already linked to this provider id
+   *   2. intent "link": the signed-in account that started the transaction, if the identity is not linked to anyone else
+   *   3. an account with the same, provider-VERIFIED email that has no password and no other identity of this provider (nothing
+   *      competes with the provider's proof of the email)
+   *   4. a new account
+   *
+   * An unverified email never links or creates anything. An account that has a password is never taken over by email alone: its owner
+   * signs in with the password and connects the provider from Settings (intent "link"), which proves control of both.
    */
-  async findOrCreateOAuthUser({ provider, providerId, email, name, avatar }) {
-    if (!email) {
-      throw new ValidationError('OAuth provider did not return an email address');
+  async resolveOAuthUser({ provider, providerId, email, emailVerified, name, avatar, linkUserId = null }) {
+    const field = provider === 'google' ? 'googleId' : 'appleId';
+    const label = provider === 'google' ? 'Google' : 'Apple';
+    if (!providerId) throw new AuthError(`${label} did not return an account id.`);
+
+    let user = await User.findOne({ [field]: providerId });
+    if (linkUserId) {
+      if (user && String(user._id) !== String(linkUserId)) throw new ForbiddenError(`This ${label} account is already connected to another Veave account.`, 'OAUTH_IDENTITY_IN_USE');
+      if (user) return user;
+      return this.linkIdentity(linkUserId, field, providerId, label);
     }
-
-    // 1. Look for user by provider ID
-    const query = provider === 'google' 
-      ? { googleId: providerId } 
-      : { appleId: providerId };
-    
-    let user = await User.findOne(query);
-
     if (user) {
-      // Update avatar if not already present
-      if (avatar && !user.avatar) {
-        user.avatar = avatar;
-        await user.save();
-      }
+      if (avatar && !user.avatar) { user.avatar = avatar; await user.save(); }
       return user;
     }
 
-    // 2. Look for existing user by email to link account
+    if (!email || !emailVerified) throw new AuthError(`${label} did not confirm this email address, so it cannot be used to sign in.`);
     user = await User.findOne({ email: email.toLowerCase() });
-
     if (user) {
-      if (provider === 'google') user.googleId = providerId;
-      if (provider === 'apple') user.appleId = providerId;
-      if (avatar && !user.avatar) user.avatar = avatar;
-      await user.save();
-      return user;
+      if (user[field]) throw new ForbiddenError(`This email address belongs to a Veave account that is connected to a different ${label} account.`, 'OAUTH_IDENTITY_MISMATCH');
+      if (user.password) throw new ForbiddenError(`An account with this email already signs in with a password. Log in with your password, then connect ${label} under Settings.`, 'OAUTH_LINK_REQUIRES_LOGIN');
+      const linked = await this.linkIdentity(user._id, field, providerId, label);
+      if (avatar && !linked.avatar) { linked.avatar = avatar; await linked.save(); }
+      return linked;
     }
 
-    // 3. Create new user without password requirement
-    if (!(await require('./admin/settingsService').get('platform')).registrationOpen) throw new Error('New registrations are closed right now.');
-    const fallbackName = name || email.split('@')[0];
-    user = await User.create({
-      name: fallbackName,
-      email: email.toLowerCase(),
-      avatar: avatar || '',
-      googleId: provider === 'google' ? providerId : undefined,
-      appleId: provider === 'apple' ? providerId : undefined
-    });
+    if (!(await require('./admin/settingsService').get('platform')).registrationOpen) throw new ValidationError('New registrations are closed right now.');
+    try {
+      user = await User.create({
+        name: name || email.split('@')[0],
+        email: email.toLowerCase(),
+        avatar: avatar || '',
+        [field]: providerId
+      });
+    } catch (error) {
+      // Two sign-ins with the same new email at the same moment: the second finds the account the first created.
+      if (error.code === 11000) return this.resolveOAuthUser({ provider, providerId, email, emailVerified, name, avatar });
+      throw error;
+    }
     await require('./admin/newUserService').onUserCreated(user);
-
     return user;
+  }
+
+  /** Attaches a provider identity to one account, atomically, and never to a second account. */
+  async linkIdentity(userId, field, providerId, label) {
+    const linked = await User.findOneAndUpdate({ _id: userId, $or: [{ [field]: null }, { [field]: { $exists: false } }, { [field]: providerId }] }, { $set: { [field]: providerId } }, { new: true });
+    if (!linked) throw new ForbiddenError(`This Veave account is already connected to a different ${label} account.`, 'OAUTH_IDENTITY_MISMATCH');
+    // Two accounts linking the same identity at the same moment: the later one is undone.
+    const holders = await User.find({ [field]: providerId }).select('_id').sort({ _id: 1 }).lean();
+    if (holders.length > 1 && String(holders[0]._id) !== String(linked._id)) {
+      await User.updateOne({ _id: linked._id, [field]: providerId }, { $unset: { [field]: 1 } });
+      throw new ForbiddenError(`This ${label} account is already connected to another Veave account.`, 'OAUTH_IDENTITY_IN_USE');
+    }
+    return linked;
   }
 }
 

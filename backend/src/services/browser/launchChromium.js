@@ -1,13 +1,14 @@
 const { chromium } = require('playwright');
 
 async function launchChromium({ browserType = chromium, timeout, retries = 1 } = {}) {
-  const launchTimeout = timeout || Math.max(30000, Number.parseInt(process.env.PLAYWRIGHT_LAUNCH_TIMEOUT_MS, 10) || 90000);
+  // PLAYWRIGHT_LAUNCH_TIMEOUT_MS (config/aiConfig, checked at startup) unless the caller gives its own.
+  const launchTimeout = timeout || require('../../config/aiConfig').visualSetting('PLAYWRIGHT_LAUNCH_TIMEOUT_MS');
   let lastError;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     try {
-      // PLAYWRIGHT_CHROMIUM_PATH points straight at the browser binary, so nothing is looked up at start. The flags skip work a scraper never needs.
+      // PLAYWRIGHT_CHROMIUM_PATH points straight at the browser binary, so nothing is looked up at start. The flags skip work a scraper never needs; WebRTC may not send UDP outside the proxy (pages cannot reach the network around browserGuard).
       const executablePath = process.env.PLAYWRIGHT_CHROMIUM_PATH || undefined;
-      return await browserType.launch({ headless: true, timeout: launchTimeout, ...(executablePath ? { executablePath } : {}), args: ['--disable-dev-shm-usage', '--disable-extensions', '--disable-background-networking', '--mute-audio'] });
+      return await browserType.launch({ headless: true, timeout: launchTimeout, ...(executablePath ? { executablePath } : {}), args: ['--disable-dev-shm-usage', '--disable-extensions', '--disable-background-networking', '--mute-audio', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--webrtc-ip-handling-policy=disable_non_proxied_udp'] });
     } catch (error) {
       lastError = error;
       const transient = /timeout|target page, context or browser has been closed|browser closed/i.test(error.message || '');

@@ -19,8 +19,36 @@
 	}
 }
 
+# Security headers (WP2 / F-SEC8). The app's previews are srcdoc frames, which inherit the app's Content-Security-Policy, and the sites
+# people build load scripts and pictures from anywhere; the enforced policy therefore holds only what can never break a preview
+# (framing, plugins, <base>), and the full policy runs as Report-Only until previews move to their own origin (SECURITY_MIGRATION.md).
+(app_security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "SAMEORIGIN"
+		Cross-Origin-Opener-Policy "same-origin-allow-popups"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(self \"https://checkout.razorpay.com\" \"https://api.razorpay.com\"), usb=(), serial=(), bluetooth=(), interest-cohort=()"
+		Content-Security-Policy "frame-ancestors 'self'; base-uri 'self'; object-src 'none'"
+		Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' https://checkout.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com; frame-src 'self' blob: data: https://api.razorpay.com https://checkout.razorpay.com https://www.youtube-nocookie.com https://www.youtube.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+		-Server
+	}
+}
+
+# Published sites run their owners' code, so no script policy is imposed on them; transport and sniffing protections still apply.
+(site_security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
 app.veave.net {
 	encode zstd gzip
+	import app_security_headers
 
 	handle /api/* {
 		reverse_proxy {$VEAVE_UPSTREAM:127.0.0.1:5001}
@@ -44,6 +72,7 @@ app.veave.net {
 		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
 	}
 	encode zstd gzip
+	import site_security_headers
 
 	# Published sites are static files only: never forward API or admin paths from a site hostname.
 	@internal path /api/* /db /db/*
@@ -63,6 +92,7 @@ https:// {
 		on_demand
 	}
 	encode zstd gzip
+	import site_security_headers
 	@internal path /api/* /db /db/*
 	respond @internal 404
 	reverse_proxy {$VEAVE_UPSTREAM:127.0.0.1:5001}
