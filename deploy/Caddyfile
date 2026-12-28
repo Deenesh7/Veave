@@ -78,8 +78,8 @@ app.veave.net {
 	@internal path /api/* /db /db/*
 	respond @internal 404
 
-	# Keeps the original Host header, which the backend uses to pick the site.
-	reverse_proxy {$VEAVE_UPSTREAM:127.0.0.1:5001}
+	# Served by the separate site server (veave-site.service), so a backend restart does not take published sites down.
+	reverse_proxy {$VEAVE_SITE_UPSTREAM:127.0.0.1:5002}
 }
 
 veave.net, www.veave.net {
@@ -95,7 +95,7 @@ https:// {
 	import site_security_headers
 	@internal path /api/* /db /db/*
 	respond @internal 404
-	reverse_proxy {$VEAVE_UPSTREAM:127.0.0.1:5001}
+	reverse_proxy {$VEAVE_SITE_UPSTREAM:127.0.0.1:5002}
 }
 
 # Plain HTTP for customers' own domains: send visitors to HTTPS. (Certificate challenges for these names are answered by

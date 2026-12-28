@@ -57,7 +57,7 @@ https:// {
 	# The app's API and the database explorer are never reachable from a published site's address.
 	@internal path /api/* /db /db/*
 	respond @internal 404
-	reverse_proxy veave-backend:5001
+	reverse_proxy veave-site:5002
 }
 
 # Plain HTTP for those hosts: send visitors to HTTPS (certificate challenges are answered by Caddy before routes run).
