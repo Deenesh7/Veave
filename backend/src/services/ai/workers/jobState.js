@@ -28,6 +28,9 @@ async function markFailed({ jobId, error, failure = error, status = 'failed', er
       status, error: message, errorCode, stepName,
       ...(failure.report ? { validation: failure.report } : {}), leaseOwner: null, leaseExpiresAt: null
     } }).catch((writeError) => logger.error(`Job ${jobId} failure state could not be written: ${writeError.message}`));
+    // WP3: a failed job is not charged: its whole credit hold goes back (recovery retries a failed release), and its slot is freed.
+    await require('../../billing/billingService').release(`job:${jobId}`, `job ${status}`).catch((releaseError) => logger.error(`Job ${jobId}: credit release failed (${releaseError.message}); recovery will retry.`));
+    await require('../../billing/jobConcurrency').releaseSlot(jobId);
     return 'written';
   }
   logger.warn(`Job ${jobId} raised "${String(error?.message).slice(0, 160)}" after reaching state ${current?.status || 'unknown'}; the state was left unchanged.`);

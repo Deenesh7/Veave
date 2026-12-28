@@ -13,6 +13,7 @@
  *   6. collect pictures from those pages whose alt text, title or file name names the subject (identity evidence for the image step).
  * Nothing is copied into the site verbatim; the dossier is material for natural prose.
  */
+const { untrustedFetch } = require('../../security/networkPolicy'); // every download of an untrusted URL: DNS-pinned, redirects re-validated (WP2 / F-SEC5)
 const imageSearch = require('../imageSearch');
 const entityImages = require('../entityImages');
 
@@ -187,7 +188,7 @@ async function fetchHtml(url, { signal, timeoutMs = 12000 } = {}) {
   let current = url;
   for (let hop = 0; hop < 4; hop += 1) {
     await validatePublicUrl(current);
-    const response = await fetch(current, { redirect: 'manual', headers: { 'user-agent': UA, accept: 'text/html,application/xhtml+xml', 'accept-language': 'en' }, signal: timeout(signal, timeoutMs) });
+    const response = await untrustedFetch(current, { redirect: 'manual', headers: { 'user-agent': UA, accept: 'text/html,application/xhtml+xml', 'accept-language': 'en' }, signal: timeout(signal, timeoutMs) });
     if (response.status >= 300 && response.status < 400 && response.headers.get('location')) { current = new URL(response.headers.get('location'), current).href; continue; }
     if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
     if (!/html|xml|text/i.test(response.headers.get('content-type') || 'text/html')) throw new Error('not a web page');

@@ -277,6 +277,8 @@ async function validateAndRepair(initialFiles, { repair, run = executeProject, o
     try { changes = await repair(files, diagnostics, structuredClone(report.history)); }
     catch (error) {
       abort();
+      // The job's AI budget ran out (or a model setting is invalid): reported as itself, never as an unusable repair answer.
+      if (error?.code === 'AI_BUDGET_EXHAUSTED' || error?.code === 'AI_MODEL_CONFIG_INVALID') throw error;
       const repairKind = repairFailureKind(error);
       throw stop(repairKind === FAILURE_KIND.PROVIDER ? 'blocked' : 'failed',
         repairKind === FAILURE_KIND.PROVIDER

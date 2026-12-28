@@ -71,4 +71,4 @@ function mergeText(baseText, oursText, theirsText) {
   return out.join('\n');
 }
 
-module.exports = { mergeText };
+module.exports = { mergeText, lcsHunks };

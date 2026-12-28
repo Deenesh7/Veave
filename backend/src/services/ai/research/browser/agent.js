@@ -99,7 +99,7 @@ async function runResearchAgent({ prompt, analysis, toolbox, ctx, service, model
     let completion;
     try {
       completion = await service.generateCompletion(messages.map(({ __compacted, ...rest }) => rest), {
-        model, tools: toolbox.definitions, tool_choice: last ? { type: 'function', function: { name: 'finish_research' } } : 'auto',
+        task: 'research', model, tools: toolbox.definitions, tool_choice: last ? { type: 'function', function: { name: 'finish_research' } } : 'auto',
         temperature: 0.2, max_tokens: 2500, timeout: 90000, signal, reasoning: { effort: 'low', exclude: true }
       });
     } catch (error) {

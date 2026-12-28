@@ -9,6 +9,8 @@
  *
  * Nothing here decides what to research: the model calls the tools (tools.js) and this class only does the browsing safely.
  */
+const { newGuardedContext } = require('../../../security/browserGuard'); // untrusted pages: every connection checked at connect time (WP2 / F-SEC5)
+const { untrustedFetch } = require('../../../security/networkPolicy'); // every download of an untrusted URL: DNS-pinned, redirects re-validated (WP2 / F-SEC5)
 const { chromium } = require('playwright');
 const { launchChromium } = require('../../../browser/launchChromium');
 const { UA, looksBlocked, RobotsCache, createHostGuard } = require('./safety');
@@ -57,6 +59,8 @@ class ResearchSession {
     this.log = log;
     this.browserType = browserType;
     this.assertPublic = createHostGuard(validate ? { validate } : {});
+    // A caller-injected check (tests standing in for public sites) also governs the browser proxy and downloads; production passes none.
+    this.injectedValidate = validate || null;
     this.onEvent = onEvent;
     this.headed = flag(env.RESEARCH_BROWSER_HEADED, false);
     this.robots = new RobotsCache({ fetchText: (url) => this.fetchText(url) });
@@ -90,10 +94,10 @@ class ResearchSession {
     this.browser = this.headed
       ? await this.browserType.launch({ headless: false, slowMo: int(this.env.RESEARCH_BROWSER_SLOWMO_MS, 120), timeout: 60000, ...(executablePath ? { executablePath } : {}) })
       : await launchChromium({ browserType: this.browserType });
-    this.context = await this.browser.newContext({
+    this.context = await newGuardedContext(this.browser, {
       userAgent: UA, viewport: { width: 1366, height: 860 }, locale: 'en-US', acceptDownloads: false, serviceWorkers: 'block',
       permissions: [], javaScriptEnabled: true, bypassCSP: false, ignoreHTTPSErrors: false
-    });
+    }, { validate: this.injectedValidate });
     this.context.setDefaultNavigationTimeout(this.limits.pageTimeoutMs);
     this.context.setDefaultTimeout(this.limits.pageTimeoutMs);
     // Every request the browser makes goes through the same public-network check, redirects and sub-resources included.
@@ -125,7 +129,7 @@ class ResearchSession {
     let current = url;
     for (let hop = 0; hop < 3; hop += 1) {
       await this.assertPublic(current);
-      const response = await fetch(current, { redirect: 'manual', headers: { 'user-agent': UA, accept: 'text/plain,*/*;q=0.5' }, signal: this.signal ? AbortSignal.any([this.signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000) });
+      const response = await untrustedFetch(current, { validate: this.injectedValidate, redirect: 'manual', headers: { 'user-agent': UA, accept: 'text/plain,*/*;q=0.5' }, signal: this.signal ? AbortSignal.any([this.signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000) });
       if (response.status >= 300 && response.status < 400 && response.headers.get('location')) { current = new URL(response.headers.get('location'), current).href; continue; }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return (await response.text()).slice(0, 200000);
@@ -229,7 +233,7 @@ class ResearchSession {
     let response = null;
     for (let hop = 0; hop < 5; hop += 1) {
       await this.assertPublic(current);
-      response = await fetch(current, { redirect: 'manual', headers: { 'user-agent': UA, accept: 'application/pdf,*/*;q=0.5' }, signal: this.signal ? AbortSignal.any([this.signal, AbortSignal.timeout(this.limits.pageTimeoutMs)]) : AbortSignal.timeout(this.limits.pageTimeoutMs) });
+      response = await untrustedFetch(current, { validate: this.injectedValidate, redirect: 'manual', headers: { 'user-agent': UA, accept: 'application/pdf,*/*;q=0.5' }, signal: this.signal ? AbortSignal.any([this.signal, AbortSignal.timeout(this.limits.pageTimeoutMs)]) : AbortSignal.timeout(this.limits.pageTimeoutMs) });
       if (response.status >= 300 && response.status < 400 && response.headers.get('location')) { current = new URL(response.headers.get('location'), current).href; response = null; continue; }
       break;
     }

@@ -402,14 +402,16 @@ const NLU_MAX_TOKENS = () => Number.parseInt(process.env.INTENT_MAX_TOKENS, 10) 
 const NLU_TIMEOUT = () => Number.parseInt(process.env.INTENT_TIMEOUT_MS, 10) || 30000;
 // The model the NLU step uses: INTENT_MODEL, or the model of the job it runs in. The fallback is a different provider's model.
 const primaryModel = () => String(process.env.INTENT_MODEL || '').trim() || null;
-const fallbackModel = () => String(process.env.INTENT_FALLBACK_MODEL ?? 'google/gemini-2.5-flash').trim() || null;
+// INTENT_FALLBACK_MODEL (config/aiConfig): optional, with no model written into the code; unset means the intent step has no fallback.
+const fallbackModel = () => require('../../config/aiConfig').intentFallbackModel();
 
 /** One structured model call through the configured provider, in the given model scope (null = the current one). */
 function askWith(model) {
   const openrouter = require('./openrouterService');
   const modelScope = require('../../utils/modelScope');
   return async (messages, { signal } = {}) => modelScope.run(model, async () => {
-    const result = await openrouter.generateCompletion(messages, { temperature: 0, max_tokens: NLU_MAX_TOKENS(), response_format: { type: 'json_object' }, reasoning: { effort: 'low', exclude: true }, timeout: NLU_TIMEOUT(), signal });
+    // Counted as an intent call in the job's budget; this service handles its own fallback model, so routing adds none (fallback: false).
+    const result = await openrouter.generateCompletion(messages, { task: 'intent', fallback: false, temperature: 0, max_tokens: NLU_MAX_TOKENS(), response_format: { type: 'json_object' }, reasoning: { effort: 'low', exclude: true }, timeout: NLU_TIMEOUT(), signal });
     return { content: String(result?.content || ''), usage: result?.usage || null, model: model || modelScope.current() || 'default' };
   });
 }
@@ -426,9 +428,23 @@ function defaultAsk() {
       if (parseJson(again.content) || !backup) return again;
       throw new Error('The intent model gave no valid JSON twice.');
     } catch (error) {
-      if (options.signal?.aborted || !backup || ['OPENROUTER_AUTH_ERROR', 'OPENROUTER_INSUFFICIENT_CREDITS'].includes(error?.code)) throw error;
+      if (options.signal?.aborted || !backup || ['OPENROUTER_AUTH_ERROR', 'OPENROUTER_INSUFFICIENT_CREDITS', 'AI_BUDGET_EXHAUSTED', 'AI_MODEL_CONFIG_INVALID'].includes(error?.code)) throw error;
       logger.warn(`Intent model failed (${error?.code || 'error'}: ${String(error?.message || error).slice(0, 120)}); asking ${backup}.`);
-      return askWith(backup)(messages, options);
+      // Recorded with the job's other fallbacks (this service chooses its own fallback model, so routing does not record it).
+      const budget = require('./executionBudget').current();
+      const from = error?.model || require('./openrouterService').routeFor({ task: 'intent' }).models[0];
+      try {
+        const answer = await askWith(backup)(messages, options);
+        budget?.noteFallback({ task: 'intent', from, to: backup, reason: require('./modelRouting').failureKind(error), outcome: 'succeeded' });
+        return answer;
+      } catch (backupError) {
+        budget?.noteFallback({ task: 'intent', from, to: backup, reason: require('./modelRouting').failureKind(error), outcome: 'failed' });
+        // A fallback model the provider does not know (retired or misspelt) is a configuration fault, not a passing outage: say so plainly.
+        if (require('./modelRouting').failureKind(backupError) === 'model_unavailable') {
+          logger.error(`INTENT_FALLBACK_MODEL=${backup} is not available from the AI provider (${String(backupError?.message || backupError).slice(0, 160)}). Set INTENT_FALLBACK_MODEL to a model the provider serves; until then a failed intent call falls back to the word rules.`);
+        }
+        throw backupError;
+      }
     }
   };
 }

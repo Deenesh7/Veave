@@ -32,7 +32,10 @@ async function completeOpenRouterResponse(messages, completion, {
       { role: 'assistant', content: combined },
       { role: 'user', content: continuationInstruction }
     ], {
-      model,
+      // The rest of the same answer: asked of the model that wrote its beginning, and counted as part of that call's work.
+      model: completion?.model || model,
+      pinModel: Boolean(completion?.model),
+      countAs: 'other',
       temperature: 0,
       max_tokens: 16000,
       plugins: [{ id: 'context-compression' }],

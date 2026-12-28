@@ -178,7 +178,10 @@ async function runDualAgent({ runId, requireApproval = true, userId, projectId, 
     model: builderModel,
     onProgress: (progress) => onEvent({ type: 'validation_progress', progress })
   });
-  project.files = updatedFiles;
+  // The rules gate ran before validation here, so the validated files are the files saved; the last check confirms it.
+  agentService._assertSaving(updatedFiles);
+  // Written first (one history transaction, revision-checked); the checkpoint below is recorded only after it succeeded.
+  await agentService._writeProject({ project, userId, files: updatedFiles, label: request });
 
   const conversation = await sessionManager.getOrCreateSession({ projectId, userId, initialProject: project });
   conversation.messages.push({ role: 'user', content: request });
@@ -193,7 +196,6 @@ async function runDualAgent({ runId, requireApproval = true, userId, projectId, 
     validation: project.validation
   });
   conversation.messages.push({ role: 'assistant', content: summary, actions: finalActions });
-  await project.save();
   await conversation.save();
   require('../mail/jobEmails').emailUser(userId, 'project', { projectId, projectName: project.name, summary });
 

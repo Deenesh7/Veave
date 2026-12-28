@@ -35,12 +35,81 @@ function sourceSnapshot(files = []) {
     .map((file) => ({ path: file.path, content: file.content, language: file.language, encoding: file.encoding || 'utf8' }));
 }
 
-function restoreWithBinaryAssets(snapshot = [], currentFiles = []) {
-  const binaries = currentFiles
-    .filter((file) => file?.encoding === 'base64')
+/**
+ * Moving between checkpoints (undo, redo, restore) without destroying work done since. `from` is the checkpoint the project was
+ * last at, `to` the one asked for, `current` the project's files now (which may hold manual edits made after `from`). Only what
+ * changed between the two checkpoints is applied, file by file:
+ *  - a file still exactly as `from` left it takes the `to` version (or is removed / added);
+ *  - a file the move does not change keeps its current content, so manual edits to it survive;
+ *  - a file changed both by hand and by the move is merged line by line (threeWayMerge); when both changed the same lines it is
+ *    a conflict, and the move is refused with a ConflictError naming the files: nothing is written.
+ * Binary assets are never part of checkpoints and stay as they are. Returns { files, exact } (`exact`: the result is the `to`
+ * checkpoint itself, so its validation report still describes the project).
+ */
+function planCheckpointMove({ current = [], from = [], to = [] }) {
+  const { mergeText } = require('./threeWayMerge');
+  const { ConflictError } = require('../../utils/errors');
+  const text = (list) => new Map((list || []).filter((file) => file && file.encoding !== 'base64').map((file) => [file.path, file]));
+  const now = text(current); const base = text(from); const want = text(to);
+  const contentOf = (map, path) => (map.has(path) ? String(map.get(path).content ?? '') : null);
+  const order = [...new Set([...current.map((file) => file?.path), ...to.map((file) => file?.path), ...from.map((file) => file?.path)])].filter(Boolean);
+  const result = new Map();
+  const conflicts = [];
+  let exact = true;
+  for (const path of order) {
+    if (!now.has(path) && !base.has(path) && !want.has(path)) continue; // a binary asset: handled below
+    const c = contentOf(now, path); const b = contentOf(base, path); const w = contentOf(want, path);
+    let chosen;
+    if (c === b) chosen = w; // untouched since the checkpoint: take the asked-for version
+    else if (w === b || c === w) chosen = c; // the move does not touch this file, or it is already as asked: keep what is there now
+    else if (c !== null && b !== null && w !== null) {
+      chosen = mergeText(b, c, w);
+      if (chosen === null) { conflicts.push(path); continue; }
+    } else { conflicts.push(path); continue; } // created or deleted on one side and edited on the other
+    if (chosen !== w) exact = false;
+    if (chosen !== null) {
+      const meta = now.get(path) || want.get(path) || base.get(path);
+      result.set(path, { path, content: chosen, language: meta.language, encoding: 'utf8' });
+    }
+  }
+  if (conflicts.length) {
+    const error = new ConflictError(`This would overwrite changes made after that version in ${conflicts.slice(0, 5).join(', ')}${conflicts.length > 5 ? ` and ${conflicts.length - 5} more` : ''}. Nothing was changed. Undo or save those edits differently, then try again.`, 'HISTORY_CONFLICT');
+    error.conflicts = conflicts;
+    throw error;
+  }
+  const binaries = current.filter((file) => file?.encoding === 'base64' && !result.has(file.path))
     .map((file) => ({ path: file.path, content: file.content, language: file.language, encoding: 'base64', blob: file.blob || null }));
-  const sourcePaths = new Set(snapshot.map((file) => file.path));
-  return [...snapshot, ...binaries.filter((file) => !sourcePaths.has(file.path))];
+  return { files: [...result.values(), ...binaries], exact };
+}
+
+/**
+ * Applies a checkpoint move to the project and saves it only if nobody saved the project since it was read (revision check),
+ * so a concurrent edit is never overwritten. Throws (and changes nothing) on a conflict.
+ */
+async function moveProjectToCheckpoint(session, fromCp, targetCp, { userId = null, expectedRevision = null, idempotencyKey = null } = {}) {
+  const loaded = await Project.findById(session.projectId);
+  if (!loaded) throw new Error('Project not found');
+  const revision = loaded.revision || 0;
+  const history = require('../history/projectHistory');
+  if (expectedRevision !== null && expectedRevision !== undefined && expectedRevision !== '') {
+    const expected = history.wholeRevision(expectedRevision, 'expectedRevision');
+    if (expected !== revision) throw history.conflict(revision, expected);
+  }
+  await require('../history/undoRedo').assertNoWritingJob(session.projectId);
+  const current = await hydrateFiles(loaded.files || []);
+  const { files, exact } = planCheckpointMove({ current, from: fromCp?.filesSnapshot || targetCp.filesSnapshot, to: targetCp.filesSnapshot });
+  // The checkpoint's other state (validation, dependencies, theme) is worked out on the loaded document and written with the files.
+  applyCheckpointState(loaded, targetCp);
+  // A result that kept edits made after the checkpoint is not the checkpoint's verified build: its old report would show a stale preview.
+  const state = loaded.toObject();
+  const set = { validation: exact ? (state.validation ?? null) : null, dependencies: state.dependencies, settings: state.settings };
+  // One transaction of the project history (so the restore can be undone), written only if nobody saved the project since it was read.
+  const written = await history.commitProjectChange({
+    projectId: session.projectId, userId, kind: 'restore', label: `Restored checkpoint ${targetCp.stepNumber}: ${String(targetCp.changeSummary || targetCp.userPrompt || '').slice(0, 150)}`,
+    source: 'conversation.restore', baseRevision: revision, files, set, recordEmpty: true, idempotencyKey,
+    meta: { conversationId: session.conversationId, checkpointId: targetCp.checkpointId }
+  });
+  return { project: written.project, exact };
 }
 
 async function syncProjectFilesTable(projectId, userId, files = []) {
@@ -456,120 +525,50 @@ class SessionManager {
   }
 
   /**
-   * Undo: Reverts the project to the immediately previous checkpoint in this session.
-   * Multiple undos move backward step-by-step through session history.
-   * Does NOT reload or recreate the session.
+   * Undo / redo from the conversation: one step of the project's unified history (services/history/undoRedo), the same mechanism every
+   * other undo uses. Changes made since in other files or lines are kept; overlapping changes refuse the step (nothing written). The
+   * conversation only gets a message saying what happened; its checkpoints stay the record of the AI turns.
+   * @param {object} [opts] { expectedRevision, idempotencyKey, exceptJobId (the chat job that asked for it) }
    */
-  async undo(id, userId = null) {
-    const session = await this.getSession(id);
-    if (!session) throw new Error('Session not found or expired');
-
-    if (!Array.isArray(session.checkpoints) || session.checkpoints.length <= 1 || session.currentIndex <= 0) {
-      throw new Error('No previous session checkpoint to undo');
-    }
-
-    session.currentIndex -= 1;
-    const targetCp = session.checkpoints[session.currentIndex];
-    session.activeGenerationId = targetCp.checkpointId;
-
-    const project = await Project.findById(session.projectId);
-    if (!project) throw new Error('Project not found');
-
-    // Restore verified state cleanly without running slow full runner validation
-    project.files = restoreWithBinaryAssets(targetCp.filesSnapshot, project.files);
-    applyCheckpointState(project, targetCp);
-
-    await project.save();
-    require('../search/projectIndexHooks').invalidate(project._id); // undo/redo/restore changed the saved files
-    await syncProjectFilesTable(project._id, userId, project.files);
-
-    const rollbackSummary = `Reverted to Checkpoint ${targetCp.stepNumber}: "${targetCp.changeSummary || targetCp.userPrompt}"`;
-
-    session.messages.push({
-      role: 'assistant',
-      content: `${rollbackSummary}. Interface state successfully restored.`,
-      generationId: targetCp.checkpointId,
-      changeSummary: rollbackSummary,
-      actions: [{ type: 'rollback', path: 'src/App.jsx', reason: 'User requested session undo' }],
-      timestamp: new Date()
-    });
-
-    session.lastActivityAt = new Date();
-    session.expiresAt = new Date(Date.now() + this.TTL_MS);
-
-    await session.save();
-
-    return {
-      success: true,
-      project: await editorViewOf(project),
-      conversation: this.formatSessionResponse(session),
-      restoredGeneration: {
-        generationId: targetCp.checkpointId,
-        versionNumber: targetCp.stepNumber,
-        userPrompt: targetCp.userPrompt,
-        changeSummary: targetCp.changeSummary
-      },
-      activeGenerationId: targetCp.checkpointId,
-      canUndo: session.currentIndex > 0,
-      canRedo: session.currentIndex < session.checkpoints.length - 1,
-      currentIndex: session.currentIndex
-    };
+  async undo(id, userId = null, opts = {}) {
+    return this._historyStep(id, userId, 'undo', opts);
   }
 
-  /**
-   * Redo: Moves forward to the next checkpoint in this session.
-   */
-  async redo(id, userId = null) {
+  async redo(id, userId = null, opts = {}) {
+    return this._historyStep(id, userId, 'redo', opts);
+  }
+
+  async _historyStep(id, userId, direction, { expectedRevision = null, idempotencyKey = null, exceptJobId = null } = {}) {
     const session = await this.getSession(id);
     if (!session) throw new Error('Session not found or expired');
-
-    if (!Array.isArray(session.checkpoints) || session.currentIndex >= session.checkpoints.length - 1) {
-      throw new Error('No forward session checkpoint to redo');
+    const undoRedo = require('../history/undoRedo');
+    // The conversation's undo takes back the newest AI change (hand edits made since are kept, or the undo is refused as a conflict).
+    const result = await undoRedo.step({ projectId: session.projectId, userId, direction, expectedRevision, idempotencyKey, exceptJobId, source: `conversation.${direction}`, undoTarget: direction === 'undo' ? { kinds: undoRedo.AI_KINDS } : {} });
+    const project = result.project;
+    require('../search/projectIndexHooks').invalidate(project._id); // undo/redo changed the saved files
+    if (!result.replayed) {
+      const summary = `${direction === 'undo' ? 'Undid' : 'Redid'}: ${result.reversed?.label || result.reversed?.kind || 'the last change'}`;
+      session.messages.push({
+        role: 'assistant', content: `${summary}.`, generationId: session.activeGenerationId, changeSummary: summary,
+        actions: [{ type: direction === 'undo' ? 'rollback' : 'redo', path: '', reason: `User requested ${direction}` }], timestamp: new Date()
+      });
+      session.lastActivityAt = new Date();
+      session.expiresAt = new Date(Date.now() + this.TTL_MS);
+      await session.save();
     }
-
-    session.currentIndex += 1;
-    const targetCp = session.checkpoints[session.currentIndex];
-    session.activeGenerationId = targetCp.checkpointId;
-
-    const project = await Project.findById(session.projectId);
-    if (!project) throw new Error('Project not found');
-
-    project.files = restoreWithBinaryAssets(targetCp.filesSnapshot, project.files);
-    applyCheckpointState(project, targetCp);
-
-    await project.save();
-    require('../search/projectIndexHooks').invalidate(project._id); // undo/redo/restore changed the saved files
-    await syncProjectFilesTable(project._id, userId, project.files);
-
-    const redoSummary = `Restored forward to Checkpoint ${targetCp.stepNumber}: "${targetCp.changeSummary || targetCp.userPrompt}"`;
-
-    session.messages.push({
-      role: 'assistant',
-      content: `${redoSummary}. Interface state successfully restored.`,
-      generationId: targetCp.checkpointId,
-      changeSummary: redoSummary,
-      actions: [{ type: 'redo', path: 'src/App.jsx', reason: 'User requested session redo' }],
-      timestamp: new Date()
-    });
-
-    session.lastActivityAt = new Date();
-    session.expiresAt = new Date(Date.now() + this.TTL_MS);
-
-    await session.save();
-
+    const status = await undoRedo.status(session.projectId);
     return {
       success: true,
+      replayed: result.replayed,
+      transactionId: result.transaction?.transactionId || null,
+      reversed: result.reversed,
       project: await editorViewOf(project),
       conversation: this.formatSessionResponse(session),
-      restoredGeneration: {
-        generationId: targetCp.checkpointId,
-        versionNumber: targetCp.stepNumber,
-        userPrompt: targetCp.userPrompt,
-        changeSummary: targetCp.changeSummary
-      },
-      activeGenerationId: targetCp.checkpointId,
-      canUndo: session.currentIndex > 0,
-      canRedo: session.currentIndex < session.checkpoints.length - 1,
+      restoredGeneration: result.reversed ? { generationId: session.activeGenerationId, changeSummary: result.reversed.label || '' } : null,
+      activeGenerationId: session.activeGenerationId,
+      canUndo: status.canUndoAi,
+      canRedo: status.canRedo,
+      history: status,
       currentIndex: session.currentIndex
     };
   }
@@ -577,7 +576,7 @@ class SessionManager {
   /**
    * Jump directly to a specific checkpoint in the session (Lineage UI Restore)
    */
-  async restoreToCheckpoint(id, targetCheckpointId, userId = null) {
+  async restoreToCheckpoint(id, targetCheckpointId, userId = null, { expectedRevision = null, idempotencyKey = null } = {}) {
     const session = await this.getSession(id);
     if (!session) throw new Error('Session not found or expired');
 
@@ -588,16 +587,11 @@ class SessionManager {
       throw new Error('Target checkpoint not found in session');
     }
 
-    session.currentIndex = targetIdx;
+    const fromCp = session.checkpoints[session.currentIndex] || null;
     const targetCp = session.checkpoints[targetIdx];
+    const { project } = await moveProjectToCheckpoint(session, fromCp, targetCp, { userId, expectedRevision, idempotencyKey });
+    session.currentIndex = targetIdx;
     session.activeGenerationId = targetCp.checkpointId;
-
-    const project = await Project.findById(session.projectId);
-    if (!project) throw new Error('Project not found');
-
-    project.files = restoreWithBinaryAssets(targetCp.filesSnapshot, project.files);
-    applyCheckpointState(project, targetCp);
-    await project.save();
     require('../search/projectIndexHooks').invalidate(project._id); // undo/redo/restore changed the saved files
     await syncProjectFilesTable(project._id, userId, project.files);
 
@@ -683,3 +677,4 @@ class SessionManager {
 }
 
 module.exports = new SessionManager();
+module.exports.planCheckpointMove = planCheckpointMove;

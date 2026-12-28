@@ -30,19 +30,25 @@ const CATEGORY_PRIORITY = { asset: 1, layout: 2, overlap: 3, typography: 4, colo
 // Defect kinds that make a page visibly broken. Only these (when introduced by the edit) can fail a job.
 const imageDiagnostics = require('./imageDiagnostics');
 const BLOCKING_KINDS = new Set(['broken-image', 'collapsed-image', 'horizontal-scroll', 'text-overlap']);
-const DEFAULT_VIEWPORTS = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
-
+/**
+ * The visual validation settings (config/aiConfig visualSettings: every value checked, an invalid one is an error naming it). `env`
+ * lets a test pass its own settings. viewports are [{ name, width, height }], the first one the primary viewport.
+ */
 function resolveConfig(env = process.env) {
-  const viewports = String(env.INCREMENTAL_VISUAL_VIEWPORTS || '').split(',').map((value) => Number.parseInt(value, 10)).filter((value) => value >= 320 && value <= 3000);
+  const settings = require('../../config/aiConfig').visualSettings(env);
   return {
-    enabled: !/^(?:0|off|false|no)$/i.test(String(env.INCREMENTAL_VISUAL_VALIDATION || 'on')),
-    enforce: !/^(?:0|off|false|no)$/i.test(String(env.INCREMENTAL_VISUAL_ENFORCE || 'on')),
-    maxRepairs: Math.max(0, Math.min(5, Number.parseInt(env.INCREMENTAL_VISUAL_MAX_REPAIRS, 10) || 2)),
-    maxRoutes: Math.max(1, Math.min(8, Number.parseInt(env.INCREMENTAL_VISUAL_MAX_ROUTES, 10) || 4)),
-    themeMaxRoutes: Math.max(1, Math.min(30, Number.parseInt(env.INCREMENTAL_THEME_MAX_ROUTES, 10) || 12)),
-    viewports: viewports.length ? viewports.map((width) => ({ width, height: width < 600 ? 844 : 900 })) : DEFAULT_VIEWPORTS
+    enabled: settings.enabled,
+    enforce: settings.enforce,
+    maxRepairs: settings.maxRepairs,
+    maxRoutes: settings.maxRoutes,
+    themeMaxRoutes: settings.themeMaxRoutes,
+    viewports: settings.viewports.map(({ name, width, height }) => ({ name, width, height })),
+    visual: settings // the full visual settings (scoring, review, capture) for the scope-aware comparison
   };
 }
+
+/** The status of the visual-scope check for each visual outcome (services/visual/score.js). RETRY never ends a run. */
+const VISUAL_CHECK_STATUS = { PASS: 'passed', REJECTED: 'failed', REVIEW_REQUIRED: 'review', INCOMPLETE: 'review', RETRY: 'review' };
 
 /* -------------------------------------------------------------------------------------------------------------- */
 /* In-page defect inspector (runs inside the rendered project; must stay self-contained)                          */
@@ -610,7 +616,9 @@ const blockingOf = (defects) => defects.filter((defect) => BLOCKING_KINDS.has(de
  */
 function requestedIssues(requested, expected) {
   if (!requested || requested.ok || requested.error) return [];
-  const issues = requested.missingTexts.map((text) => ({ source: 'requested-content-missing', kind: 'missing-text', selector: null, route: expected?.route, detail: `The requested text from the real page is not shown: "${text.slice(0, 200)}". Add it exactly, at its place in the page.` }));
+  const issues = requested.missingTexts.map((text) => ({ source: 'requested-content-missing', kind: 'missing-text', selector: null, route: expected?.route, detail: expected?.exact
+    ? `The text the user asked for is not shown on the page exactly: "${text.slice(0, 200)}". Use exactly this text (same words, same spelling) in the element the user named.`
+    : `The requested text from the real page is not shown: "${text.slice(0, 200)}". Add it exactly, at its place in the page.` }));
   if ((requested.removedWords || []).length) issues.push({ source: 'unrequested-change', kind: 'removed-content', selector: null, route: expected?.route, detail: `The edit removed existing content the user did not ask to change (words: ${requested.removedWords.slice(0, 15).join(', ')}). Restore it; only add the requested part.` });
   if (!requested.assetShown) issues.push({ source: 'requested-content-missing', kind: 'missing-image', selector: null, route: expected?.route, detail: `None of the real page images for the requested part is shown. Use one of: ${(expected?.assetPaths || []).slice(0, 6).join(', ')}` });
   return issues;
@@ -634,7 +642,7 @@ function themeRepairDetail(requested, theme, files, reach) {
 async function runIncrementalValidation({
   beforeFiles, afterFiles, changedPaths = [], knownRoutes = [], viewingRoute = null, focusTerms = [],
   expectedContent = null, verifyContent = null, inspectContent = null, requestedLink = null, spacingRequest = false, layoutRequest = null, themeRequest = null,
-  render, reference = null, routing = null, repair = null, rebuild = null, fidelity, onState = async () => {}, signal = null,
+  render, reference = null, routing = null, repair = null, rebuild = null, fidelity, onState = async () => {}, signal = null, visualRequest = null,
   config = resolveConfig(), buildResult = { status: 'passed', detail: 'syntax, build and runtime smoke checks passed' }
 }) {
   const timeline = [];
@@ -656,7 +664,12 @@ async function runIncrementalValidation({
   const routes = plan.routes.length ? plan.routes : ['/'];
 
   // Baseline: how the pages looked before this edit. Defects that already existed are never "introduced" by it.
+  // A page whose own code did not render before the edit has nothing to preserve: its baseline is empty, so every defect after the edit
+  // counts as new. A baseline that could not be measured for any other reason (browser, timeout) leaves the comparison INCOMPLETE,
+  // which can never pass (see the comparison-complete check).
   const baseline = new Map();
+  const incomplete = [];
+  const unrenderedBefore = new Set();
   const skipped = [];
   const measure = async (files, routePath, viewport) => {
     signal?.throwIfAborted();
@@ -664,8 +677,13 @@ async function runIncrementalValidation({
   };
   for (const routePath of routes) {
     for (const viewport of config.viewports) {
-      try { baseline.set(`${routePath}@${viewport.width}`, (await measure(beforeFiles, routePath, viewport)).defects); }
-      catch (error) { if (signal?.aborted) throw error; baseline.set(`${routePath}@${viewport.width}`, null); }
+      const slot = `${routePath}@${viewport.width}`;
+      try { baseline.set(slot, (await measure(beforeFiles, routePath, viewport)).defects); }
+      catch (error) {
+        if (signal?.aborted) throw error;
+        if (error?.code === 'PREVIEW_DID_NOT_RENDER') { baseline.set(slot, []); unrenderedBefore.add(slot); }
+        else { baseline.set(slot, null); incomplete.push(`${slot}: the page before the edit could not be measured (${String(error.message).slice(0, 160)})`); }
+      }
     }
   }
 
@@ -716,14 +734,14 @@ async function runIncrementalValidation({
           const result = await measure(files, routePath, viewport);
           const base = baseline.get(slot);
           if (base === null || base === undefined) {
-            perRoute.push({ route: routePath, viewport: viewport.width, defects: result.defects.length, baseline: 'unavailable' });
+            perRoute.push({ route: routePath, viewport: viewport.width, defects: result.defects.length, baseline: 'unavailable', compared: false });
             continue;
           }
           const diff = diffDefects(base, result.defects);
           introduced = introduced.concat(diff.introduced.map((defect) => ({ ...defect, route: routePath, viewport: viewport.width })));
           resolved = resolved.concat(diff.resolved.map((defect) => ({ ...defect, route: routePath, viewport: viewport.width })));
           preexisting = preexisting.concat(diff.preexisting.map((defect) => ({ ...defect, route: routePath, viewport: viewport.width })));
-          perRoute.push({ route: routePath, viewport: viewport.width, defects: result.defects.length, introduced: diff.introduced.length, resolved: diff.resolved.length, preexisting: diff.preexisting.length });
+          perRoute.push({ route: routePath, viewport: viewport.width, defects: result.defects.length, introduced: diff.introduced.length, resolved: diff.resolved.length, preexisting: diff.preexisting.length, compared: true, ...(unrenderedBefore.has(slot) ? { baseline: 'did-not-render' } : {}) });
         } catch (error) {
           if (signal?.aborted) throw error;
           renderFailures += 1;
@@ -787,13 +805,13 @@ async function runIncrementalValidation({
     if (layoutRequest) {
       try {
         const route = viewingRoute || primaryRoute;
-        if (!layoutBefore) layoutBefore = await render(beforeFiles, { routePath: route, viewport: primaryViewport, inspect: layoutInspector, argument: { count: layoutRequest.count, anchors: layoutRequest.anchors } }).catch(() => null);
+        if (!layoutBefore) layoutBefore = await render(beforeFiles, { routePath: route, viewport: primaryViewport, inspect: layoutInspector, argument: { count: layoutRequest.count, anchors: layoutRequest.anchors } }); // a failure is an unmeasured arrangement (below), never "nothing to arrange"
         const followed = layoutTarget(layoutRequest, layoutBefore);
         const arranged = followed ? await render(files, { routePath: route, viewport: primaryViewport, inspect: layoutInspector, argument: { srcs: followed } }) : null;
         layout = { ...(arranged ? verifyLayoutRequest(layoutRequest, layoutBefore, arranged) : { ok: true, skipped: true, detail: 'no stacked images were found before the edit' }), route };
       } catch (error) {
         if (signal?.aborted) throw error;
-        layout = { ok: true, skipped: true, detail: `the arrangement could not be measured: ${String(error.message).slice(0, 160)}` };
+        layout = { ok: true, skipped: true, unmeasured: true, route: viewingRoute || primaryRoute, detail: `the arrangement could not be measured: ${String(error.message).slice(0, 160)}` };
       }
     }
     // "Change to light theme": the painted page itself must match, on EVERY known route, whatever the source says.
@@ -808,10 +826,10 @@ async function runIncrementalValidation({
           perThemeRoute.push({ route, ...verifyThemeRequest(themeRequest, measured) });
         } catch (error) {
           if (signal?.aborted) throw error;
-          perThemeRoute.push({ route, ok: true, skipped: true, detail: `could not be measured: ${String(error.message).slice(0, 160)}` });
+          perThemeRoute.push({ route, ok: true, skipped: true, unmeasured: true, detail: `could not be measured: ${String(error.message).slice(0, 160)}` });
         }
       }
-      theme = { ...themeValidation.summarizeThemeRoutes(themeRequest, perThemeRoute), route: viewingRoute || primaryRoute };
+      theme = { ...themeValidation.summarizeThemeRoutes(themeRequest, perThemeRoute), route: viewingRoute || primaryRoute, unmeasured: perThemeRoute.filter((entry) => entry.unmeasured).map((entry) => `${entry.route}: ${entry.detail}`) };
     }
     // Do the files changed so far (including repairs) influence the running app?
     const reachNow = themeValidation.analyzeReach(beforeFiles, files, allChanged);
@@ -898,6 +916,69 @@ async function runIncrementalValidation({
     if (!remaining) break;
   }
 
+  // ---- scope-aware visual evaluation (services/visual): every element before and after, classified against the request ------------
+  // Runs on the files the defect checks above settled on; a correctable unexpected change gets a correction round through the same
+  // correction callback (and the job's shared budget), after which the defect checks and this comparison run again on the new files.
+  let visual = null;
+  let visualShots = [];
+  if (visualRequest && (config.visual || require('../../config/aiConfig').visualSettings()).score.enabled) {
+    const { evaluateVisual } = require('../visual/evaluate');
+    const visualSettings = config.visual || require('../../config/aiConfig').visualSettings();
+    const budget = require('./executionBudget').current();
+    const cache = {};
+    // The edited pages, for page scope: the routes that render the changed files (and the one being viewed).
+    const editedRoutes = [...new Set([viewingRoute, ...(plan.affected || [])].filter(Boolean))];
+    const request = { ...visualRequest, routes: visualRequest.routes || (editedRoutes.length ? editedRoutes : [primaryRoute]) };
+    let visualAttempts = 0;
+    let stopRetry = '';
+    const retryState = () => {
+      if (!repair) return { available: false, reason: 'no correction is available for this edit' };
+      if (stopRetry) return { available: false, reason: stopRetry };
+      if (visualAttempts >= config.maxRepairs) return { available: false, reason: `the ${config.maxRepairs} visual correction round(s) are used up` };
+      const refused = budget?.refusal('visual_repair');
+      if (refused) return { available: false, reason: `the AI budget allows no more corrections (${refused.message})` };
+      return { available: true, reason: '' };
+    };
+    const run = async () => {
+      await enter(STATES.VISUAL, 'comparing every element before and after the edit');
+      return evaluateVisual({ beforeFiles, afterFiles: files, routes, viewports: config.viewports, request, render, signal, retry: retryState(), settings: visualSettings, budget, cache });
+    };
+    visual = await run();
+    while (visual.outcome === 'RETRY') {
+      visualAttempts += 1;
+      const unexpected = visual.findings.filter((finding) => ['potential', 'severe'].includes(finding.class));
+      const issues = unexpected.slice(0, 12).map((finding) => ({
+        source: 'visual-regression', kind: `visual-${finding.kind}`, selector: null, route: finding.route, viewport: finding.viewport,
+        detail: `${finding.reason || finding.detail}. Element: <${finding.tag || 'element'}>${finding.label ? ` "${String(finding.label).slice(0, 60)}"` : ''}${finding.src ? ` (${finding.src})` : ''}. This change was not requested: undo it and keep the requested change.`
+      }));
+      await enter(STATES.REPAIRING, `visual correction ${visualAttempts} of ${config.maxRepairs}: ${issues.length} unrequested change(s)`);
+      const record = { attempt: attempts.length + 1, visual: true, issues: issues.map(({ source, kind, detail, route, viewport }) => ({ source, kind, detail, route, viewport })), patchedFiles: [] };
+      attempts.push(record);
+      const previous = files;
+      try {
+        const patched = await repair({ files, issues, changedPaths: allChanged, attempt: record.attempt, previousError: '', diagnostics: [], widen: false, history: [] });
+        if (!patched || patched === files) { record.result = 'no-patch'; stopRetry = 'the correction proposed no change'; }
+        else {
+          await enter(STATES.BUILDING, 'checking the corrected files');
+          const rebuilt = rebuild ? await rebuild(patched) : patched;
+          record.patchedFiles = rebuilt.filter((file) => (previous.find((old) => old.path === file.path)?.content) !== file.content).map((file) => file.path);
+          files = rebuilt;
+          allChanged = [...new Set([...allChanged, ...record.patchedFiles])];
+        }
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        files = previous;
+        record.result = `repair-rejected: ${String(error.message).slice(0, 240)}`;
+        stopRetry = `the last correction was rejected (${String(error.message).slice(0, 120)})`;
+      }
+      if (files !== previous) evaluation = await evaluate(); // the defect checks judge the corrected files too
+      visual = await run();
+      if (!record.result) record.result = visual.outcome === 'PASS' ? 'fixed' : `${visual.verdict.counts.potential + visual.verdict.counts.severe} unrequested change(s) remain (${visual.outcome})`;
+    }
+    visualShots = visual.shots;
+    visual.attempts = visualAttempts;
+  }
+
   // ---- verdict (never "passed" unless the required checks really passed) ------------------------------------------
   const blockingLeft = blockingOf(evaluation.introduced);
   const softLeft = evaluation.introduced.filter((defect) => !BLOCKING_KINDS.has(defect.kind));
@@ -941,6 +1022,7 @@ async function runIncrementalValidation({
     } catch (error) {
       if (signal?.aborted) throw error;
       check('multipage-routing', 'skipped', `routing could not be validated: ${String(error.message).slice(0, 160)}`);
+      incomplete.push(`multipage routing could not be validated: ${String(error.message).slice(0, 160)}`);
     }
   } else check('multipage-routing', 'skipped', 'the project has a single page');
   if (evaluation.requested) {
@@ -977,21 +1059,48 @@ async function runIncrementalValidation({
   }
   if (evaluation.layout && !evaluation.layout.skipped) check('requested-layout', evaluation.layout.ok ? 'passed' : 'failed', evaluation.layout.detail);
   check('interaction', 'skipped', 'no functional scenario is defined for this project; interactions were not exercised');
+  // A comparison that could not be completed is never a success: every planned before/after slot must have been measured, and every
+  // requested measurement (arrangement, painted colours, routing) must have produced a result.
+  {
+    const gaps = [
+      ...incomplete,
+      ...(evaluation.layout?.unmeasured ? [evaluation.layout.detail] : []),
+      ...((evaluation.theme?.unmeasured) || [])
+    ];
+    check('comparison-complete', gaps.length ? 'failed' : 'passed', gaps.length
+      ? `the before/after comparison is incomplete, so it cannot count as passed: ${gaps.slice(0, 4).join('; ')}${gaps.length > 4 ? ` (+${gaps.length - 4} more)` : ''}`
+      : `every planned render was compared (${evaluation.perRoute.length} route/viewport pair(s))${unrenderedBefore.size ? `; ${[...unrenderedBefore].join(', ')} did not render before the edit, so everything there counts as new` : ''}`);
+  }
 
+  if (visual) {
+    const v = visual.verdict;
+    check('visual-scope', VISUAL_CHECK_STATUS[visual.outcome], `${visual.outcome} (confidence ${v.confidence}; ${v.counts.expected} expected, ${v.counts.harmless} consequence(s), ${v.counts.potential} potential and ${v.counts.severe} severe regression(s)): ${v.reasons.join(' | ')}`.slice(0, 1500));
+  }
   const failedChecks = checks.filter((item) => item.status === 'failed');
   const skippedChecks = checks.filter((item) => item.status === 'skipped' && !['interaction', 'edit-reaches-screen', 'multipage-routing', 'request-intent-validation', 'rendered-theme-validation'].includes(item.name));
   let status;
-  if (failedChecks.some((item) => ['patch-applied', 'syntax-and-build', 'render', 'edit-reaches-screen', 'multipage-routing', 'requested-content', 'requested-link', 'requested-layout', 'rendered-theme-validation', 'request-intent-validation', 'route-regression-validation'].includes(item.name)) || blockingLeft.length || targetedLeft.length) status = STATES.FAILED;
-  else if (softLeft.length || failedChecks.length || skippedChecks.length || evaluation.comparison.issues.length) status = STATES.PARTIAL;
+  if (failedChecks.some((item) => ['patch-applied', 'syntax-and-build', 'render', 'comparison-complete', 'edit-reaches-screen', 'multipage-routing', 'requested-content', 'requested-link', 'requested-layout', 'rendered-theme-validation', 'request-intent-validation', 'route-regression-validation', 'visual-scope'].includes(item.name)) || blockingLeft.length || targetedLeft.length) status = STATES.FAILED;
+  // A visual comparison that needs the owner's review (or could not be completed) is never PASSED.
+  else if (checks.some((item) => item.status === 'review') || softLeft.length || failedChecks.length || skippedChecks.length || evaluation.comparison.issues.length || (plan.untested || []).length) status = STATES.PARTIAL;
   else status = STATES.PASSED;
   await enter(status);
 
   const fileNotes = allChanged.map((filePath) => ({ path: filePath, note: attempts.some((attempt) => attempt.patchedFiles.includes(filePath)) ? 'edited, then corrected by the validation loop' : 'edited for the request' }));
   return {
     files,
+    // Screenshot pairs of the scope-aware comparison (buffers, for a review); not part of the report, which is stored as it is.
+    visualShots,
     report: {
       status,
       enforce: config.enforce,
+      // The scope-aware visual verdict (services/visual): outcome, confidence and its factors, reasons, every classified finding, cost.
+      visualVerdict: visual ? {
+        outcome: visual.outcome, confidence: visual.verdict.confidence, factors: visual.verdict.factors, reasons: visual.verdict.reasons, counts: visual.verdict.counts,
+        planned: visual.verdict.planned, compared: visual.verdict.compared, notCompared: visual.verdict.notCompared, unstable: visual.verdict.unstable,
+        region: visual.region, attempts: visual.attempts, cost: visual.cost,
+        findings: visual.findings.filter((finding) => finding.class !== 'expected' || visual.findings.length <= 60).slice(0, 60),
+        slots: visual.slots.map((slot) => ({ route: slot.route, viewport: slot.viewport, compared: slot.compared, reason: slot.reason || '', stable: slot.stable !== false, unstableReason: slot.unstableReason || '', calibration: slot.calibration || '', match: slot.match, routeMissing: Boolean(slot.routeMissing), counts: ['expected', 'harmless', 'potential', 'severe'].reduce((out, cls) => ({ ...out, [cls]: (slot.findings || []).filter((finding) => finding.class === cls).length }), {}) }))
+      } : null,
       intentVerified: checks.some((item) => item.name === 'request-intent-validation' && item.status === 'passed'),
       timeline,
       checks,

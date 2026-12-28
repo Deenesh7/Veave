@@ -112,7 +112,7 @@ async function createPlan({ request, scrape = null, files = [], model, complete,
       { role: 'system', content: PLANNER_SYSTEM_PROMPT },
       { role: 'user', content: parts.join('\n\n') }
     ],
-    { model: resolvedModel, temperature: 0.3, max_tokens: 4000 }
+    { task: 'planning', model: resolvedModel, temperature: 0.3, max_tokens: 4000 }
   );
 
   const plan = normalizePlan(extractJson(content));

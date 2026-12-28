@@ -83,7 +83,7 @@ async function buildTask({ request, plan, task, files = [], completed = [], mode
       { role: 'system', content: SYSTEM_PROMPT },
       { role: 'user', content: user }
     ],
-    { model: resolvedModel, temperature: 0.4, max_tokens: 16000 }
+    { task: 'generation', model: resolvedModel, temperature: 0.4, max_tokens: 16000 }
   );
 
   const parsed = extractJson(content);

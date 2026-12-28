@@ -3,6 +3,10 @@ const { OpenRouterAuthError, OpenRouterRateLimitError, OpenRouterTimeoutError, O
 
 function failureCode(error, { timedOut = false } = {}) {
   if (timedOut) return 'JOB_TIMEOUT';
+  // Phase 2: the job's AI budget was used up, a model setting is invalid, or the exact final files did not pass the final validation.
+  if (error?.code === 'AI_BUDGET_EXHAUSTED') return 'AI_BUDGET_EXHAUSTED';
+  if (error?.code === 'AI_MODEL_CONFIG_INVALID') return 'AI_MODEL_CONFIG_INVALID';
+  if (error?.code === 'FINAL_VALIDATION_FAILED' || error?.code === 'STALE_VALIDATION') return error.code;
   if (error instanceof OpenRouterAuthError) return 'PROVIDER_AUTH';
   if (error?.code === 'OPENROUTER_INSUFFICIENT_CREDITS') return 'PROVIDER_CREDITS';
   if (error instanceof OpenRouterRateLimitError) return 'PROVIDER_RATE_LIMIT';

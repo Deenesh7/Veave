@@ -8,20 +8,39 @@ const mongoose = require('mongoose');
 const idOrNull = (value) => (value && mongoose.isValidObjectId(value) ? value : null);
 const num = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
 
-function record({ model, provider = '', generationId = '', kind = 'chat', usage = null, durationMs = 0, ok = true, empty = false, userId = undefined, projectId = undefined, feature = undefined }) {
+function record({ model, requestedModel = '', provider = '', generationId = '', kind = 'chat', usage = null, durationMs = 0, ok = true, empty = false, userId = undefined, projectId = undefined, feature = undefined }) {
   try {
     const context = aiContext.get();
     const input = num(usage?.prompt_tokens ?? usage?.promptTokens ?? usage?.input_tokens);
     const output = num(usage?.completion_tokens ?? usage?.completionTokens ?? usage?.output_tokens);
     // The running job's execution profile counts the call under the stage that made it.
     require('../../utils/jobProfiler').noteCall({ model, input, output, ms: durationMs, ok, empty });
+    // A billed AI request (services/billing/aiRequestBilling) adds up every call made for it, so it is charged for what it really used.
+    // Billing meters (billing/billingService): every meter in force counts the call, its cost (when reported) and the model that served it.
+    const meters = context.tokenMeters?.length ? context.tokenMeters : (context.tokenMeter ? [context.tokenMeter] : []);
+    const cost = usage?.cost;
+    for (const meter of meters) {
+      meter.tokens += num(usage?.total_tokens ?? usage?.totalTokens) || input + output;
+      meter.calls += 1;
+      if (cost !== undefined && cost !== null && Number.isFinite(Number(cost))) meter.costUsd = (meter.costUsd || 0) + Number(cost);
+      else if ('unknownCostCalls' in meter) meter.unknownCostCalls += 1;
+      if (Array.isArray(meter.servedModels) && model && !meter.servedModels.includes(String(model))) meter.servedModels.push(String(model).slice(0, 160));
+    }
     OpenRouterCall.create({
       userId: idOrNull(userId ?? context.userId), projectId: idOrNull(projectId ?? context.projectId), feature: String(feature ?? context.feature ?? '').slice(0, 120),
-      model: String(model || '').slice(0, 160), provider: String(provider || '').slice(0, 80), generationId: String(generationId || '').slice(0, 80), kind,
+      jobId: String(context.budget?.label || '').slice(0, 80),
+      model: String(model || '').slice(0, 160), requestedModel: String(requestedModel || '').slice(0, 160), costReported: usage?.cost !== undefined && usage?.cost !== null, billingRef: String(context.billingRef || '').slice(0, 120), provider: String(provider || '').slice(0, 80), generationId: String(generationId || '').slice(0, 80), kind,
       inputTokens: input, outputTokens: output, totalTokens: num(usage?.total_tokens ?? usage?.totalTokens) || input + output,
       cost: num(usage?.cost), durationMs: Math.max(0, Math.round(num(durationMs))), ok
     }).catch((error) => logger.warn(`OpenRouter call was not logged: ${error.message}`));
   } catch (error) { logger.warn(`OpenRouter call was not logged: ${error.message}`); }
+}
+
+/** Notes the model a call asked for (billing meters keep requested and served models apart: a fallback or provider route can differ). */
+function noteRequested(model) {
+  const context = aiContext.get();
+  const meters = context.tokenMeters?.length ? context.tokenMeters : (context.tokenMeter ? [context.tokenMeter] : []);
+  for (const meter of meters) if (Array.isArray(meter.requestedModels) && model && !meter.requestedModels.includes(String(model))) meter.requestedModels.push(String(model).slice(0, 160));
 }
 
 /** Records a raw OpenRouter answer body (chat, /images or /audio): its model, id, provider and usage, whatever the endpoint. */
@@ -67,4 +86,4 @@ function featureForRoute(path = '') {
 }
 const featureForJob = (type) => JOB_FEATURES[type] || (type ? `Job: ${type}` : '');
 
-module.exports = { record, recordResponse, featureForRoute, featureForJob };
+module.exports = { record, recordResponse, featureForRoute, featureForJob, noteRequested };

@@ -32,17 +32,71 @@ function normalizeComparableText(value = '') {
     .replace(/\s+/g, ' ');
 }
 
+// The quote characters a value may be wrapped in, each with its closing partner.
+const QUOTE_PAIRS = { '"': '"', "'": "'", '`': '`', '\u201c': '\u201d', '\u2018': '\u2019' };
+const TEXT_NOUNS = 'text|wording|copy|content|label';
+
+// A quoted value ends at its matching closing quote when that quote is followed by the end, whitespace or punctuation. So the closing
+// quote ends the value ('"Edited heading". Change nothing else.' gives "Edited heading"), punctuation inside the quotes is kept, and an
+// apostrophe inside single quotes ('Don't stop') does not end it. null when the text does not open with a quote or it is never closed.
+function readQuotedValue(text = '') {
+  const close = QUOTE_PAIRS[text[0]];
+  if (!close) return null;
+  for (let index = 1; index < text.length; index += 1) {
+    if (text[index] === close && (index + 1 === text.length || /[\s.,!?;:)\]]/.test(text[index + 1]))) {
+      return { value: text.slice(1, index), rest: text.slice(index + 1) };
+    }
+  }
+  return null;
+}
+
+// The new text of "... to X": a quoted value up to its closing quote; an unquoted value up to the end of its sentence (". ", "! ", "? "
+// or the end), so a following sentence is never part of it. A stray quote left at either end is dropped.
+function readReplacementValue(text = '') {
+  const quoted = readQuotedValue(text);
+  if (quoted) return quoted.value.trim();
+  const unquoted = text.replace(/^["'`\u201c\u2018]/, '');
+  const end = unquoted.search(/[.!?]+(?:\s|$)/);
+  return (end === -1 ? unquoted : unquoted.slice(0, end)).replace(/["'`\u201d\u2019]+$/, '').trim();
+}
+
+// Where the source and the value of a text change are: "change the <source> text to <value>" (form A) or "change the text <source> to
+// <value>" (form B). The source and the value are read structurally (a quoted one ends at its closing quote), not up to the end of the
+// instruction. null when the words after the verb are neither form.
+function locateTextChange(after) {
+  const quotedSource = readQuotedValue(after);
+  if (quotedSource) {
+    const formA = quotedSource.rest.match(new RegExp(`^\\s+(?:${TEXT_NOUNS})\\s+(?:to|like|with)\\s+`, 'i'));
+    if (formA) return { source: quotedSource.value, valueText: quotedSource.rest.slice(formA[0].length), formB: false };
+  } else {
+    const formA = after.match(new RegExp(`^(.+?)["'\`]?\\s+(?:${TEXT_NOUNS})\\s+(?:to|like|with)\\s+`, 'i'));
+    if (formA) return { source: formA[1], valueText: after.slice(formA[0].length), formB: false };
+  }
+  const noun = after.match(new RegExp(`^(?:word|${TEXT_NOUNS})\\s+`, 'i'));
+  if (!noun) return null;
+  const rest = after.slice(noun[0].length);
+  const quoted = readQuotedValue(rest);
+  const connector = quoted && quoted.rest.match(/^\s+(?:to|like|with)\s+/i);
+  if (connector) return { source: quoted.value, valueText: quoted.rest.slice(connector[0].length), formB: true };
+  const plain = !quoted && rest.match(/^["'`]?(.+?)["'`]?\s+(?:to|like|with)\s+/i);
+  return plain ? { source: plain[1], valueText: rest.slice(plain[0].length), formB: true } : null;
+}
+
 function extractTextReplacementIntent(prompt = '') {
   const request = normalizePrompt(prompt).trim();
-  const match = request.match(/\b(?:change|replace|update|make)\s+(?:the\s+)?["'`]?(.+?)["'`]?\s+(?:text|wording|copy|content|label)\s+(?:to|like|with)\s+["'`]?(.+?)["'`]?\s*[.!?]*$/i) ||
-    request.match(/\b(?:change|replace|update|make)\s+(?:the\s+)?(?:word|text|wording|copy|content|label)\s+["'`]?(.+?)["'`]?\s+(?:to|like|with)\s+["'`]?(.+?)(?:\s+(?:text|wording|copy|content|label))?["'`]?\s*[.!?]*$/i);
-  if (!match) return null;
-
-  const source = match[1].trim();
-  const replacement = match[2].trim();
-  if (!source || !replacement || /^(?:this|that|selected|the)$/i.test(source) ||
-      /\b(?:text|wording|copy|content|label|please)\b/i.test(source)) return null;
-  return { source, replacement };
+  // Each place the verb appears is tried in order, as the earlier regular expressions did.
+  for (const verb of request.matchAll(/\b(?:change|replace|update|make)\s+(?:the\s+)?/gi)) {
+    const found = locateTextChange(request.slice(verb.index + verb[0].length));
+    if (!found) continue;
+    let replacement = readReplacementValue(found.valueText);
+    // Form B allows a trailing noun after an unquoted value: "change the word Hi to Hello text".
+    if (found.formB && !readQuotedValue(found.valueText)) replacement = replacement.replace(new RegExp(`\\s+(?:${TEXT_NOUNS})$`, 'i'), '').trim();
+    const source = String(found.source).trim();
+    if (!source || !replacement || /^(?:this|that|selected|the)$/i.test(source) ||
+        /\b(?:text|wording|copy|content|label|please)\b/i.test(source)) continue;
+    return { source, replacement };
+  }
+  return null;
 }
 
 function buildTextOutcomeVerification(prompt = '') {
@@ -61,7 +115,8 @@ function buildTextOutcomeExpectation(prompt = '', route = null) {
   const added = String(prompt).match(/\b(?:add|insert|include|put|write)\b[^"'\u201c]{0,40}["'\u201c]([^"'\u201d]{3,200})["'\u201d]/i);
   const text = intent?.replacement || added?.[1] || null;
   if (!text) return null;
-  return { route: route || null, texts: [text.replace(/^["'`]|["'`]$/g, '')], assetPaths: [], requireAsset: false };
+  // exact: the owner's own words, so the page must show exactly this text (sourceRefreshService.verifyExpectedOutcome).
+  return { route: route || null, texts: [text.replace(/^["'`]|["'`]$/g, '')], assetPaths: [], requireAsset: false, exact: true };
 }
 
 function extractRequestedColor(prompt = '') {
@@ -326,7 +381,7 @@ function planFromIntent(result, wordPlan, selectedElement = null) {
     siteWide: scope === 'site',
     quantity: read.quantity ?? wordPlan.quantity,
     source: 'nlu',
-    nlu: { meaning: read.normalized_instruction || '', target: read.target || [], changes: read.changes || [], notes: read.constraints?.notes || [], preserveLayout: read.preserve_existing_layout, preserveContent: read.preserve_existing_content }
+    nlu: { meaning: read.normalized_instruction || '', target: read.target || [], changes: read.changes || [], operations: (read.operations || []).map((op) => op?.type).filter(Boolean), intent: read.intent || null, notes: read.constraints?.notes || [], preserveLayout: read.preserve_existing_layout, preserveContent: read.preserve_existing_content }
   };
 }
 
@@ -388,27 +443,29 @@ function locateSelectedElementInSource(element, files = []) {
 
   const lineOf = (content, index) => content.slice(0, index).split('\n').length;
 
-  // The preview's component identity reports the exact JSX position. Use it when that line (or the next two, for
-  // attributes split over lines) really opens the clicked tag or a component, so stale positions never win.
-  const exactLine = Number(element.sourceLine);
-  if (element.sourceExact && guessedPath && Number.isInteger(exactLine) && exactLine > 0) {
-    const file = sourceFiles.find((candidate) => candidate.path === guessedPath);
-    const lines = file ? file.content.split('\n') : [];
-    const around = lines.slice(exactLine - 1, exactLine + 2).join('\n');
-    const opensTag = tag && new RegExp(`<${tag}(?=[\\s>/])`, 'i').test(around);
-    if (file && exactLine <= lines.length && (opensTag || /<[A-Z][\w.]*/.test(around))) {
-      const from = Math.max(1, exactLine - 6);
-      const to = Math.min(lines.length, exactLine + 10);
-      return {
-        ...element,
-        sourceFile: file.path,
-        sourceLine: exactLine,
-        sourceExcerpt: lines.slice(from - 1, to).map((text, i) => `${from + i}| ${text}`).join('\n'),
-        sourceOtherMatches: undefined,
-        sourceMatchCount: 1,
-        sourceResolvedBy: 'component-identity'
-      };
-    }
+  // Phase 3: the selection is settled with the syntax tree (editRequest.resolveSelection): the exact position the preview reported,
+  // checked against the current file, or the one element that has the selection's tag and words. An ambiguous or stale selection is
+  // reported as such and never pinned to one of the places; only when the tree finds nothing does the text search below look further.
+  const settled = require('./editRequest').resolveSelection(element, sourceFiles, { revisionChanged: Boolean(element.revisionChanged) });
+  if (settled.status === 'resolved') {
+    const file = sourceFiles.find((candidate) => candidate.path === settled.file);
+    const lines = file.content.split('\n');
+    const from = Math.max(1, settled.line - 6);
+    const to = Math.min(lines.length, settled.line + 10);
+    return {
+      ...element,
+      sourceFile: file.path,
+      sourceLine: settled.line,
+      sourceExcerpt: lines.slice(from - 1, to).map((text, i) => `${from + i}| ${text}`).join('\n'),
+      sourceOtherMatches: undefined,
+      sourceMatchCount: 1,
+      sourceResolvedBy: settled.resolvedBy === 'identity' || settled.resolvedBy === 'identity-rechecked' ? 'component-identity' : `syntax-${settled.resolvedBy}`,
+      // The one JSX element it is (its opening tag's position): what an `ast` operation names as its target.
+      sourceAstTarget: settled.kind === 'jsx' ? { line: settled.line, column: settled.column, tag: settled.tag } : undefined
+    };
+  }
+  if (settled.status === 'ambiguous' || settled.status === 'stale') {
+    return { ...element, sourceExcerpt: undefined, sourceTarget: settled.status, sourceTargetReason: settled.reason, sourceCandidates: settled.candidates || [] };
   }
 
   const scoreAt = (file, content, index) => {
@@ -460,6 +517,10 @@ function locateSelectedElementInSource(element, files = []) {
     return { path: item.path, line, excerpt: lines.slice(from - 1, to).map((text, i) => `${from + i}| ${text}`).join('\n') };
   };
   const best = excerptOf(top[0]);
+  if (top.length > 1) {
+    // Several equally likely places: none is presented as the selected element's source.
+    return { ...element, sourceExcerpt: undefined, sourceTarget: 'ambiguous', sourceTargetReason: `The selected element's words appear in ${top.length} equally likely places.`, sourceCandidates: top.slice(0, 5).map((item) => { const at = excerptOf(item); return { file: at.path, line: at.line }; }), sourceMatchCount: top.length };
+  }
   return {
     ...element,
     sourceFile: best.path,
@@ -489,6 +550,8 @@ function formatSelectedElementContext(element) {
     if (element.sourceMatchCount > 1) {
       parts.push(`The same text also appears in ${element.sourceMatchCount - 1} other equally likely place(s):\n${(element.sourceOtherMatches || []).map((other) => `--- ${other.path} line ${other.line} ---\n${other.excerpt}`).join('\n')}\nUse the clicked element's tag, classes and component to decide which one it is; change only that one.\n`);
     }
+  } else if (element.sourceTarget === 'ambiguous' || element.sourceTarget === 'stale') {
+    parts.push(`\nThe selected element could not be pinned to one place in the source (${element.sourceTargetReason || element.sourceTarget}). Do not pick one of the candidates${(element.sourceCandidates || []).length ? ` (${element.sourceCandidates.map((item) => `${item.file}:${item.line}`).join(', ')})` : ''}; change nothing that the request does not clearly identify.\n`);
   } else if (element.sourceUnresolved) {
     parts.push('\nThe exact source line of this element could not be located automatically; find it from its tag, text and classes.\n');
   }
@@ -749,97 +812,110 @@ function validateSourceFidelity(operations = [], facts = null) {
   }
 }
 
+/**
+ * The scope an edit of a selected element is held to (element | section), or null when it is not held to one.
+ * The owner's explicit scope and the model reading's scope decide. With only the word plan (no reading available) the request's words
+ * decide whether the edit is held to the element at all, as before Phase 3; what is then checked no longer depends on the words.
+ */
+function strictScopeOf(prompt = '', request = null, plan = null) {
+  const { PLAN_SCOPE } = require('./editRequest');
+  if (request && (request.scopeSource === 'explicit' || request.scopeSource === 'reading')) return ['element', 'section'].includes(request.scope) ? request.scope : null;
+  if (!request && plan?.source === 'nlu') return ['element', 'section'].includes(PLAN_SCOPE[plan.scope]) ? PLAN_SCOPE[plan.scope] : null;
+  // A selected element and no reading of the request (the model reading is off or failed): the scope is not taken from the request's
+  // words. The edit is held to the selected element's section by the source itself (isStructuralFallback, validateEditScope).
+  if (isStructuralFallback(request, plan)) return 'section';
+  return isElementScopedRequest(prompt) ? 'element' : null;
+}
+
+/** A selected element, and neither an explicit scope nor a reading of the request: the scope comes from the source (the fallback). */
+function isStructuralFallback(request = null, plan = null) {
+  return Boolean(request?.target && request.target.status !== 'none' && plan?.source !== 'nlu' && request.scopeSource !== 'explicit' && request.scopeSource !== 'reading');
+}
+
+/**
+ * The scope check of a proposed edit of a selected element (Phase 3: from the edit plan and the syntax tree, not the request's words).
+ *
+ * The scope is the structured edit request's (options.editRequest, editRequest.buildEditRequest), else the edit plan's (options.plan),
+ * else, with neither (an older caller), the word test isElementScopedRequest. Only element and section scopes are checked here; page
+ * and project scopes are guarded by the file-level scope (enforceEditScope).
+ *   - An existing file is never rewritten whole, deleted or renamed for one element; global stylesheets and theme files are not changed.
+ *   - With a resolved element, the edit is applied in memory and structuralContext.validateEditScope checks every change against the
+ *     element (or its section), its event handlers, link destinations and picture, and the kinds of change the plan asks for.
+ *   - Without one (its source could not be found without guessing), the edit stays in one code file (the element's own when the
+ *     preview named it) plus that file's own stylesheets, and, with a model reading of the request, its class changes stay within the
+ *     aspects the reading names.
+ * Throws "Strict scope violation: ..." (the message is fed back to the model).
+ */
 function validateStrictScopeOperations(prompt = '', operations = [], existingFiles = [], selectedElement = null, options = {}) {
   if (options.sourceFocused) { validateSourceFocusedOperations(operations, existingFiles); return validateSourceFidelity(operations, options.sourceFacts); }
-  if (!isElementScopedRequest(prompt)) return;
-  // A change may need a few related patches (the element plus an import or a shared style it depends on); each one is still
-  // checked on its own, as small exact patches against existing files.
-  if (Array.isArray(operations) && operations.length > 1 && operations.length <= 3 && selectedElement && !options._related) {
-    const patched = operations.every((candidate) => ['patch', 'patch_file'].includes(String(candidate?.operation || candidate?.type || '').toLowerCase()));
-    const touched = new Set(operations.map((candidate) => candidate?.path));
-    if (patched && touched.size <= 2) {
-      operations.forEach((candidate, index) => validateStrictScopeOperations(prompt, [candidate], existingFiles, selectedElement, { ...options, _related: index > 0 }));
-      return;
+  const request = options.editRequest || null;
+  const plan = options.plan || null;
+  const scope = strictScopeOf(prompt, request, plan);
+  if (scope !== 'element' && scope !== 'section') return;
+  if (!Array.isArray(operations) || !operations.length) throw new Error('Strict scope violation: the edit has no operations.');
+
+  const files = existingFiles.map(normalizeFile).filter(Boolean);
+  const existing = new Map(files.map((file) => [file.path, file]));
+  for (const operation of operations) {
+    const type = String(operation?.operation || operation?.type || '').toLowerCase();
+    if (!existing.has(operation?.path)) {
+      // A new asset (a picture, a document) may come with the change; new code belongs to a section change, not to one element.
+      if ((type === 'create' || type === 'modify') && !(scope === 'element' && /\.(?:jsx?|tsx?|css|scss)$/i.test(String(operation?.path || '')))) continue;
+      throw new Error(`Strict scope violation: "${operation?.path}" is not an existing project file${type === 'create' || type === 'modify' ? '; a change of one element does not add new code files' : ''}.`);
+    }
+    if (!['patch', 'patch_file', 'ast'].includes(type)) {
+      throw new Error(`Strict scope violation: a ${scope} change is made with targeted edits; rewriting, deleting or renaming the whole file "${operation.path}" is not allowed.`);
+    }
+    if ((type === 'patch' || type === 'patch_file') && (typeof operation.search !== 'string' || !operation.search.trim() || typeof operation.replace !== 'string')) {
+      throw new Error('Strict scope violation: the operation must contain exact search and replacement text.');
+    }
+    if (/(?:^|\/)(?:index\.(?:css|scss|sass|less)|tokens?\.json|tailwind\.config\.[^/]+)$/i.test(operation.path)) {
+      throw new Error(`Strict scope violation: global style file "${operation.path}" cannot be changed for a ${scope} change.`);
     }
   }
-  if (!Array.isArray(operations) || operations.length !== 1) {
-    throw new Error('Strict scope violation: a single-element request must produce exactly one surgical patch.');
+
+  // The selected element was found in the source: the semantic check of what the edit really changes.
+  if (request?.target?.status === 'resolved') {
+    let applied;
+    try { applied = require('./aiProtocol').applyOperationsSafely(files, operations); } catch { return; } // it does not apply: the apply step reports why
+    const fallback = isStructuralFallback(request, plan);
+    const verdict = require('./structuralContext').validateEditScope({ before: files, after: applied.files, request: fallback ? { ...request, scope: 'section' } : request, plan, prompt, fallback });
+    if (verdict.issues.length) throw new Error(`Strict scope violation: ${verdict.issues.slice(0, 3).join(' ')}`);
+    return;
   }
 
-  const operation = operations[0];
-  const type = String(operation?.operation || operation?.type || '').toLowerCase();
-  if (type !== 'patch' && type !== 'patch_file') {
-    throw new Error('Strict scope violation: full-file create, modify, delete, or rename operations are forbidden for a single-element change.');
+  // No resolved element: the checks that do not need it.
+  // The code files it changes: the selected element's own file, and only files linked to it by an import (a component it draws, the
+  // module it comes from), never an unrelated file.
+  const touched = [...new Set(operations.map((operation) => operation.path).filter((filePath) => existing.has(filePath)))];
+  const code = touched.filter((filePath) => /\.(?:jsx?|tsx?)$/i.test(filePath));
+  const named = selectedElement?.sourceExact && selectedElement?.sourceFile ? String(selectedElement.sourceFile).replace(/^\/+/, '') : null;
+  if (named && existing.has(named) && code.length && !code.includes(named)) {
+    throw new Error(`Strict scope violation: selected element belongs to "${named}", not "${code[0]}".`);
   }
-
-  const existingPaths = new Set(existingFiles.map(normalizeFile).filter(Boolean).map((file) => file.path));
-  if (!existingPaths.has(operation.path)) {
-    throw new Error(`Strict scope violation: patch target "${operation.path}" is not an existing project file.`);
+  const guessed = selectedElement?.sourceFile ? String(selectedElement.sourceFile).replace(/^\/+/, '') : null;
+  const anchor = code.includes(named) ? named : code.includes(guessed) ? guessed : code[0];
+  if (code.length > 1) {
+    const { importMap } = require('./pageDistinctness');
+    const importsOf = (filePath) => new Set(importMap(existing.get(filePath), existing).values());
+    const linked = (other) => importsOf(anchor).has(other) || importsOf(other).has(anchor);
+    const unrelated = code.filter((filePath) => filePath !== anchor && !linked(filePath));
+    if (unrelated.length) throw new Error(`Strict scope violation: a ${scope} change stays in the selected element's file (${anchor}) and the files linked to it, but this edit also changes ${unrelated.join(', ')}.`);
   }
-  // sourceFile is a frontend guess; only enforce it when the guessed file really contains the patched text.
-  const guessedFile = selectedElement?.sourceFile
-    ? existingFiles.map(normalizeFile).filter(Boolean).find((file) => file.path === selectedElement.sourceFile)
-    : null;
-  const guessHoldsText = guessedFile && typeof operation.search === 'string' && guessedFile.content.includes(operation.search);
-  if (guessHoldsText && operation.path !== selectedElement.sourceFile) {
-    throw new Error(`Strict scope violation: selected element belongs to "${selectedElement.sourceFile}", not "${operation.path}".`);
-  }
-  if (/(?:^|\/)(?:index\.(?:css|scss|sass|less)|tokens?\.json|tailwind\.config\.[^/]+)$/i.test(operation.path)) {
-    throw new Error(`Strict scope violation: global style file "${operation.path}" cannot be changed for a single-element request.`);
-  }
-  if (typeof operation.search !== 'string' || !operation.search.trim() || typeof operation.replace !== 'string') {
-    throw new Error('Strict scope violation: the operation must contain exact search and replacement text.');
-  }
-  const selectedText = typeof selectedElement?.text === 'string' ? selectedElement.text.trim() : '';
-  const plainSearch = operation.search.replace(/<[^>]+>/g, '').trim();
-  if (selectedText && !options._related && /\b(?:this|selected|specific)\b/i.test(prompt) &&
-      !operation.search.includes(selectedText) && !selectedText.includes(plainSearch)) {
-    throw new Error('Strict scope violation: patch search does not contain the selected element text.');
-  }
-  if (operation.search.length > 2500 || operation.replace.length > 2500) {
-    throw new Error('Strict scope violation: patch is broader than the targeted element. Use a smaller exact search block.');
-  }
-
-  const extractClasses = (source) => {
-    const classes = new Set();
-    for (const match of source.matchAll(/className\s*=\s*["']([^"']*)["']/g)) {
-      match[1].split(/\s+/).filter(Boolean).forEach((name) => classes.add(name));
+  if (plan?.source === 'nlu') {
+    const { classCategory, allowedChanges } = require('./structuralContext');
+    const allowed = allowedChanges(plan);
+    const classesOf = (source) => new Set([...String(source || '').matchAll(/className\s*=\s*["']([^"']*)["']/g)].flatMap((match) => match[1].split(/\s+/).filter(Boolean)));
+    for (const operation of operations) {
+      const before = classesOf(operation.search);
+      const after = classesOf(operation.replace);
+      const changed = [...before, ...after].filter((name) => before.has(name) !== after.has(name));
+      const unasked = changed.find((name) => {
+        const kind = `style:${classCategory(name)}`;
+        return allowed.kinds && kind !== 'style:other' && !allowed.kinds.has(kind) && !allowed.kinds.has('style:*');
+      });
+      if (unasked) throw new Error(`Strict scope violation: the style class "${unasked}" changes a property the request did not ask for.`);
     }
-    return classes;
-  };
-  const beforeClasses = extractClasses(operation.search);
-  const afterClasses = extractClasses(operation.replace);
-  const changedClasses = [...beforeClasses, ...afterClasses].filter((name) => beforeClasses.has(name) !== afterClasses.has(name));
-  const requested = String(prompt).toLowerCase();
-  const requestedColor = extractRequestedColor(prompt);
-  const allows = {
-    background: /\bbackground\b/.test(requested) || (Boolean(requestedColor) && operation.search.includes('text-transparent')),
-    color: /\bcolou?r\b/.test(requested) || Boolean(requestedColor),
-    typography: /\b(?:font|typeface|bold|weight|italic|typography|tracking|line height)\b/.test(requested),
-    size: /\b(?:size|width|height)\b/.test(requested),
-    spacing: /\b(?:spacing|padding|margin|gap)\b/.test(requested),
-    border: /\b(?:border|radius|rounded)\b/.test(requested),
-    position: /\b(?:position|align|layout)\b/.test(requested),
-    opacity: /\bopacity\b/.test(requested)
-  };
-  const categoryForClass = (name) => {
-    if (/^bg-/.test(name)) return 'background';
-    if (/^text-(?:xs|sm|base|lg|xl|[2-9]xl|\[(?:\d|calc\(|clamp\(|min\(|max\())/.test(name)) return 'size';
-    if (/^text-/.test(name)) return 'color';
-    if (/^(?:font-|italic$|not-italic$|tracking-|leading-)/.test(name)) return 'typography';
-    if (/^(?:p[trblxy]?|m[trblxy]?|gap|space-[xy])-/.test(name)) return 'spacing';
-    if (/^(?:w-|h-|min-w-|min-h-|max-w-|max-h-)/.test(name)) return 'size';
-    if (/^(?:border|rounded)/.test(name)) return 'border';
-    if (/^(?:absolute|relative|fixed|sticky|static|flex|grid|block|inline|items-|justify-|self-|place-|top-|right-|bottom-|left-|inset-)/.test(name)) return 'position';
-    if (/^opacity-/.test(name)) return 'opacity';
-    return null;
-  };
-  const unrelatedClass = changedClasses.find((name) => {
-    const category = categoryForClass(name);
-    return category && !allows[category];
-  });
-  if (unrelatedClass) {
-    throw new Error(`Strict scope violation: unrelated style class "${unrelatedClass}" changes a property the user did not request.`);
   }
 }
 
@@ -1934,7 +2010,12 @@ const wiringFile = (filePath, prompt) => WIRING_PATH.test(filePath) && !/(?:^|\/
 
 function enforceEditScope(beforeFiles = [], changedFiles = [], targetFiles = [], prompt = '', options = {}) {
   const protocol = require('./aiProtocol');
-  if (options?.strict && !PROJECT_WIDE_REQUEST.test(String(prompt || '')) && !isSiteWideRequest(prompt)) {
+  // How far the request reaches: the model reading's scope when there is one (options.planScope: element | section | page | project),
+  // otherwise the words of the request (the fallback when no reading is available).
+  const planScope = ['element', 'section', 'page', 'project'].includes(options?.planScope) ? options.planScope : null;
+  const wideByWords = () => PROJECT_WIDE_REQUEST.test(String(prompt || '')) || isSiteWideRequest(prompt);
+  const wide = planScope ? planScope === 'project' : wideByWords();
+  if (options?.strict && !wide) {
     // LSP found that the request is specific to one page/instance of a shared component: only the resolved files (plus
     // new files, config and non-code files) may change. Importers of a shared component are NOT pulled into scope.
     const allowed = new Set(targetFiles.map((file) => file.path));
@@ -1948,7 +2029,7 @@ function enforceEditScope(beforeFiles = [], changedFiles = [], targetFiles = [],
     }
     return { files: kept, reverted, wide: false, strict: true };
   }
-  if (PROJECT_WIDE_REQUEST.test(String(prompt || '')) || isSiteWideRequest(prompt) || isProjectWideColorReplacement(prompt, beforeFiles)) {
+  if (wide || isProjectWideColorReplacement(prompt, beforeFiles)) {
     return { files: changedFiles, reverted: [], wide: true };
   }
   const before = new Map(beforeFiles.map((file) => [file.path, file]));
@@ -2107,6 +2188,20 @@ function buildIncrementalPrompt({ prompt, targetFiles: allTargetFiles, projectFi
       routes: projectProvenance.routes || []
     }, null, 2).slice(0, 50000)}\nThis is an existing website clone. When the user asks to complete missing clone work, use this route and section context while preserving the current source site's visual language. Do not fetch or retain remote assets.\n`
     : '';
+  // The selected element resolved to one exact JSX element: its words or one attribute can be edited through the syntax tree.
+  const astTarget = selectedElement?.sourceAstTarget && selectedElement?.sourceFile ? selectedElement.sourceAstTarget : null;
+  const astOption = astTarget
+    ? `\nOption 3: Syntax-tree edit of the SELECTED element (JSON only), for its own words or ONE plain attribute value (src, alt, href, className...); use a PATCH for anything else:
+{
+  "action": "update",
+  "reason": "Brief reason",
+  "files": [
+    { "path": ${JSON.stringify(selectedElement.sourceFile)}, "operation": "ast", "action": "jsx.setText", "target": ${JSON.stringify(astTarget)}, "value": "the new words" }
+  ]
+}
+For one attribute use "action": "jsx.setAttribute" with "name" and "value". Event handlers and values worked out by code cannot be set this way.
+`
+    : '';
   const systemPrompt = `You are a professional code editor performing a surgical patch on an existing React application.
 CORE PRINCIPLE: Never change what the user did not ask to change. Change the SMALLEST possible set of files and lines.
 PRESERVE all existing layout, components, imports, state, routing, animations, and functionality.
@@ -2167,7 +2262,7 @@ exact code to replace
 new code
 </REPLACE>
 </PATCH>
-
+${astOption}
 For a genuinely new file only:
 <FILE path="src/components/NewComponent.jsx" operation="create">
 complete new file content
@@ -2213,6 +2308,7 @@ ${/FOCUSED REQUEST:/.test(sourceContext || '') ? 'FOCUSED SOURCE EDIT: the real-
 
 module.exports = { planFromIntent, conversationHistory,
   buildTextOutcomeExpectation,
+  extractTextReplacementIntent,
   enforceEditScope,
   selectTargetFilesRaw,
   INTENT,
@@ -2234,6 +2330,8 @@ module.exports = { planFromIntent, conversationHistory,
   buildTargetStyleVerification,
   planTargetVerification,
   validateStrictScopeOperations,
+  strictScopeOf,
+  isStructuralFallback,
   validateSourceFidelity,
   reachableFromEntry,
   validateRequestedOutcome,

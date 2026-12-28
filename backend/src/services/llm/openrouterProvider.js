@@ -35,11 +35,13 @@ class OpenRouterProvider extends BaseLLMProvider {
     try {
       const startedAt = Date.now();
       const callerId = require('../../utils/aiContext').get().userId;
-      const { data } = await axios.post(`${this.baseURL}/chat/completions`, {
+      // Admitted by the platform and account spend limits first (billing/spendGuard, WP3); output capped by AI_MAX_OUTPUT_TOKENS_PER_CALL.
+      const cap = require('../../config/billingConfig').billingSettings().maxOutputTokensPerCall;
+      const data = await require('../billing/spendGuard').guardedCall({ model: this.model }, async () => (await axios.post(`${this.baseURL}/chat/completions`, {
         model: this.model,
         messages,
         temperature,
-        max_tokens: maxTokens,
+        max_tokens: Math.min(Number(maxTokens) || cap, cap),
         usage: { include: true },
         ...(callerId ? { user: String(callerId) } : {}),
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {})
@@ -51,9 +53,9 @@ class OpenRouterProvider extends BaseLLMProvider {
           'Content-Type': 'application/json'
         },
         timeout: 120000
-      });
+      })).data);
 
-      require('../ai/openrouterCallLog').recordResponse(data, { model: this.model, startedAt });
+      require('../ai/openrouterCallLog').recordResponse(data, { model: this.model, requestedModel: this.model, startedAt });
       return {
         content: data.choices?.[0]?.message?.content || '',
         usage: {
@@ -63,6 +65,7 @@ class OpenRouterProvider extends BaseLLMProvider {
         }
       };
     } catch (err) {
+      if (err?.code === 'AI_SPEND_LIMIT' || err?.code === 'AI_EMERGENCY_STOP' || err?.code === 'AI_USER_DAILY_LIMIT') throw err; // keep the reason and the 429
       logger.error(`OpenRouter provider error: ${err.message}`);
       throw new AIError('AI request failed');
     }

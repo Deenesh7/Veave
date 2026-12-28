@@ -74,7 +74,7 @@ class ValidationWorker {
 
   async validateCandidate(files, { model, tokens, signal, onProgress, targetVerification = null, pageVerification = null, cloneRoutes = [],
     visualReference = null, allowLocalVisualFallback = false, completeness = null, baselineFiles = null, localizeImages = false,
-    visualThreshold = null, visualTarget = null, repairContext = null, visualAdvisory = false, templateCheck = null, timingScope = null } = {}) {
+    visualThreshold = null, visualTarget = null, repairContext = null, visualAdvisory = false, templateCheck = null, timingScope = null, maxRepairs = null } = {}) {
     const scope = timingScope || completeness?.imageContext?.jobId || '';
     // Strict duplicate handling: byte-identical asset files are merged deterministically (references rewritten); anything
     // that cannot be merged mechanically (colliding paths, a route registered twice, a copied component) goes to the model.
@@ -195,7 +195,8 @@ class ValidationWorker {
       signal,
       onProgress,
       requireExecution: true,
-      maxRepairs: Number.parseInt(process.env.VALIDATION_MAX_REPAIRS, 10) || 3,
+      // The final validation of the exact files to save runs with maxRepairs 0: it verifies, it does not change them.
+      maxRepairs: maxRepairs ?? (Number.parseInt(process.env.VALIDATION_MAX_REPAIRS, 10) || 3),
       requireArtifacts: requireExecution,
       extraStaticChecks: templateCheck ? (current) => templateCheck.check(current) : null,
        run: requireExecution

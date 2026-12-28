@@ -388,6 +388,7 @@ function assertOperationsMatchPlan(plan, operations = [], currentFiles = [], { p
       throw new StructuralEditError(`"${op.path}" changed after its source was read (stale source); the edit was not applied.`);
     }
     if (filePlan.mode !== 'excerpt') { checked += 1; continue; }
+    if (op.operation === 'ast') { checked += 1; continue; } // a syntax-tree edit names one element by position and is verified when applied
     if (op.operation !== 'patch') throw new StructuralEditError(`"${op.path}" was shown only in part, so it cannot be ${op.operation === 'delete' ? 'deleted' : 'rewritten'} as a whole; use a PATCH on the shown code.`);
     const content = current.content;
     const at = content.indexOf(op.search);
@@ -432,13 +433,20 @@ function jsxTagsOf(ast) {
  * Re-parses every changed code file and compares it with the version before the edit.
  * Returns { ok, issues: [string], checkedFiles }. Never throws.
  */
-function validateAppliedStructure({ before = [], after = [], plan = null, prompt = '', operations = [], resolveImportPath = null, projectKey = '_' } = {}) {
+// With a model reading of the request (the edit plan's nlu part), these are what allow code to be removed or replaced.
+const REMOVING_OPERATIONS = new Set(['remove_section', 'remove_content', 'redesign_layout', 'replace_content', 'fix_bug', 'revert_previous']);
+const REMOVING_INTENTS = new Set(['full_rewrite', 'full_redesign', 'partial_redesign', 'section_removal', 'content_replacement', 'bug_fix']);
+const removalAllowedBy = (editPlan, prompt) => (editPlan?.source === 'nlu'
+  ? (editPlan.nlu?.operations || []).some((op) => REMOVING_OPERATIONS.has(op)) || REMOVING_INTENTS.has(editPlan.nlu?.intent)
+  : REMOVAL_INTENT.test(String(prompt || '')));
+
+function validateAppliedStructure({ before = [], after = [], plan = null, prompt = '', operations = [], resolveImportPath = null, projectKey = '_', editPlan = null } = {}) {
   const issues = [];
   const beforeMap = new Map(before.filter(Boolean).map((f) => [f.path, f]));
   const afterMap = new Map(after.filter(Boolean).map((f) => [f.path, f]));
   const allPaths = new Set(afterMap.keys());
   const planByPath = new Map((plan?.files || []).map((p) => [p.path, p]));
-  const removalAllowed = REMOVAL_INTENT.test(String(prompt || ''));
+  const removalAllowed = removalAllowedBy(editPlan, prompt);
   let checkedFiles = 0;
   for (const [filePath, next] of afterMap) {
     const prev = beforeMap.get(filePath);
@@ -510,7 +518,302 @@ function assertAppliedStructure(args) {
   return result;
 }
 
+/* ----------------------------------------------------------- edit scope (semantic) ----------------------------------------------------------- *
+ * Phase 3: what a proposed edit really changes, read from the syntax trees of the file before and after, checked against the edit plan
+ * (services/ai/editRequest: the resolved element, the scope element | section | page | project, and the plan's aspects) instead of
+ * the words of the request. Element scope: every change stays inside the selected element; section scope: inside its section (and the
+ * components drawn there); a change may add an import it needs. Always, for the selected element: its event handlers and link
+ * destinations stay unless the plan asks to change what it does, and its picture stays unless the plan asks for a picture. With a
+ * model reading of the request, the aspects it names also bound which kinds of change are made (a text change does not restyle).
+ */
+
+const SECTION_TAGS = new Set(['section', 'header', 'footer', 'nav', 'main', 'aside', 'article', 'form']);
+const BEHAVIOR_ATTRS = /^(?:on[A-Z]\w*|href|to|target|type|action|method|download|rel)$/;
+const IMAGE_ATTRS = /^(?:src|srcSet|srcset|poster)$/;
+
+/** Changed line ranges between two texts (Myers diff over lines), as [beforeFrom, beforeTo, afterFrom, afterTo) line indexes. */
+function lineHunks(a, b, maxChanges) {
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA -= 1; endB -= 1; }
+  const A = a.slice(start, endA);
+  const B = b.slice(start, endB);
+  if (!A.length && !B.length) return [];
+  const n = A.length;
+  const m = B.length;
+  const max = Math.min(n + m, maxChanges);
+  const v = new Map([[1, 0]]);
+  const trace = [];
+  let found = false;
+  for (let d = 0; d <= max && !found; d += 1) {
+    trace.push(new Map(v));
+    for (let k = -d; k <= d; k += 2) {
+      let x = k === -d || (k !== d && (v.get(k - 1) ?? -1) < (v.get(k + 1) ?? -1)) ? (v.get(k + 1) ?? 0) : (v.get(k - 1) ?? 0) + 1;
+      let y = x - k;
+      while (x < n && y < m && A[x] === B[y]) { x += 1; y += 1; }
+      v.set(k, x);
+      if (x >= n && y >= m) { found = true; break; }
+    }
+  }
+  if (!found) return [[start, endA, start, endB]]; // too many changes to line up: one change over the whole differing middle
+  // Walk back through the trace to the equal runs, then report what lies between them.
+  const equal = [];
+  let x = n;
+  let y = m;
+  for (let d = trace.length - 1; d > 0; d -= 1) {
+    const vd = trace[d];
+    const k = x - y;
+    const prevK = k === -d || (k !== d && (vd.get(k - 1) ?? -1) < (vd.get(k + 1) ?? -1)) ? k + 1 : k - 1;
+    const prevX = vd.get(prevK) ?? 0;
+    const prevY = prevX - prevK;
+    while (x > prevX && y > prevY) { equal.push([x - 1, y - 1]); x -= 1; y -= 1; }
+    x = prevX; y = prevY;
+  }
+  while (x > 0 && y > 0) { equal.push([x - 1, y - 1]); x -= 1; y -= 1; }
+  equal.reverse();
+  const hunks = [];
+  let ia = 0;
+  let ib = 0;
+  for (const [ea, eb] of [...equal, [n, m]]) {
+    if (ea > ia || eb > ib) hunks.push([start + ia, start + ea, start + ib, start + eb]);
+    ia = ea + 1; ib = eb + 1;
+  }
+  return hunks;
+}
+
+/** The changed character ranges of `before` (offsets), each trimmed to what really differs: { from, to, text } (text: what replaces it). */
+function changedRanges(before, after) {
+  const { number } = require('../../config/aiConfig');
+  const a = before.split('\n');
+  const b = after.split('\n');
+  const offsets = (lines) => { const out = [0]; for (const line of lines) out.push(out[out.length - 1] + line.length + 1); return out; };
+  const oa = offsets(a);
+  const ob = offsets(b);
+  // A change of as many lines as it replaces is lined up line by line, so each changed line is judged (and reported) on its own.
+  const hunks = lineHunks(a, b, number('EDIT_SCOPE_DIFF_MAX_CHANGES'))
+    .flatMap(([fa, ta, fb, tb]) => (ta - fa === tb - fb && ta > fa ? Array.from({ length: ta - fa }, (_, i) => [fa + i, fa + i + 1, fb + i, fb + i + 1]) : [[fa, ta, fb, tb]]))
+    .filter(([fa, ta, fb, tb]) => a.slice(fa, ta).join('\n') !== b.slice(fb, tb).join('\n'));
+  return hunks.map(([fa, ta, fb, tb]) => {
+    let from = oa[fa];
+    let to = Math.min(before.length, oa[ta]);
+    let nfrom = ob[fb];
+    let nto = Math.min(after.length, ob[tb]);
+    while (from < to && nfrom < nto && before[from] === after[nfrom]) { from += 1; nfrom += 1; }
+    while (to > from && nto > nfrom && before[to - 1] === after[nto - 1]) { to -= 1; nto -= 1; }
+    return { from, to, text: after.slice(nfrom, nto) };
+  });
+}
+
+/** The selected node in a parsed file, with its parents: the JSX element (or, for data, the string) the edit request resolved. */
+function selectedNode(astEdit, filePath, ast, target) {
+  const { walk } = require('../templateSites/templateDependencyGraph');
+  let hit = null;
+  walk(ast.program, (node, parents) => {
+    if (hit) return false;
+    const loc = (node.type === 'JSXElement' ? node.openingElement : node).loc?.start;
+    const kindFits = target.kind === 'data' ? (node.type === 'StringLiteral' || node.type === 'TemplateLiteral') : node.type === 'JSXElement';
+    if (kindFits && loc && loc.line === target.line && loc.column === target.column) hit = { node, parents };
+    return undefined;
+  });
+  return hit;
+}
+
+/** What changed inside one JSX element between two versions of it: text, classes by category, style, behaviour, picture, structure. */
+function describeElementChange(beforeEl, afterEl) {
+  const { jsxName } = require('../templateSites/templateDependencyGraph');
+  const astEdit = require('./astEdit');
+  const kinds = new Set();
+  const attrs = (el) => new Map(el.openingElement.attributes.filter((attr) => attr.type === 'JSXAttribute').map((attr) => [attr.name.name, attr]));
+  const valueText = (source, attr) => (attr?.value ? source.slice(attr.value.start, attr.value.end) : attr ? 'true' : null);
+  const pairs = [];
+  const list = (el) => { const out = []; require('../templateSites/templateDependencyGraph').walk(el, (node) => { if (node.type === 'JSXElement') out.push(node); }); return out; };
+  const a = list(beforeEl.node);
+  const b = list(afterEl.node);
+  if (a.length !== b.length || a.some((node, i) => jsxName(node.openingElement.name) !== jsxName(b[i].openingElement.name))) kinds.add('structure');
+  else a.forEach((node, i) => pairs.push([node, b[i]]));
+  for (const [x, y] of pairs) {
+    const ax = attrs(x);
+    const ay = attrs(y);
+    for (const name of new Set([...ax.keys(), ...ay.keys()])) {
+      const before = valueText(beforeEl.source, ax.get(name));
+      const after = valueText(afterEl.source, ay.get(name));
+      if (before === after) continue;
+      if (BEHAVIOR_ATTRS.test(name)) kinds.add('behavior');
+      else if (IMAGE_ATTRS.test(name)) kinds.add('image');
+      else if (name === 'className' || name === 'class') {
+        const tokens = (attr, source) => new Set(String(attr?.value?.type === 'StringLiteral' ? attr.value.value : astEdit.literalValue(attr?.value?.expression) ?? valueText(source, attr) ?? '').split(/\s+/).filter(Boolean));
+        const tb = tokens(ax.get(name), beforeEl.source);
+        const ta = tokens(ay.get(name), afterEl.source);
+        for (const token of [...tb, ...ta]) if (tb.has(token) !== ta.has(token)) kinds.add(`style:${classCategory(token)}`);
+      } else if (name === 'style') kinds.add('style:other');
+      else if (name === 'alt' || name === 'title' || name === 'aria-label' || name === 'placeholder') kinds.add('text');
+      else kinds.add('other');
+    }
+    const ownText = (node, source) => node.children.filter((child) => child.type === 'JSXText' || child.type === 'JSXExpressionContainer').map((child) => source.slice(child.start, child.end)).join('');
+    if (ownText(x, beforeEl.source) !== ownText(y, afterEl.source)) kinds.add('text');
+  }
+  return kinds;
+}
+
+/** The style a utility class sets (Tailwind-like names); 'other' when it is not recognised (never treated as a mismatch). */
+function classCategory(name) {
+  const token = String(name).replace(/^(?:[a-z0-9-]+:)+/, '');
+  if (/^bg-/.test(token)) return 'background';
+  if (/^text-(?:xs|sm|base|lg|xl|[2-9]xl|\[(?:\d|calc\(|clamp\(|min\(|max\())/.test(token)) return 'size';
+  if (/^text-(?:left|center|right|justify|start|end)$/.test(token)) return 'layout';
+  if (/^(?:text-|decoration-|placeholder-|caret-|accent-|fill-|stroke-)/.test(token)) return 'color';
+  if (/^(?:font-|italic$|not-italic$|tracking-|leading-|uppercase$|lowercase$|capitalize$|underline$|line-through$)/.test(token)) return 'typography';
+  if (/^-?(?:p[trblxyse]?|m[trblxyse]?|gap|space-[xy])-/.test(token)) return 'spacing';
+  if (/^(?:w-|h-|min-w-|min-h-|max-w-|max-h-|size-)/.test(token)) return 'size';
+  if (/^(?:border|rounded|outline|ring)/.test(token)) return 'border';
+  if (/^(?:absolute|relative|fixed|sticky|static|flex|grid|block|inline|hidden$|items-|justify-|self-|place-|content-|order-|col-|row-|top-|right-|bottom-|left-|inset-|z-)/.test(token)) return 'layout';
+  if (/^(?:shadow|opacity-|blur|brightness|contrast|grayscale|saturate|backdrop-|mix-blend|bg-blend)/.test(token)) return 'effect';
+  if (/^(?:animate-|transition|duration-|ease-|delay-|hover:|transform|scale-|rotate-|translate-|skew-)/.test(token)) return 'animation';
+  return 'other';
+}
+
+// The model reading's aspects -> the kinds of change they allow on the selected element.
+const ASPECT_KINDS = {
+  text: ['text'], color: ['style:color', 'style:background', 'style:other'], background: ['style:background', 'style:color', 'style:other'],
+  typography: ['style:typography', 'style:size', 'style:other'], size: ['style:size', 'style:typography', 'style:spacing', 'style:other'],
+  spacing: ['style:spacing', 'style:layout', 'style:other'], layout: ['style:layout', 'style:spacing', 'style:size', 'structure', 'style:other'],
+  image: ['image', 'text'], animation: ['style:animation', 'style:effect', 'style:other'], behavior: ['behavior'], responsive: ['style:*'],
+  structure: ['*'], style: ['style:*'], seo: ['text'], other: ['*']
+};
+
+/** What the plan allows on the selected element: { behavior, image, kinds (null = any; only bounded with a model reading) }. */
+function allowedChanges(plan) {
+  const intents = new Set(plan?.intents || []);
+  const aspects = plan?.source === 'nlu' ? (plan.nlu?.changes || []).map((item) => item.aspect).filter(Boolean) : [];
+  const operations = new Set(plan?.nlu?.operations || []);
+  const behavior = intents.has('behavior') || aspects.includes('behavior') || operations.has('change_functionality');
+  const image = intents.has('image_replace') || intents.has('image_layout') || aspects.includes('image') || operations.has('replace_image');
+  let kinds = null;
+  if (aspects.length && !operations.has('redesign_layout') && !operations.has('fix_bug')) {
+    kinds = new Set(aspects.flatMap((aspect) => ASPECT_KINDS[aspect] || ['*']));
+    if (kinds.has('*')) kinds = null;
+  }
+  return { behavior, image, kinds };
+}
+const kindAllowed = (kinds, kind) => !kinds || kinds.has(kind) || (kind.startsWith('style:') && kinds.has('style:*')) || kind === 'style:other' || kind === 'other';
+
+/**
+ * What a change of the selected element may do when the request could not be read (fallback): judged from the source and the selection,
+ * not from the request's words. A link destination or handler value may change only to a value written in the request (a removed
+ * handler never: it has no new value); the picture may change when the selected element is itself a picture or the new source is
+ * written in the request. Any change of words or style of the element itself is allowed (kinds: null).
+ */
+const FALLBACK_NOTE = ' The request could not be read with certainty, so a selected element\'s edit stays in its section; deselect the element for a wider change, or try again.';
+function fallbackAllowances({ prompt = '', target, prev, next, hit, delta = 0, astEdit, jsxName }) {
+  const said = String(prompt || '');
+  const valuesOf = (source, names) => new Map([...String(source).matchAll(/\b([A-Za-z][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*["'`]([^"'`]*)["'`]\s*\})/g)]
+    .filter((m) => names(m[1])).map((m) => [m[1], m[2] ?? m[3] ?? m[4]]));
+  let afterSource = '';
+  try {
+    const node = astEdit.jsxElements(astEdit.parseCode(target.file, next.content)).find((n) => n.start === hit.node.start + delta && jsxName(n.openingElement.name) === jsxName(hit.node.openingElement.name));
+    afterSource = node ? next.content.slice(node.openingElement.start, node.openingElement.end) : '';
+  } catch { afterSource = ''; }
+  const beforeSource = prev.content.slice(hit.node.openingElement.start, hit.node.openingElement.end);
+  const fresh = (names) => {
+    const was = valuesOf(beforeSource, names); const now = valuesOf(afterSource, names);
+    const handlers = (source) => [...String(source).matchAll(/\bon[A-Z]\w*\s*=/g)].map((m) => m[0].replace(/\s|=/g, '')).sort().join(',');
+    if (handlers(beforeSource) !== handlers(afterSource) && names('onClick')) return false; // an event handler added or removed
+    const changed = [...now].filter(([name, value]) => was.get(name) !== value);
+    return changed.every(([, value]) => value && said.includes(value));
+  };
+  const BEHAVIOR = (name) => /^(?:on[A-Z]\w*|href|to|target|type|action|formAction|method|download|rel)$/.test(name);
+  const IMAGE = (name) => /^(?:src|srcSet|poster)$/.test(name);
+  const tag = String(target.tag || '').toLowerCase();
+  return { behavior: fresh(BEHAVIOR), image: ['img', 'picture', 'source', 'video', 'image'].includes(tag) || fresh(IMAGE), kinds: null };
+}
+
+/**
+ * The scope check of a proposed edit. `request` is the structured edit request (editRequest.buildEditRequest), `plan` the edit plan.
+ * Returns { applicable, issues: [text], kinds: [what changed on the selected element] }. Not applicable (no issues) when the request has no
+ * resolved element or its scope is the page or the project: those scopes are guarded by the file-level scope (enforceEditScope).
+ */
+function validateEditScope({ before = [], after = [], request = null, plan = null, prompt = '', fallback = false } = {}) {
+  const target = request?.target;
+  if (!target || target.status !== 'resolved' || !['element', 'section'].includes(request.scope)) return { applicable: false, issues: [], kinds: [] };
+  const astEdit = require('./astEdit');
+  const { resolveImport } = require('./pageDistinctness');
+  const { jsxName, walk } = require('../templateSites/templateDependencyGraph');
+  const beforeMap = new Map(before.filter(Boolean).map((file) => [file.path, file]));
+  const afterMap = new Map(after.filter(Boolean).map((file) => [file.path, file]));
+  const issues = [];
+  const prev = beforeMap.get(target.file);
+  const next = afterMap.get(target.file);
+  if (!prev || typeof prev.content !== 'string') return { applicable: false, issues: [], kinds: [] };
+  if (!next) return { applicable: true, issues: [`${target.file}, the file of the selected element, would be deleted.`], kinds: ['structure'] };
+  const prevAst = astEdit.parseCode(target.file, prev.content);
+  const hit = selectedNode(astEdit, target.file, prevAst, target);
+  if (!hit) return { applicable: false, issues: [], kinds: [] };
+  // The region the edit may change: the element itself, or its section (the nearest sectioning ancestor, else the outermost element).
+  let region = hit.node;
+  if (request.scope === 'section' && target.kind === 'jsx') {
+    const ancestors = hit.parents.filter((node) => node.type === 'JSXElement');
+    region = [...ancestors].reverse().find((node) => SECTION_TAGS.has(jsxName(node.openingElement.name).toLowerCase())) || ancestors[0] || hit.node;
+  }
+  const label = request.scope === 'section' ? 'section' : 'element';
+  const importsEnd = prevAst.program.body.filter((node) => node.type === 'ImportDeclaration').reduce((end, node) => Math.max(end, node.end), 0);
+  const lineOf = (offset) => prev.content.slice(0, offset).split('\n').length;
+  let delta = 0; // how far the selected element moved: what earlier changes (added imports) added before it
+  for (const range of changedRanges(prev.content, next.content)) {
+    // Without a reading of the request (fallback), the selected element may change, and new code may be added in its section, but the
+    // section's other existing code may not be changed or removed: nothing confirms the request is about it.
+    if (fallback && range.from >= region.start && range.to <= region.end && !(range.from >= hit.node.start && range.to <= hit.node.end)) {
+      if (!prev.content.slice(range.from, range.to).trim()) { if (range.to <= hit.node.start) delta += range.text.length - (range.to - range.from); continue; }
+      issues.push(`${target.file} line ${lineOf(range.from)}: the edit changes existing code next to the selected element. The request could not be read with certainty, so only the selected element is changed and new content may be added beside it; select the section to change it, or try again.`);
+      continue;
+    }
+    if (range.from >= region.start && range.to <= region.end) continue;
+    const removed = prev.content.slice(range.from, range.to);
+    const onlyAddsImports = range.to <= importsEnd + 1 && !removed.trim() && /^\s*(?:import\s[^;]+;?\s*)+$/.test(range.text);
+    if (onlyAddsImports) { if (range.to <= region.start) delta += range.text.length - removed.length; continue; }
+    issues.push(`${target.file} line ${lineOf(range.from)}: the edit changes code outside the selected ${label} (${request.scope} scope).${fallback ? FALLBACK_NOTE : ''}`);
+  }
+  // Other files: new files may be added (a picture, a component); an existing file may change only when it is a component drawn inside the section.
+  const drawn = new Set();
+  if (request.scope === 'section') {
+    const names = new Set();
+    // Without a reading (fallback), only components drawn inside the selected element itself: the section's other code stays as it is.
+    walk(fallback ? hit.node : region, (node) => { if (node.type === 'JSXElement') names.add(jsxName(node.openingElement.name).split('.')[0]); });
+    for (const node of prevAst.program.body) {
+      if (node.type !== 'ImportDeclaration' || !node.specifiers.some((spec) => names.has(spec.local.name))) continue;
+      const resolved = resolveImport(target.file, node.source.value, beforeMap);
+      if (resolved) drawn.add(resolved);
+    }
+  }
+  for (const [filePath, file] of afterMap) {
+    if (filePath === target.file) continue;
+    const old = beforeMap.get(filePath);
+    if (!old || old.content === file.content) continue;
+    if (!drawn.has(filePath)) issues.push(`${filePath}: the edit changes another file, outside the selected ${label} (${request.scope} scope).${fallback ? FALLBACK_NOTE : ''}`);
+  }
+  for (const filePath of beforeMap.keys()) if (!afterMap.has(filePath)) issues.push(`${filePath}: the edit deletes a file, outside the selected ${label} (${request.scope} scope).`);
+  // What changed on the selected element itself, against what the plan allows.
+  let kinds = new Set();
+  if (target.kind === 'jsx' && !issues.length) {
+    let nextAst = null;
+    try { nextAst = astEdit.parseCode(target.file, next.content); } catch (error) { issues.push(error.message); }
+    if (nextAst) {
+      const shift = delta;
+      const afterNode = astEdit.jsxElements(nextAst).find((node) => node.start === hit.node.start + shift && jsxName(node.openingElement.name) === jsxName(hit.node.openingElement.name));
+      if (!afterNode) kinds.add('structure');
+      else kinds = describeElementChange({ node: hit.node, source: prev.content }, { node: afterNode, source: next.content });
+    }
+  } else if (target.kind === 'data') kinds.add('text');
+  const allowed = fallback ? fallbackAllowances({ prompt, target, prev, next, hit, delta, astEdit, jsxName }) : allowedChanges(plan);
+  if (kinds.has('behavior') && !allowed.behavior) issues.push('The edit changes what the selected element does (an event handler or a link destination), which the request did not ask for.');
+  if (kinds.has('image') && !allowed.image) issues.push('The edit changes the picture of the selected element, which the request did not ask for.');
+  const outside = [...kinds].filter((kind) => kind !== 'behavior' && kind !== 'image' && !kindAllowed(allowed.kinds, kind));
+  if (outside.length) issues.push(`The edit makes changes the request did not ask for on the selected element (${outside.join(', ')}; asked: ${(plan?.nlu?.changes || []).map((item) => item.aspect).join(', ')}).`);
+  return { applicable: true, issues, kinds: [...kinds] };
+}
+
 module.exports = {
   analyse, analyseCss, planFile, buildTargetContext, assertOperationsMatchPlan, validateAppliedStructure, assertAppliedStructure,
-  StructuralEditError, evict, stats, resetStats, requestTerms, config
+  StructuralEditError, evict, stats, resetStats, requestTerms, config, validateEditScope, changedRanges, classCategory, allowedChanges, lineHunks
 };

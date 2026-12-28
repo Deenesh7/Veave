@@ -3,6 +3,8 @@ const router = express.Router();
 const aiCreationController = require('../controllers/aiCreationController');
 const auth = require('../middleware/auth');
 const { aiLimiter } = require('../middleware/rateLimiter');
+// Paid AI work runs as a billed operation (WP3): signed in, per-account rate limit, credits held before any provider call.
+const { billedHandler } = require('../services/billing/billedRequest');
 
 const multer = require('multer');
 const upload = multer({
@@ -23,14 +25,15 @@ const requireAccount = (req, res, next) => {
 router.post('/whisper', aiLimiter, upload.single('audio'), aiCreationController.transcribeVoice);
 router.post('/transcribe', aiLimiter, upload.single('audio'), aiCreationController.transcribeVoice);
 
-router.post('/enhance-prompt', aiLimiter, aiCreationController.enhancePrompt);
-router.post('/generate', aiLimiter, requireAccount, aiCreationController.generateDesign);
-router.post('/stream-generate', aiLimiter, requireAccount, aiCreationController.streamGenerateDesign);
+router.post('/enhance-prompt', aiLimiter, requireAccount, billedHandler('enhance-prompt', aiCreationController.enhancePrompt));
+router.post('/generate', aiLimiter, requireAccount, billedHandler('generate', aiCreationController.generateDesign));
+router.post('/stream-generate', aiLimiter, requireAccount, billedHandler('stream-generate', aiCreationController.streamGenerateDesign));
 router.post('/modify', aiLimiter, aiCreationController.modifyDesign);
-router.post('/screenshot', requireAccount, aiCreationController.recreateScreenshot);
-router.post('/recreate-screenshot', requireAccount, aiCreationController.recreateScreenshot);
-router.post('/github-import', aiLimiter, requireAccount, aiCreationController.importGitHub);
-router.post('/figma-import', aiLimiter, requireAccount, aiCreationController.importFigma);
+router.post('/screenshot', aiLimiter, requireAccount, billedHandler('screenshot', aiCreationController.recreateScreenshot));
+router.post('/recreate-screenshot', aiLimiter, requireAccount, billedHandler('screenshot', aiCreationController.recreateScreenshot));
+router.post('/github-import', aiLimiter, requireAccount, billedHandler('github-import', aiCreationController.importGitHub));
+router.post('/figma-import', aiLimiter, requireAccount, billedHandler('figma-import', aiCreationController.importFigma));
+// The slide deck is built without any AI call (static), so it is free and not billed.
 router.post('/slide-deck', aiLimiter, requireAccount, aiCreationController.generateSlideDeck);
 
 // Persistent Background Generation Job Endpoints
@@ -40,6 +43,10 @@ router.get('/jobs/:jobId', aiCreationController.getJobStatus);
 router.post('/jobs/:jobId/plan/scrape', aiCreationController.scrapeMorePlanPages);
 router.post('/jobs/:jobId/decision', aiCreationController.decidePlan);
 router.post('/jobs/:jobId/cancel', aiCreationController.cancelJob);
+router.get('/jobs/:jobId/visual-review', aiCreationController.getVisualReview);
+router.get('/jobs/:jobId/visual-review/shots/:shotId/:side', aiCreationController.getVisualReviewShot);
+router.post('/jobs/:jobId/visual-review/approve', requireAccount, aiCreationController.approveVisualReview);
+router.post('/jobs/:jobId/visual-review/discard', requireAccount, aiCreationController.discardVisualReview);
 router.get('/projects/:projectId/clone-progress', aiCreationController.getCloneProgress);
 router.get('/jobs/:jobId/images/:imageId/preview', aiCreationController.previewReviewImage);
 router.post('/jobs/:jobId/images/decision', aiCreationController.decideImages);

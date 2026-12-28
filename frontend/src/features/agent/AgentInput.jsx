@@ -53,7 +53,7 @@ export function AgentInput() {
     if (!input.trim() && !imageBase64) return;
     if (!currentProject?._id) return;
     
-    sendMessage(currentProject._id, input, imageBase64, selectedElement);
+    sendMessage(currentProject._id, input, imageBase64, selectedElement ? { ...selectedElement, revision: currentProject.revision ?? undefined } : selectedElement);
     setInput('');
     removeImage();
     

@@ -44,7 +44,9 @@ const generationJobSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['queued', 'processing', 'committing', 'completed', 'failed', 'blocked', 'cancelled'],
+    // review: a finished edit held unsaved for the owner's visual review (services/visual/review.js); it ends approved (completed),
+    // discarded (cancelled), stale or expired (failed).
+    enum: ['queued', 'processing', 'committing', 'review', 'completed', 'failed', 'blocked', 'cancelled'],
     default: 'queued',
     index: true
   },
@@ -86,6 +88,9 @@ const generationJobSchema = new mongoose.Schema({
   deepSummary: { type: mongoose.Schema.Types.Mixed, default: null },
   validation: { type: mongoose.Schema.Types.Mixed, default: null },
   analysis: { type: mongoose.Schema.Types.Mixed, default: null },
+  // The held candidate of a visual review: verdict, findings, screenshots (references), the changed files, the project revision it was
+  // made against and the fingerprint of the exact files the validation covered (services/visual/review.js).
+  visualReview: { type: mongoose.Schema.Types.Mixed, default: null },
   usage: { type: mongoose.Schema.Types.Mixed, default: null },
   // Plan approval gate: { state: 'pending'|'approved'|'cancelled', plan, requestedAt, decidedAt }
   approval: { type: mongoose.Schema.Types.Mixed, default: null },
@@ -97,6 +102,7 @@ const generationJobSchema = new mongoose.Schema({
   },
   // Set atomically before the credit is deducted so a retried or recovered job can never bill twice.
   creditChargedAt: { type: Date, default: null },
+  creditsCharged: { type: Number, default: 0 }, // set when its credit reservation is settled (billing/billingService, WP3)
   // How many times restart recovery re-ran this job; bounded so a job that crashes the server cannot loop forever.
   recoveryAttempts: { type: Number, default: 0 },
   // Lease: the process that is running this job renews it every few seconds. A job whose lease has expired has no live owner and

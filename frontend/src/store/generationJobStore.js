@@ -3,6 +3,9 @@ import { create } from 'zustand';
 import { useBillingStore } from './billingStore';
 import { aiCreationService } from '../services/aiCreationService';
 import { apiErrorMessage } from '../utils/helpers';
+import { getKnownRevision } from '../utils/projectRevisions';
+
+const newHistoryKey = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
 const ACTIVE_JOB_KEY = 'veave_active_job_id';
 const ACTIVE_JOB_META_KEY = 'veave_active_job_meta';
@@ -76,6 +79,9 @@ export const useGenerationJobStore = create((set, get) => ({
   canRedo: false,
   currentIndex: 0,
   approval: null, // pending plan approval: { state, plan, request?, lastRequest? }
+  visualReview: null, // an edit held unsaved for the owner's decision (Phase 4 visual review): the server's review summary
+  visualReviewBusy: null, // 'approve' | 'discard' while a decision is being sent
+  visualReviewError: null,
   planError: null,
   imageResearch: null, // the Image Research Preview of the running job (records, selection, approval state)
   imageReviewError: null,
@@ -405,6 +411,17 @@ export const useGenerationJobStore = create((set, get) => ({
               message: typeof error === 'string' ? error : JSON.stringify(error)
             }
           });
+        } else if (job.status === 'review') {
+          get().stopPolling();
+          set({
+            jobStatus: 'review',
+            visualReview: job.visualReview || null,
+            visualReviewError: null,
+            progress: job.progress ?? 100,
+            stepName: job.stepName || 'Waiting for your review…',
+            isGenerating: false,
+            hasUnreadCompletion: true
+          });
         } else if (job.status === 'cancelled') {
           get().stopPolling();
           localStorage.removeItem(ACTIVE_JOB_KEY);
@@ -473,129 +490,51 @@ export const useGenerationJobStore = create((set, get) => ({
     }
   },
 
-  /**
-   * Undo the last generation change (reverts to parent generation)
-   */
-  undoLastChange: async (id) => {
+  // Undo / redo / restore from the conversation: one step of the project's unified history on the server. Refused while an AI change is
+  // running (nothing is stopped or forgotten), sent once (a second click while one is on its way does nothing), checked against the revision
+  // the user is looking at, and keyed so a retried request cannot step twice.
+  historyBusy: false,
+
+  _historyRequest: async (kind, id, generationId = null, { projectId = null } = {}) => {
     const targetId = id || get().conversationId;
     if (!targetId) return null;
-
-    // Stop any active polling and clear stale completion state up-front so
-    // the previous generation's "completed" job result cannot re-hydrate
-    // the project after we revert (fixes the stuck-loading / re-apply bug).
-    try { get().stopPolling(); } catch (_) {}
+    if (get().historyBusy) return { success: false, skipped: true, error: 'Another undo or redo is still running.' };
+    if (get().isGenerating || ['queued', 'processing', 'committing'].includes(get().jobStatus)) {
+      return { success: false, code: 'JOB_RUNNING', error: 'An AI change is running. Wait for it to finish, or stop it, before using undo, redo or restore.' };
+    }
+    set({ historyBusy: true });
+    // A finished job's result must not re-apply its project over the restored one.
+    if (get().jobStatus !== 'review') set({ jobResult: null, hasUnreadCompletion: false, notificationToast: null });
+    const body = { expectedRevision: getKnownRevision(projectId || targetId) };
+    const config = { headers: { 'Idempotency-Key': newHistoryKey() } };
     try {
-      localStorage.removeItem(ACTIVE_JOB_KEY);
-      localStorage.removeItem(ACTIVE_JOB_META_KEY);
-    } catch (_) {}
-    set({
-      activeJobId: null,
-      jobStatus: 'idle',
-      progress: 0,
-      step: 0,
-      stepName: '',
-      jobResult: null,
-      usage: null,
-      validation: null,
-      error: null,
-      isGenerating: false,
-      hasUnreadCompletion: false,
-      notificationToast: null
-    });
-
-    try {
-      const res = await aiCreationService.undoLastGeneration(targetId);
+      const res = kind === 'undo' ? await aiCreationService.undoLastGeneration(targetId, body, config)
+        : kind === 'redo' ? await aiCreationService.redoGeneration(targetId, body, config)
+          : await aiCreationService.rollbackGeneration(targetId, generationId, body, config);
       if (res.data?.success) {
         await get().fetchConversation(targetId);
         return res.data;
       }
-      return res?.data || { success: false, error: 'Undo was not successful' };
+      return res?.data || { success: false, error: `${kind === 'undo' ? 'Undo' : kind === 'redo' ? 'Redo' : 'Rollback'} was not successful` };
     } catch (e) {
-      console.warn('Failed to undo last change:', e);
-      return { success: false, error: e.response?.data?.error || e.message || 'Undo failed' };
+      const data = e.response?.data || {};
+      const error = typeof data.error === 'object' ? data.error?.message : data.error;
+      return { success: false, code: data.code || data.error?.code || null, details: data.details || data.error?.details || null, error: error || e.message || `${kind} failed` };
+    } finally {
+      set({ historyBusy: false });
     }
   },
 
-  /**
-   * Redo the next generation change in this session
-   */
-  redoLastChange: async (id) => {
-    const targetId = id || get().conversationId;
-    if (!targetId) return null;
+  /** Undo the last saved change of the project. */
+  undoLastChange: async (id, options) => get()._historyRequest('undo', id, null, options),
 
-    try { get().stopPolling(); } catch (_) {}
-    try {
-      localStorage.removeItem(ACTIVE_JOB_KEY);
-      localStorage.removeItem(ACTIVE_JOB_META_KEY);
-    } catch (_) {}
-    set({
-      activeJobId: null,
-      jobStatus: 'idle',
-      progress: 0,
-      step: 0,
-      stepName: '',
-      jobResult: null,
-      usage: null,
-      validation: null,
-      error: null,
-      isGenerating: false,
-      hasUnreadCompletion: false,
-      notificationToast: null
-    });
+  /** Redo the last undone change of the project. */
+  redoLastChange: async (id, options) => get()._historyRequest('redo', id, null, options),
 
-    try {
-      const res = await aiCreationService.redoGeneration(targetId);
-      if (res.data?.success) {
-        await get().fetchConversation(targetId);
-        return res.data;
-      }
-      return res?.data || { success: false, error: 'Redo was not successful' };
-    } catch (e) {
-      console.warn('Failed to redo last change:', e);
-      return { success: false, error: e.response?.data?.error || e.message || 'Redo failed' };
-    }
-  },
-
-  /**
-   * Rollback to a specific generation in history
-   */
-  rollbackToGeneration: async (id, generationId) => {
-    const targetId = id || get().conversationId;
-    if (!targetId || !generationId) return null;
-
-    // Same reset as undoLastChange: prevent stale completion state from
-    // re-applying a project we just rolled away from.
-    try { get().stopPolling(); } catch (_) {}
-    try {
-      localStorage.removeItem(ACTIVE_JOB_KEY);
-      localStorage.removeItem(ACTIVE_JOB_META_KEY);
-    } catch (_) {}
-    set({
-      activeJobId: null,
-      jobStatus: 'idle',
-      progress: 0,
-      step: 0,
-      stepName: '',
-      jobResult: null,
-      usage: null,
-      validation: null,
-      error: null,
-      isGenerating: false,
-      hasUnreadCompletion: false,
-      notificationToast: null
-    });
-
-    try {
-      const res = await aiCreationService.rollbackGeneration(targetId, generationId);
-      if (res.data?.success) {
-        await get().fetchConversation(targetId);
-        return res.data;
-      }
-      return res?.data || { success: false, error: 'Rollback was not successful' };
-    } catch (e) {
-      console.warn('Failed to rollback to generation:', e);
-      return { success: false, error: e.response?.data?.error || e.message || 'Rollback failed' };
-    }
+  /** Restore the project to a checkpoint of the conversation (recorded as one undoable change). */
+  rollbackToGeneration: async (id, generationId, options) => {
+    if (!generationId) return null;
+    return get()._historyRequest('rollback', id, generationId, options);
   },
 
   /**
@@ -681,6 +620,18 @@ export const useGenerationJobStore = create((set, get) => ({
               message: typeof error === 'string' ? error : JSON.stringify(error)
             }
           });
+        } else if (job.status === 'review') {
+          get().stopPolling();
+          set({ activeJobId: job.jobId });
+          set({
+            jobStatus: 'review',
+            visualReview: job.visualReview || null,
+            visualReviewError: null,
+            progress: job.progress ?? 100,
+            stepName: job.stepName || 'Waiting for your review…',
+            isGenerating: false,
+            hasUnreadCompletion: true
+          });
         } else if (job.status === 'cancelled') {
           get().stopPolling();
           localStorage.removeItem(ACTIVE_JOB_KEY);
@@ -692,6 +643,43 @@ export const useGenerationJobStore = create((set, get) => ({
       console.warn('Could not sync active job on wakeup:', e.message);
     }
   },
+
+  /**
+   * The owner's decision on an edit held for visual review. Approve: the server re-runs the build checks and saves only if the
+   * project is still at the revision the edit was made against (409 otherwise: the edit must run again). Discard: nothing changes.
+   */
+  decideVisualReview: async (decision) => {
+    const { activeJobId, visualReviewBusy } = get();
+    if (!activeJobId || visualReviewBusy) return null;
+    set({ visualReviewBusy: decision, visualReviewError: null });
+    const forget = () => { localStorage.removeItem(ACTIVE_JOB_KEY); localStorage.removeItem(ACTIVE_JOB_META_KEY); };
+    try {
+      if (decision === 'approve') {
+        const res = await aiCreationService.approveVisualReview(activeJobId);
+        forget();
+        set({ visualReviewBusy: null, visualReview: null, activeJobId: null, jobStatus: 'completed', progress: 100, stepName: 'Approved and saved.', jobResult: { project: res.data.project, revision: res.data.revision }, isGenerating: false, error: null, errorCode: null });
+      } else {
+        await aiCreationService.discardVisualReview(activeJobId);
+        forget();
+        set({ visualReviewBusy: null, visualReview: null, activeJobId: null, jobStatus: 'cancelled', stepName: 'Edit discarded. Your project was not changed.', isGenerating: false });
+      }
+      return true;
+    } catch (err) {
+      const status = err.response?.status;
+      const code = err.response?.data?.code || err.response?.data?.errorCode || null;
+      const message = asText(err.response?.data?.error || err.response?.data?.message, err.message || 'The decision could not be sent.');
+      // 409: the review is no longer pending (stale revision, expired, already decided). It cannot be retried: the edit must run again.
+      if (status === 409 || status === 404) {
+        forget();
+        set({ visualReviewBusy: null, visualReviewError: { message, code, final: true }, visualReview: get().visualReview ? { ...get().visualReview, status: code === 'STALE_REVIEW' ? 'stale' : 'closed' } : null, activeJobId: null, jobStatus: 'failed', error: message, errorCode: code, isGenerating: false });
+      } else {
+        set({ visualReviewBusy: null, visualReviewError: { message, code, final: false } });
+      }
+      return false;
+    }
+  },
+
+  dismissVisualReview: () => set({ visualReview: null, visualReviewError: null }),
 
   decidePlan: async (decision, selectedPaths) => {
     const { activeJobId } = get();
@@ -804,6 +792,9 @@ export const useGenerationJobStore = create((set, get) => ({
       errorCode: null,
       jobDegraded: null,
       jobEntityImages: null,
+      visualReview: null,
+      visualReviewBusy: null,
+      visualReviewError: null,
       isGenerating: false,
       hasUnreadCompletion: false,
       notificationToast: null

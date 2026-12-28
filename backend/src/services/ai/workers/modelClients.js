@@ -5,10 +5,10 @@ const canAskModel = () => Boolean(process.env.OPENROUTER_API_KEY && process.env.
 const quiet = { response_format: false, reasoning: { effort: 'minimal', exclude: true } };
 
 /** async (system, user) => text, or null when no provider is configured. With a `signal`, cancelling the job stops the call in flight. */
-function makeAsk({ model, maxTokens, temperature = 0, signal = null, service = openrouterService } = {}) {
+function makeAsk({ model, maxTokens, temperature = 0, signal = null, service = openrouterService, task = undefined } = {}) {
   if (!canAskModel()) return null;
   return async (system, user) => {
-    const completion = await service.generateCompletion([{ role: 'system', content: system }, { role: 'user', content: user }], { model, temperature, max_tokens: maxTokens, ...quiet, ...(signal ? { signal } : {}) });
+    const completion = await service.generateCompletion([{ role: 'system', content: system }, { role: 'user', content: user }], { ...(task ? { task } : {}), model, temperature, max_tokens: maxTokens, ...quiet, ...(signal ? { signal } : {}) });
     return completion?.content || '';
   };
 }

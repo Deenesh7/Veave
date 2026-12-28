@@ -58,7 +58,9 @@ export function AIAssistant({
         const res = await aiCreationService.modify({
           projectId,
           prompt: `File: ${activeFilePath}\nTask: ${query}\nCurrent Code:\n\`\`\`\n${currentCode.slice(0, 3000)}\n\`\`\``,
-          designSystem: 'Modern'
+          designSystem: 'Modern',
+          // One key per submission: a network retry of the same request is never run or charged twice.
+          idempotencyKey: `modify-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
         });
         const msg = res.data?.message || res.data?.data?.message || 'Code analysis and enhancement completed.';
         setResponse({
@@ -94,7 +96,8 @@ export function AIAssistant({
     } catch (err) {
       console.error('AI assistant error:', err);
       setResponse({
-        explanation: 'AI modification service encountered an error. Please try again with a specific instruction.',
+        // The server's reason (for example not enough credits, or another AI request still running) is more useful than a generic line.
+        explanation: err?.response?.data?.error || 'AI modification service encountered an error. Please try again with a specific instruction.',
         suggestedCode: null
       });
     } finally {

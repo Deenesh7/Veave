@@ -51,7 +51,7 @@ async function syncProjectFilesTable(projectId, userId, files = []) {
 function snapshotForRollback({ project, validated }) {
   const appliedHash = validated?.report?.sourceHash || null;
   return project
-    ? { created: false, projectId: project._id, files: project.files, validation: project.validation, provenance: project.provenance || null, appliedHash }
+    ? { created: false, projectId: project._id, files: project.files, validation: project.validation, provenance: project.provenance || null, appliedHash, baseRevision: project.revision || 0 }
     : { created: true, projectId: null, appliedHash };
 }
 
@@ -91,7 +91,7 @@ function buildProvenance({ cloneCapture, captureBlob, captureAssets, template, t
  * @returns {{ project, created }}
  * @throws when an existing project changed during validation (newer edits are preserved)
  */
-async function writeProject({ project, userId, projectName, prompt, template, files, validation, systemTokens, designSystem, model, tokenUsage, provenance, recrawlResult = null }) {
+async function writeProject({ project, userId, projectName, prompt, template, files, validation, systemTokens, designSystem, model, tokenUsage, provenance, recrawlResult = null, jobId = null, kind = 'ai_edit', label = null, meta = null }) {
   if (!project) {
     const created = await Project.create({
       userId: userId || null,
@@ -118,10 +118,23 @@ async function writeProject({ project, userId, projectName, prompt, template, fi
     });
     return { project: created, created: true };
   }
-  const saved = await Project.findOneAndUpdate({ _id: project._id, updatedAt: project.updatedAt },
-    { $set: { files, validation, ...(recrawlResult ? { 'provenance.routes': recrawlResult.routes, 'provenance.siteMap': recrawlResult.siteMap } : {}) } }, { new: true });
-  if (!saved) throw new Error('Project changed during validation. Newer edits were preserved; submit the modification again.');
-  return { project: saved, created: false };
+  // One AI job (with all its repairs) is one transaction of the project history, written only if the project is still at the revision the
+  // job started from: any save made meanwhile wins, and the job's change is refused rather than overwriting it.
+  let result;
+  try {
+    result = await require('../../history/projectHistory').commitProjectChange({
+      projectId: project._id, userId, kind, label: label || String(prompt || '').trim().slice(0, 200) || 'AI change', source: 'ai.job', jobId, meta,
+      baseRevision: project.revision || 0, files,
+      set: { validation, ...(recrawlResult ? { 'provenance.routes': recrawlResult.routes, 'provenance.siteMap': recrawlResult.siteMap } : {}) },
+      recordEmpty: true
+    });
+  } catch (error) {
+    if (error?.code === 'PROJECT_CONFLICT') {
+      throw Object.assign(new Error('Project changed during validation. Newer edits were preserved; submit the modification again.'), { code: 'PROJECT_CONFLICT', details: error.details });
+    }
+    throw error;
+  }
+  return { project: result.project, created: false, transactionId: result.transaction?.transactionId || null };
 }
 
 /**
@@ -137,6 +150,20 @@ async function rollbackCommit(rollback) {
     await ProjectFile.deleteMany({ projectId: rollback.projectId });
     return true;
   }
+  // The job's history transaction: the one committed write made from the revision the job started at (the compare-and-swap lets only one
+  // write per base revision commit). It is taken back exactly (and marked failed), only while the project is still at the revision it
+  // wrote: a save made after it (even one that did not change the validation report) is never overwritten.
+  const transactionId = rollback.transactionId || (Number.isInteger(rollback.baseRevision)
+    ? (await require('../../../models/ProjectTransaction').findOne({ projectId: rollback.projectId, baseRevision: rollback.baseRevision, status: 'committed' }).select('transactionId').lean())?.transactionId
+    : null);
+  if (transactionId) {
+    // Only what the job itself wrote goes back: its validation and the page map / aliases a re-crawl changed. The rest of provenance
+    // (its status, mode and report) may have been written meanwhile by another writer and is left as it is.
+    const before = rollback.provenance || null;
+    const provenance = before ? { 'provenance.routes': before.routes ?? [], 'provenance.siteMap': before.siteMap ?? null, 'provenance.aliases': before.aliases ?? [] } : {};
+    return require('../../history/projectHistory').rollbackTransaction(transactionId, { set: { validation: rollback.validation ?? null, ...provenance } });
+  }
+  if (require('../../history/projectHistory').settings().enabled) return false; // the write recorded no transaction: nothing of it to take back
   const previousFiles = await dehydrateFiles(rollback.files);
   const restored = await Project.findOneAndUpdate(
     { _id: rollback.projectId, 'validation.sourceHash': rollback.appliedHash },
@@ -215,4 +242,40 @@ async function chargeOnce({ jobId, userId, tokenUsage, projectId, degraded = fal
   }
 }
 
-module.exports = { recordConversationTurn, recordUsage, chargeOnce, snapshotForRollback, buildProvenance, writeProject, rollbackCommit, syncProjectFilesTable };
+/** WP3: stores a job's measured usage on its credit reservation before the job is completed (recovery settles from it after a crash). */
+async function noteJobUsage({ jobId, tokenUsage }) {
+  const tokens = Number(tokenUsage?.totalTokens) || 0;
+  await require('../../billing/billingService').noteUsage(`job:${jobId}`, { tokens, calls: tokens > 0 ? 1 : 0, costUsd: tokenUsage?.costReported ? Number(tokenUsage.cost) || 0 : 0, servedModels: tokenUsage?.modelUsed ? [tokenUsage.modelUsed] : [] });
+}
+
+/**
+ * WP3: charges a COMPLETED job from its hold (the tokens it really used; the rest is returned), or returns the whole hold for a degraded
+ * fallback site. Exactly once (reservation compare-and-set); a failure is logged and settled later by billing recovery.
+ * @returns {Promise<number|null>} the user's credits after the charge, or null
+ */
+async function settleJob({ jobId, degraded = false, tokenUsage = null }) {
+  const billing = require('../../billing/billingService');
+  const ref = `job:${jobId}`;
+  const releaseSlot = require('../../billing/jobConcurrency').releaseSlot;
+  try {
+    if (!(await require('../../../models/CreditReservation').exists({ _id: ref }))) {
+      // A job created before reservations existed (it was running across the deploy): charged once the old way, from its stored usage.
+      const job = await GenerationJob.findOne({ jobId }).select('userId projectId usage').lean();
+      return job ? chargeOnce({ jobId, userId: job.userId, tokenUsage: tokenUsage || job.usage, projectId: job.projectId, degraded }) : null;
+    }
+    const done = degraded ? await billing.release(ref, 'degraded fallback site: not charged') : await billing.settle(ref, { outcome: 'job completed' });
+    if (!done) return null;
+    if (!degraded && done.status === 'SETTLED') await GenerationJob.updateOne({ jobId }, { $set: { creditChargedAt: done.settledAt || new Date(), creditsCharged: done.chargedCredits } });
+    const user = await require('../../../models/User').findById(done.userId).select('credits subscription.creditsRemaining').lean();
+    const credits = user ? Number(user.subscription?.creditsRemaining ?? user.credits ?? 0) : null;
+    await GenerationJob.updateOne({ jobId }, { $set: { 'result.credits': credits } }).catch(() => {});
+    return credits;
+  } catch (error) {
+    logger.error(`Job ${jobId}: settlement failed (${error.message}); billing recovery will settle it.`);
+    return null;
+  } finally {
+    await releaseSlot(jobId);
+  }
+}
+
+module.exports = { noteJobUsage, settleJob, recordConversationTurn, recordUsage, chargeOnce, snapshotForRollback, buildProvenance, writeProject, rollbackCommit, syncProjectFilesTable };

@@ -1,5 +1,6 @@
 ﻿import api from './api';
 import { API_URL } from '../config';
+import { authFetch } from './session';
 
 // Legacy synchronous endpoints also run the full build/browser gate. The main
 // composer uses persistent jobs instead, so it can show progress and reconnect.
@@ -15,11 +16,10 @@ export const aiCreationService = {
   enhancePrompt: (data) => api.post('/ai/enhance-prompt', data),
   generate: (data) => api.post('/ai/generate', data, validationTimeout),
   modify: (data) => api.post('/ai/modify', data, validationTimeout),
-  streamGenerate: (data) => fetch(`${API_URL}/ai/stream-generate`, {
+  streamGenerate: (data) => authFetch(`${API_URL}/ai/stream-generate`, {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json',
-      ...(localStorage.getItem('veave_token') ? { Authorization: `Bearer ${localStorage.getItem('veave_token')}` } : {})
+      'Content-Type': 'application/json'
     },
     body: JSON.stringify(data)
   }),
@@ -32,6 +32,11 @@ export const aiCreationService = {
   getJobStatus: (jobId) => api.get(`/ai/jobs/${jobId}`, jobStatusRequest),
   getActiveJob: (params) => api.get('/ai/jobs/active', { params, ...jobStatusRequest }),
   cancelJob: (jobId) => api.post(`/ai/jobs/${jobId}/cancel`),
+  // Phase 4 visual review of an edit held unsaved. Screenshots come through the API client (they need the sign-in header).
+  getVisualReview: (jobId) => api.get(`/ai/jobs/${jobId}/visual-review`, jobStatusRequest),
+  getVisualReviewShot: (jobId, shotId, side) => api.get(`/ai/jobs/${jobId}/visual-review/shots/${shotId}/${side}`, { responseType: 'blob', ...jobStatusRequest }),
+  approveVisualReview: (jobId) => api.post(`/ai/jobs/${jobId}/visual-review/approve`, {}, validationTimeout),
+  discardVisualReview: (jobId) => api.post(`/ai/jobs/${jobId}/visual-review/discard`),
   // For a cloned project: pages built, pages left on the real website, and the size of the next batch.
   getCloneProgress: (projectId) => api.get(`/ai/projects/${projectId}/clone-progress`),
   // `selectedPaths` is the approved page list; the server re-prices it from its own plan and ignores any client numbers.
@@ -48,9 +53,9 @@ export const aiCreationService = {
   scrapeMorePlanPages: (jobId, paths = []) => api.post(`/ai/jobs/${jobId}/plan/scrape`, { paths }),
   // Stateful Conversation & Generation History APIs
   getConversation: (id) => api.get(`/ai/conversations/${id}`),
-  rollbackGeneration: (id, generationId) => api.post(`/ai/conversations/${id}/rollback/${generationId}`, {}, validationTimeout),
-  undoLastGeneration: (id) => api.post(`/ai/conversations/${id}/undo`, {}, validationTimeout),
-  redoGeneration: (id) => api.post(`/ai/conversations/${id}/redo`, {}, validationTimeout),
+  rollbackGeneration: (id, generationId, body = {}, config = {}) => api.post(`/ai/conversations/${id}/rollback/${generationId}`, body, { ...validationTimeout, ...config }),
+  undoLastGeneration: (id, body = {}, config = {}) => api.post(`/ai/conversations/${id}/undo`, body, { ...validationTimeout, ...config }),
+  redoGeneration: (id, body = {}, config = {}) => api.post(`/ai/conversations/${id}/redo`, body, { ...validationTimeout, ...config }),
 };
 
 export default aiCreationService;

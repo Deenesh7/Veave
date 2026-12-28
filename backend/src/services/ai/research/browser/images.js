@@ -3,6 +3,7 @@
  * checked for duplicates and scored against what it is meant to show. Nothing is ever invented or assumed to exist: a broken address,
  * a stock-photo site, a tiny or blank file or a duplicate is rejected with its reason.
  */
+const { untrustedFetch } = require('../../../security/networkPolicy'); // every download of an untrusted URL: DNS-pinned, redirects re-validated (WP2 / F-SEC5)
 const { createHash } = require('node:crypto');
 const sharp = require('sharp');
 const { averageHash, hamming } = require('../../images/imageVerification');
@@ -59,7 +60,7 @@ async function downloadImage(session, url, referer) {
     await session.assertPublic(current);
     const headers = { 'user-agent': UA, accept: 'image/avif,image/webp,image/*,*/*;q=0.5' };
     if (referer) headers.referer = referer;
-    const response = await fetch(current, { redirect: 'manual', headers, signal: session.signal ? AbortSignal.any([session.signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000) });
+    const response = await untrustedFetch(current, { validate: session.injectedValidate, redirect: 'manual', headers, signal: session.signal ? AbortSignal.any([session.signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000) });
     if (response.status >= 300 && response.status < 400 && response.headers.get('location')) { current = new URL(response.headers.get('location'), current).href; continue; }
     if (response.status !== 200) throw new Error(`the server answered HTTP ${response.status}`);
     const declared = Number.parseInt(response.headers.get('content-length') || '0', 10);

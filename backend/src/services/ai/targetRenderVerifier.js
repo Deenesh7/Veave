@@ -1,3 +1,4 @@
+const { blockWebSockets } = require('../security/browserGuard'); // preview pages may not open WebSockets (context.route never sees them) (WP2 / F-SEC5)
 const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
@@ -109,9 +110,16 @@ function buildOfflinePreviewHTML(files, headMarkup = '') {
 let sharedBrowser = null;
 let sharedBrowserOpening = null;
 let idleBrowserTimer = null;
-let activeBrowserContexts = 0;
-const MAX_CONCURRENT_CONTEXTS = Math.max(1, Number.parseInt(process.env.PREVIEW_BROWSER_CONTEXTS, 10) || 4);
-const contextWaitQueue = [];
+// One queue for every user of the shared browser (inspectRenderedPreview, the runtime check, blank-space and visual measurements): at
+// most PREVIEW_BROWSER_CONTEXTS of them hold a slot at once. A released slot is handed straight to the next waiter, so a newcomer can
+// never slip in between and exceed the limit.
+let activeBrowserSlots = 0;
+const slotWaitQueue = [];
+// Jobs that keep the browser open between their phases (holdSharedBrowser): while one does, the idle timer does not close it.
+let browserHolds = 0;
+// What the browser did, for the job record, the render budget and the tests.
+const browserStats = { launches: 0, crashRecoveries: 0, peakSlots: 0, queued: 0, queueWaitMs: 0 };
+const browserSettings = () => require('../../config/aiConfig').visualSettings().browser;
 
 async function getSharedBrowser() {
   if (idleBrowserTimer) {
@@ -120,8 +128,9 @@ async function getSharedBrowser() {
   }
   if (sharedBrowser && sharedBrowser.isConnected()) return sharedBrowser;
   if (sharedBrowserOpening) return sharedBrowserOpening;
-  sharedBrowserOpening = launchChromium({ browserType: chromium })
+  sharedBrowserOpening = launchChromium({ browserType: chromium, timeout: browserSettings().launchTimeoutMs })
     .then((browser) => {
+      browserStats.launches += 1;
       sharedBrowser = browser;
       sharedBrowserOpening = null;
       browser.on('disconnected', () => {
@@ -137,49 +146,92 @@ async function getSharedBrowser() {
 }
 
 function scheduleIdleBrowserClose() {
-  if (activeBrowserContexts > 0 || idleBrowserTimer) return;
+  if (activeBrowserSlots > 0 || browserHolds > 0 || idleBrowserTimer) return;
   idleBrowserTimer = setTimeout(() => {
     idleBrowserTimer = null;
-    if (activeBrowserContexts === 0 && sharedBrowser) {
+    if (activeBrowserSlots === 0 && browserHolds === 0 && sharedBrowser) {
       const browserToClose = sharedBrowser;
       sharedBrowser = null;
       browserToClose.close().catch(() => {});
     }
-  }, 600);
+  }, browserSettings().idleMs);
   if (typeof idleBrowserTimer.unref === 'function') idleBrowserTimer.unref();
 }
 
+/** Waits for a slot of the shared browser (see slotWaitQueue). Every acquireBrowserSlot is matched by one releaseBrowserSlot. */
+async function acquireBrowserSlot() {
+  if (activeBrowserSlots < browserSettings().contexts) {
+    activeBrowserSlots += 1;
+  } else {
+    const queuedAt = Date.now();
+    browserStats.queued += 1;
+    await new Promise((resolve) => slotWaitQueue.push(resolve));
+    browserStats.queueWaitMs += Date.now() - queuedAt;
+  }
+  browserStats.peakSlots = Math.max(browserStats.peakSlots, activeBrowserSlots);
+}
+
+function releaseBrowserSlot() {
+  const next = slotWaitQueue.shift();
+  if (next) { next(); return; }
+  activeBrowserSlots = Math.max(0, activeBrowserSlots - 1);
+  scheduleIdleBrowserClose();
+}
+
 async function acquireSharedBrowser() {
-  const browser = await getSharedBrowser();
-  activeBrowserContexts += 1;
-  return browser;
+  await acquireBrowserSlot();
+  try {
+    return await getSharedBrowser();
+  } catch (error) {
+    releaseBrowserSlot();
+    throw error;
+  }
 }
 
 function releaseSharedBrowser(browser) {
   if (!browser) return;
-  activeBrowserContexts = Math.max(0, activeBrowserContexts - 1);
-  scheduleIdleBrowserClose();
+  releaseBrowserSlot();
 }
 
+/**
+ * Keeps the shared browser open until the returned release() is called (a job holds it from start to end, so its phases reuse one
+ * browser instead of starting a new one after every idle gap). Holding does not take a render slot.
+ */
+function holdSharedBrowser() {
+  browserHolds += 1;
+  if (idleBrowserTimer) { clearTimeout(idleBrowserTimer); idleBrowserTimer = null; }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    browserHolds = Math.max(0, browserHolds - 1);
+    scheduleIdleBrowserClose();
+  };
+}
+
+/** Drops the shared browser when it is no longer usable (crashed or closed), so the next render starts a fresh one. */
+function discardDeadSharedBrowser() {
+  const stale = sharedBrowser;
+  if (stale && stale.isConnected()) return false;
+  sharedBrowser = null;
+  sharedBrowserOpening = null;
+  if (stale) stale.close().catch(() => {});
+  return true;
+}
+
+const sharedBrowserStats = () => ({ ...browserStats, activeSlots: activeBrowserSlots, waiting: slotWaitQueue.length, holds: browserHolds, open: Boolean(sharedBrowser && sharedBrowser.isConnected()) });
+
 async function withSharedBrowserContext(contextOptions, fn) {
-  if (activeBrowserContexts >= MAX_CONCURRENT_CONTEXTS) {
-    await new Promise((resolve) => contextWaitQueue.push(resolve));
-  }
-  activeBrowserContexts += 1;
+  await acquireBrowserSlot();
   let context;
   try {
     const browser = await getSharedBrowser();
     context = await browser.newContext(contextOptions);
+    await blockWebSockets(context);
     return await fn(context);
   } finally {
     await context?.close().catch(() => {});
-    activeBrowserContexts -= 1;
-    if (contextWaitQueue.length > 0) {
-      const next = contextWaitQueue.shift();
-      next();
-    } else {
-      scheduleIdleBrowserClose();
-    }
+    releaseBrowserSlot();
   }
 }
 
@@ -268,6 +320,7 @@ async function verifyPreviewRuntimeOnce(files, { signal, routePath = '/', expect
   try {
     browser = await acquireSharedBrowser();
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+    await blockWebSockets(context);
     await routeLocalPreviewDependencies(context, html);
     const page = await context.newPage();
     const pageErrors = [];
@@ -438,22 +491,145 @@ const BLANK_SPACE_MONITOR = `<script>window.__veaveRuntimeEvents=[];window.addEv
  */
 const BROWSER_GONE = /target page, context or browser has been closed|browser has been closed|target closed|browser.*(?:crashed|disconnected)|page crashed/i;
 
-/** The preview check, run again once on a fresh browser when the shared one was closed or crashed under it (that is the browser, not the site). */
+/** The preview check, run again (PREVIEW_BROWSER_CRASH_RETRIES times at most) on a fresh browser when the shared one was closed or crashed under it (that is the browser, not the site). */
 async function verifyPreviewRuntime(files, options = {}) {
   let result = await verifyPreviewRuntimeOnce(files, options);
-  for (let attempt = 0; attempt < 2 && result?.blocked && BROWSER_GONE.test(String(result.diagnostics?.[0]?.message || '')); attempt += 1) {
+  for (let attempt = 0; attempt < browserSettings().crashRetries && result?.blocked && BROWSER_GONE.test(String(result.diagnostics?.[0]?.message || '')); attempt += 1) {
     options.signal?.throwIfAborted?.();
-    const stale = sharedBrowser;
-    sharedBrowser = null;
-    sharedBrowserOpening = null;
-    if (stale) stale.close().catch(() => {});
+    browserStats.crashRecoveries += 1;
+    // Only a browser that is really gone is dropped: a live one is still serving other renders.
+    discardDeadSharedBrowser();
     await new Promise((resolve) => setTimeout(resolve, 1500));
     result = await verifyPreviewRuntimeOnce(files, options);
   }
   return result;
 }
 
-async function inspectRenderedPreview(files, { signal, routePath = '/', inspect, argument = null, viewport = { width: 1440, height: 900 }, timeoutMs = 90000, onPage = null } = {}) {
+/**
+ * Runs in the page before any of its scripts (a stabilised render): time starts at `clockBase` and then advances in whole seconds (so
+ * timers and busy-waits keep working, but a date or clock the page shows is the same in every render of one comparison), Math.random follows a
+ * fixed seed, and CSS transitions are switched off. Animations are finished or cancelled later, once the page has rendered (settlePage).
+ */
+function stabilizeInPage({ clockBase, seed }) {
+  const RealDate = Date;
+  const started = performance.now();
+  // Whole seconds (a technical constant): what a page computes while it loads falls on the same value in every render, and a busy-wait
+  // still ends (after at most one tick).
+  const TICK_MS = 1000;
+  const now = () => clockBase + Math.floor((performance.now() - started) / TICK_MS) * TICK_MS;
+  class StableDate extends RealDate {
+    constructor(...args) { if (args.length) super(...args); else super(now()); }
+    static now() { return now(); }
+  }
+  StableDate.parse = RealDate.parse;
+  StableDate.UTC = RealDate.UTC;
+  window.Date = StableDate;
+  let state = seed >>> 0;
+  Math.random = () => {
+    state = (state + 0x6D2B79F5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const addStyle = () => {
+    if (document.getElementById('__veave-stable-style')) return;
+    const style = document.createElement('style');
+    style.id = '__veave-stable-style';
+    style.textContent = '*,*::before,*::after{transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}';
+    (document.head || document.documentElement).appendChild(style);
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addStyle); else addStyle();
+  window.__veaveStable = true;
+}
+
+/**
+ * Waits, within `settleTimeoutMs`, until the page is still: fonts loaded, images loaded and decoded, no request started or finished for
+ * `networkQuietMs`, and Veave's element identity stamped. Then finishes finite animations, cancels endless ones and stops video and
+ * audio at their first frame. Returns what it found; whatever did not settle in time is listed in `incomplete` (an incomplete capture,
+ * never a passed one).
+ */
+async function settlePage(page, network, { settleTimeoutMs, networkQuietMs }) {
+  const started = Date.now();
+  const deadline = started + settleTimeoutMs;
+  const left = () => Math.max(0, deadline - Date.now());
+  const incomplete = [];
+  const assets = await page.evaluate(async (timeout) => {
+    const until = (promise) => Promise.race([promise.then(() => true, () => true), new Promise((resolve) => setTimeout(() => resolve(false), timeout))]);
+    const fontsReady = document.fonts ? await until(document.fonts.ready) : true;
+    const images = [...document.images].filter((image) => image.currentSrc || image.getAttribute('src'));
+    await until(Promise.all(images.map((image) => (image.complete ? (image.naturalWidth ? image.decode().catch(() => {}) : null) : new Promise((resolve) => { image.addEventListener('load', resolve, { once: true }); image.addEventListener('error', resolve, { once: true }); })))));
+    const pending = images.filter((image) => !image.complete).map((image) => (image.currentSrc || image.getAttribute('src') || '').slice(0, 200));
+    return { fontsReady, pending, images: images.length };
+  }, left());
+  if (!assets.fontsReady) incomplete.push('fonts were still loading');
+  if (assets.pending.length) incomplete.push(`${assets.pending.length} image(s) were still loading (${assets.pending.slice(0, 3).join(', ')})`);
+  // The network is settled when nothing has started or finished for networkQuietMs.
+  let networkQuiet = false;
+  for (;;) {
+    if (network.inFlight === 0 && Date.now() - network.lastActivity >= networkQuietMs) { networkQuiet = true; break; }
+    if (!left()) break;
+    await page.waitForTimeout(Math.min(50, left()));
+  }
+  if (!networkQuiet) incomplete.push(`network requests had not settled (${network.inFlight} in flight)`);
+  let identityReady = false;
+  for (;;) {
+    identityReady = await page.evaluate(() => !document.querySelector('#root *') || Boolean(document.querySelector('#root [data-veave-id]')));
+    if (identityReady || !left()) break;
+    await page.waitForTimeout(Math.min(50, left()));
+  }
+  const still = await page.evaluate(async () => {
+    let finished = 0;
+    let cancelled = 0;
+    for (const animation of document.getAnimations ? document.getAnimations() : []) {
+      try {
+        const iterations = animation.effect && animation.effect.getComputedTiming().iterations;
+        if (iterations === Infinity) { animation.cancel(); cancelled += 1; } else { animation.finish(); finished += 1; }
+      } catch { /* an animation that cannot be finished is left; the element is reported as animating */ }
+    }
+    let media = 0;
+    for (const element of document.querySelectorAll('video, audio')) {
+      try { element.pause(); element.currentTime = 0; media += 1; } catch { /* reported as not compared either way */ }
+    }
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return { finished, cancelled, media };
+  });
+  return {
+    complete: incomplete.length === 0, incomplete, fontsReady: assets.fontsReady, imagesPending: assets.pending, images: assets.images, networkQuiet,
+    identityReady, animationsFinished: still.finished, animationsCancelled: still.cancelled, mediaPaused: still.media, settleMs: Date.now() - started
+  };
+}
+
+/**
+ * The project's own code failed to render (an error in the page, or a render that reported failure): not the browser's fault, so it
+ * is never retried, and a caller comparing before and after knows the page really showed nothing.
+ */
+class PreviewRenderError extends Error {
+  constructor(message) { super(message); this.name = 'PreviewRenderError'; this.code = 'PREVIEW_DID_NOT_RENDER'; }
+}
+
+/**
+ * Renders a route of the project and returns what `inspect` measures (see inspectRenderedPreviewOnce). When the browser crashes or is
+ * closed under the render (the browser, not the site), the render runs again on a fresh browser, at most PREVIEW_BROWSER_CRASH_RETRIES
+ * times. A project error is never retried. `onRecovery(error, attempt)` is told about each retry.
+ */
+async function inspectRenderedPreview(files, options = {}) {
+  const retries = browserSettings().crashRetries;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await inspectRenderedPreviewOnce(files, options);
+    } catch (error) {
+      if (error?.name === 'AbortError' || options.signal?.aborted || error instanceof PreviewRenderError) throw error;
+      if (!BROWSER_GONE.test(String(error?.message || '')) || attempt >= retries) throw error;
+      browserStats.crashRecoveries += 1;
+      discardDeadSharedBrowser();
+      if (options.onRecovery) await options.onRecovery(error, attempt + 1);
+    }
+  }
+}
+
+async function inspectRenderedPreviewOnce(files, { signal, routePath = '/', inspect, argument = null, viewport = { width: 1440, height: 900 }, timeoutMs = browserSettings().renderTimeoutMs, onPage = null, stabilize = null, onSettled = null } = {}) {
   signal?.throwIfAborted();
   const textFiles = files.filter((file) => file && file.encoding !== 'base64');
   const binaries = new Map(files.filter((file) => file && file.encoding === 'base64' && /^public\//.test(file.path || '')).map((file) => [`/${file.path.slice('public/'.length)}`, file]));
@@ -464,7 +640,10 @@ async function inspectRenderedPreview(files, { signal, routePath = '/', inspect,
     });
   <\/script>`;
   const html = seedPreviewRoute(await buildOfflinePreviewHTML(textFiles, monitor), routePath);
-  return withSharedBrowserContext({ viewport, serviceWorkers: 'block' }, async (context) => {
+  const settings = require('../../config/aiConfig').visualSettings();
+  // A stabilised render (the visual comparison of an edit) asks the page to reduce motion, and fixes time and randomness (below).
+  return withSharedBrowserContext({ viewport, serviceWorkers: 'block', ...(stabilize ? { reducedMotion: 'reduce' } : {}) }, async (context) => {
+    if (stabilize) await context.addInitScript(stabilizeInPage, { clockBase: Number(stabilize.clockBase) || 0, seed: Number(stabilize.seed) || 0 });
     await routeLocalPreviewDependencies(context, html);
     // Registered last, so it wins over the catch-all above: project assets are served from memory.
     await context.route(/^http:\/\/preview\.local\/(?!$).*/, async (route) => {
@@ -477,18 +656,32 @@ async function inspectRenderedPreview(files, { signal, routePath = '/', inspect,
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
+    // Requests in flight, for the network settling of a stabilised render.
+    const network = { inFlight: 0, lastActivity: Date.now() };
+    if (stabilize) {
+      const started = () => { network.inFlight += 1; network.lastActivity = Date.now(); };
+      const ended = () => { network.inFlight = Math.max(0, network.inFlight - 1); network.lastActivity = Date.now(); };
+      page.on('request', started);
+      page.on('requestfinished', ended);
+      page.on('requestfailed', ended);
+    }
     await page.goto(`http://preview.local${String(routePath || '/').startsWith('/') ? routePath : '/'}`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     await page.waitForFunction(() => window.__veaveRuntimeEvents?.some((event) => event.type === 'preview-error' || event.type === 'preview-rendered'), null, { timeout: timeoutMs });
     const events = await page.evaluate(() => window.__veaveRuntimeEvents || []);
     const failed = events.find((event) => event.type === 'preview-error') || events.findLast((event) => event.type === 'preview-rendered' && event.status !== 'success');
-    if (failed || pageErrors.length) throw new Error(`The project did not render: ${failed?.error?.message || failed?.error || pageErrors[0] || 'preview failed'}`);
+    if (failed || pageErrors.length) throw new PreviewRenderError(`The project did not render: ${failed?.error?.message || failed?.error || pageErrors[0] || 'preview failed'}`);
     // Scroll through the page so lazy images and reveal-on-scroll sections are laid out like on the real site.
-    await page.evaluate(async () => {
-      const step = Math.max(400, Math.floor(window.innerHeight * 0.8));
-      for (let y = 0; y < document.documentElement.scrollHeight && y < 60000; y += step) { window.scrollTo({ top: y, behavior: 'instant' }); await new Promise((resolve) => setTimeout(resolve, 40)); }
+    await page.evaluate(async ({ ratio, minStep, pause, maxPx, eager }) => {
+      if (eager) document.querySelectorAll('img[loading="lazy"]').forEach((image) => { image.loading = 'eager'; });
+      const step = Math.max(minStep, Math.floor(window.innerHeight * ratio));
+      for (let y = 0; y < document.documentElement.scrollHeight && y < maxPx; y += step) { window.scrollTo({ top: y, behavior: 'instant' }); await new Promise((resolve) => setTimeout(resolve, pause)); }
       window.scrollTo({ top: 0, behavior: 'instant' });
-    });
-    await page.waitForTimeout(250);
+    }, { ratio: settings.load.scrollStepRatio, minStep: settings.load.scrollMinStepPx, pause: settings.load.scrollPauseMs, maxPx: settings.load.scrollMaxPx, eager: Boolean(stabilize) });
+    await page.waitForTimeout(settings.load.settleMs);
+    if (stabilize) {
+      const settle = await settlePage(page, network, settings.capture);
+      if (onSettled) await onSettled(settle);
+    }
     const measured = await page.evaluate(inspect, argument);
     if (onPage) await onPage(page);
     return measured;
@@ -573,6 +766,7 @@ async function detectBlankSpaceBatch(files, routePaths = ['/'], { signal, viewpo
   try {
     browser = await acquireSharedBrowser();
     const context = await browser.newContext({ viewport, serviceWorkers: 'block' });
+    await blockWebSockets(context);
     await routeLocalPreviewDependencies(context, baseHtml);
     // Registered last so it takes priority: serve per-route seeded HTML (the virtual path differs per route).
     await context.route('**/*', async (route) => {
@@ -653,6 +847,7 @@ async function verifyPreviewVisual(files, { signal, routePath = '/', reference, 
   try {
     browser = await acquireSharedBrowser();
     const context = await browser.newContext({ viewport: { width: metadata.width, height: metadata.height }, serviceWorkers: 'block' });
+    await blockWebSockets(context);
     await routeLocalPreviewDependencies(context, html);
     const page = await context.newPage();
     const normalizedRoute = String(routePath || '/').startsWith('/') ? String(routePath || '/') : '/';
@@ -684,6 +879,7 @@ async function verifyRenderedTarget(files, verification, { signal } = {}) {
   try {
     browser = await acquireSharedBrowser();
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+    await blockWebSockets(context);
     await routeLocalPreviewDependencies(context);
     const page = await context.newPage();
     await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -741,6 +937,7 @@ async function verifyPageIsolation(files, verification, { signal } = {}) {
   try {
     browser = await acquireSharedBrowser();
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+    await blockWebSockets(context);
     await routeLocalPreviewDependencies(context);
     const page = await context.newPage();
     await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -813,4 +1010,4 @@ if (!isMainThread && workerData?.task === 'build-offline-preview') {
 }
 
 module.exports = {
-  findHiddenContent, inspectRenderedPreview, buildOfflinePreviewHTML, detectBlankSpaceBatch, detectBlankSpace, verifyPreviewRuntime, verifyPreviewVisual, verifyRenderedTarget, verifyPageIsolation };
+  findHiddenContent, inspectRenderedPreview, PreviewRenderError, holdSharedBrowser, sharedBrowserStats, buildOfflinePreviewHTML, detectBlankSpaceBatch, detectBlankSpace, verifyPreviewRuntime, verifyPreviewVisual, verifyRenderedTarget, verifyPageIsolation };

@@ -147,7 +147,7 @@ function patchCorrection({ before, request, rulesText = '', model = null, signal
     const changedPaths = diffOf(before, files).paths;
     const issues = violations.map((item) => ({ kind: 'rule-violation', rule: item.rule, file: item.file, problem: item.explanation, requiredAction: 'Undo only the part of the change that breaks this rule. Keep everything else the request needs.' }));
     const built = repairPrompt.buildRepairMessages({ rules: rulesText, prompt: request, attempt, issues, files, changedPaths, delimiterInstructions: aiProtocol.DELIMITER_INSTRUCTIONS });
-    const completion = await openrouter.generateCompletion(built.messages, { model, temperature: 0, max_tokens: 16000, reasoning: { effort: 'minimal', exclude: true }, response_format: false, signal });
+    const completion = await openrouter.generateCompletion(built.messages, { task: 'validation', model, temperature: 0, max_tokens: 16000, reasoning: { effort: 'minimal', exclude: true }, response_format: false, signal });
     if (onUsage) onUsage(completion, built.messages);
     const parsed = aiProtocol.parseAIResponse(completion, null);
     const outside = parsed.files.filter((operation) => !built.editablePaths.has(operation.path));

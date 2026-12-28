@@ -8,6 +8,7 @@
  * instead of being kept as a broken remote image or swapped for an unrelated one.
  */
 
+const { untrustedFetch } = require('../security/networkPolicy'); // every download of an untrusted URL: DNS-pinned, redirects re-validated (WP2 / F-SEC5)
 const { createHash } = require('node:crypto');
 const { MIME_TYPES } = require('../clone/assetLocalizationService');
 
@@ -73,7 +74,7 @@ async function downloadPublicImage(url, { signal } = {}) {
   let current = url;
   for (let hop = 0; hop < 4; hop += 1) {
     await validatePublicUrl(current);
-    const response = await fetch(current, {
+    const response = await untrustedFetch(current, {
       redirect: 'manual',
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
       headers: { 'user-agent': 'Mozilla/5.0 (compatible; VeaveImageFetcher/1.0)', accept: 'image/*,*/*;q=0.5' }

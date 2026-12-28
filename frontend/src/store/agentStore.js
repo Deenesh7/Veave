@@ -1,4 +1,4 @@
-﻿import { create } from 'zustand';
+import { create } from 'zustand';
 import { agentService } from '../services/agentService';
 import { useProjectStore } from './projectStore';
 
@@ -9,6 +9,7 @@ export const useAgentStore = create((set, get) => ({
   streamingMessage: '',
   actions: [],
   abortController: null,
+  generationId: null, // the server's id for the running request (from its first "status" event), used by stopGeneration
   planBuildMode: true,
   pendingPlan: null,
   pendingApproval: null, // { projectId, runId, plan, question }
@@ -54,7 +55,7 @@ export const useAgentStore = create((set, get) => ({
       const response = await agentService.planBuild(projectId, message, abortController.signal);
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.error?.message || errorData.error || Server error: );
+        throw new Error(errorData.error?.message || errorData.error || `Server error: ${response.status}`);
       }
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -85,14 +86,17 @@ export const useAgentStore = create((set, get) => ({
             case 'plan_approved':
               setStep('plan', { status: 'done', text: 'Plan approved' });
               break;
+            case 'status':
+              if (ev.generationId) set({ generationId: ev.generationId });
+              break;
             case 'task_start':
-              setStep(	ask-, {}, Builder:  (/));
+              setStep(`task-${ev.task?.id}`, {}, `Builder: ${ev.task?.title || 'task'} (${(ev.index ?? 0) + 1}/${ev.total ?? 1})`);
               break;
             case 'task_done':
-              setStep(	ask-, { status: 'done' });
+              setStep(`task-${ev.task?.id}`, { status: 'done' });
               break;
             case 'task_retry':
-              setStep(	ask-, { text: Builder retrying (attempt  failed) });
+              setStep(`task-${ev.task?.id}`, { text: `Builder retrying (attempt ${ev.attempt} failed)` });
               break;
             case 'cancelled':
               addAssistant(ev.message || 'Plan cancelled.');
@@ -110,11 +114,11 @@ export const useAgentStore = create((set, get) => ({
           if (ev.type === 'plan') set({ pendingPlan: ev.plan });
         }
       }
-      set({ isGenerating: false, abortController: null, pendingApproval: null, progress: [], pendingPlan: null });
+      set({ isGenerating: false, abortController: null, generationId: null, pendingApproval: null, progress: [], pendingPlan: null });
       if (refetch && projectId) useProjectStore.getState().fetchProject(projectId).catch(() => {});
     } catch (err) {
       if (err.name === 'AbortError') return;
-      set({ error: err.message, isGenerating: false, abortController: null, pendingApproval: null, progress: [], pendingPlan: null });
+      set({ error: err.message, isGenerating: false, abortController: null, generationId: null, pendingApproval: null, progress: [], pendingPlan: null });
     }
   },
 
@@ -128,6 +132,7 @@ export const useAgentStore = create((set, get) => ({
       error: null,
       streamingMessage: '',
       abortController,
+      generationId: null,
     });
 
     // Add user message
@@ -139,11 +144,11 @@ export const useAgentStore = create((set, get) => ({
     }));
 
     try {
-      const response = await agentService.sendMessage(projectId, message, image, selectedElement);
+      const response = await agentService.sendMessage(projectId, message, image, selectedElement, abortController.signal);
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.error?.message || `Server error: ${response.status}`);
+        throw new Error(errorData.error?.message || errorData.error || `Server error: ${response.status}`);
       }
 
       const reader = response.body.getReader();
@@ -166,35 +171,38 @@ export const useAgentStore = create((set, get) => ({
           const data = line.slice(6).trim();
           if (data === '[DONE]') continue;
 
+          let parsed;
           try {
-            const parsed = JSON.parse(data);
+            parsed = JSON.parse(data);
+          } catch {
+            // Not JSON: treat the line as raw text.
+            if (data) {
+              fullMessage += data;
+              set({ streamingMessage: fullMessage });
+            }
+            continue;
+          }
 
-            if (parsed.type === 'status' && parsed.research) {
-              // Real browser-research steps from the backend; the answer's own text replaces this line as soon as it streams.
-              if (!fullMessage) set({ streamingMessage: parsed.message });
-            } else if (parsed.type === 'chunk' || parsed.type === 'text') {
-              fullMessage += parsed.content || parsed.text || '';
-              set({ streamingMessage: fullMessage });
-            } else if (parsed.type === 'complete' || parsed.type === 'result') {
-              fullMessage = parsed.message || parsed.content || fullMessage;
-              finalActions = parsed.actions || [];
-              finalFiles = parsed.files || null;
-            } else if (parsed.type === 'error') {
-              throw new Error(parsed.message || 'AI generation failed');
-            } else if (parsed.content) {
-              fullMessage += parsed.content;
-              set({ streamingMessage: fullMessage });
-            }
-          } catch (parseErr) {
-            if (parseErr.message !== 'AI generation failed') {
-              // Try treating the line as raw text
-              if (data && data !== '[DONE]') {
-                fullMessage += data;
-                set({ streamingMessage: fullMessage });
-              }
-            } else {
-              throw parseErr;
-            }
+          if (parsed.type === 'status' && parsed.generationId) {
+            set({ generationId: parsed.generationId });
+          } else if (parsed.type === 'status' && parsed.research) {
+            // Real browser-research steps from the backend; the answer's own text replaces this line as soon as it streams.
+            if (!fullMessage) set({ streamingMessage: parsed.message });
+          } else if (parsed.type === 'chunk' || parsed.type === 'text') {
+            fullMessage += parsed.content || parsed.text || '';
+            set({ streamingMessage: fullMessage });
+          } else if (parsed.type === 'complete' || parsed.type === 'result') {
+            // The server sends { type: 'complete', result: { message, actions, files } }.
+            const result = parsed.result || parsed;
+            fullMessage = result.message || result.content || fullMessage;
+            finalActions = result.actions || [];
+            finalFiles = result.files || null;
+          } else if (parsed.type === 'error') {
+            // A real failure from the server (for example not enough credits): it ends the request with its own message.
+            throw new Error(parsed.error || parsed.message || 'AI generation failed');
+          } else if (parsed.content) {
+            fullMessage += parsed.content;
+            set({ streamingMessage: fullMessage });
           }
         }
       }
@@ -214,6 +222,7 @@ export const useAgentStore = create((set, get) => ({
         streamingMessage: '',
         isGenerating: false,
         abortController: null,
+        generationId: null,
       }));
 
       // Update project files if returned
@@ -232,17 +241,20 @@ export const useAgentStore = create((set, get) => ({
         isGenerating: false,
         streamingMessage: '',
         abortController: null,
+        generationId: null,
       });
     }
   },
 
-  stopGeneration: () => {
-    const { abortController, pendingApproval } = get();
+  stopGeneration: (projectId = null) => {
+    const { abortController, pendingApproval, generationId } = get();
     if (pendingApproval) {
       agentService.decidePlan(pendingApproval.projectId, pendingApproval.runId, 'cancel').catch(() => {});
     }
+    // Closing the stream stops the work on the server; the explicit stop names the run the server is tracking.
+    if (projectId && generationId) agentService.stopGeneration(projectId, generationId).catch(() => {});
     if (abortController) abortController.abort();
-    set({ isGenerating: false, streamingMessage: '', abortController: null, pendingApproval: null, progress: [], pendingPlan: null });
+    set({ isGenerating: false, streamingMessage: '', abortController: null, generationId: null, pendingApproval: null, progress: [], pendingPlan: null });
   },
 
   clearMessages: () => set({ messages: [], actions: [], streamingMessage: '' }),

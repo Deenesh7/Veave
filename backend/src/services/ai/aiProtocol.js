@@ -332,7 +332,8 @@ function extractResponseText(responseInput) {
 function dedupeOperations(operations = []) {
   const seen = new Set();
   return operations.filter((operation) => {
-    const key = JSON.stringify([operation.operation, operation.path, operation.content, operation.search, operation.replace, operation.newPath || operation.to || null]);
+    const key = JSON.stringify([operation.operation, operation.path, operation.content, operation.search, operation.replace, operation.newPath || operation.to || null,
+      ...(operation.operation === 'ast' ? [operation.action, operation.target, operation.name ?? null, operation.value ?? null, operation.classes ?? null] : [])]);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -611,7 +612,11 @@ function parseAIResponse(responseInput, defaultTarget = null) {
       if (!item || typeof item.path !== 'string') continue;
       const op = String(item.operation || item.action || (item.search ? 'patch' : 'modify')).toLowerCase();
 
-      if (op === 'patch' && typeof item.search === 'string' && typeof item.replace === 'string') {
+      if (op === 'ast' && typeof item.action === 'string' && item.target && typeof item.target === 'object') {
+        // A syntax-tree edit of one element, rule or value (astEdit): kept as given; validateFileOperations checks it.
+        operations.push({ path: item.path, operation: 'ast', action: item.action, target: item.target,
+          ...(item.name !== undefined ? { name: item.name } : {}), ...(item.value !== undefined ? { value: item.value } : {}), ...(item.classes !== undefined ? { classes: item.classes } : {}) });
+      } else if (op === 'patch' && typeof item.search === 'string' && typeof item.replace === 'string') {
         operations.push({
           path: item.path,
           operation: 'patch',
@@ -717,7 +722,9 @@ function validateFileOperations(parsedResponse, existingFiles = []) {
     // 2. Duplicate path detection
     const operation = OPERATION_ALIASES[String(op.operation || 'modify').toLowerCase().trim()] || String(op.operation || 'modify').toLowerCase().trim();
     const previousOperation = seenPaths.get(safePath);
-    if (previousOperation && (previousOperation !== 'patch' || operation !== 'patch')) {
+    // Several targeted edits (patch, ast) may touch one file; a whole-file operation may not share it with anything.
+    const targeted = (name) => name === 'patch' || name === 'ast';
+    if (previousOperation && !(targeted(previousOperation) && targeted(operation))) {
       throw new AIResponseValidationError(`Duplicate file path in operations: "${safePath}". Each file can only be modified once per response.`);
     }
     seenPaths.set(safePath, operation);
@@ -728,7 +735,7 @@ function validateFileOperations(parsedResponse, existingFiles = []) {
     }
 
     // 3. Validate Operation
-    const validOperations = ['create', 'modify', 'delete', 'rename', 'patch'];
+    const validOperations = ['create', 'modify', 'delete', 'rename', 'patch', 'ast'];
     if (!validOperations.includes(operation)) {
       throw new AIResponseValidationError(`Unsupported file operation "${operation}" on "${safePath}". Valid operations: ${validOperations.join(', ')}.`);
     }
@@ -744,6 +751,15 @@ function validateFileOperations(parsedResponse, existingFiles = []) {
       }
       if (!op.search.trim()) {
         throw new AIResponseValidationError(`Patch operation on "${safePath}" has empty search target.`);
+      }
+    } else if (operation === 'ast') {
+      // A syntax-aware edit of one node (services/ai/astEdit): which edit, and the node it names.
+      const { ACTIONS } = require('./astEdit');
+      if (!ACTIONS.includes(op.action)) {
+        throw new AIResponseValidationError(`AST operation on "${safePath}" needs an "action": one of ${ACTIONS.join(', ')}.`);
+      }
+      if (!op.target || typeof op.target !== 'object') {
+        throw new AIResponseValidationError(`AST operation on "${safePath}" needs a "target" naming the node to edit.`);
       }
     } else if (operation === 'rename') {
       if (!op.newPath || typeof op.newPath !== 'string') {
@@ -801,6 +817,18 @@ function applyOperationsSafely(existingFiles = [], rawOperations = []) {
 
   for (const op of operations) {
     const { path: safePath, operation } = op;
+
+    if (operation === 'ast') {
+      // One node of the file changes; astEdit parses, edits only that node's source range and checks the result (or refuses).
+      const existing = fileMap.get(safePath);
+      if (!existing) {
+        throw new FileApplicationError(`AST edit target file not found in project: "${safePath}".`);
+      }
+      existing.content = require('./astEdit').apply(safePath, existing.content.replace(/\r\n/g, '\n'), op);
+      validateSourceSyntax(safePath, existing.content);
+      modifiedPaths.add(safePath);
+      continue;
+    }
 
     if (operation === 'patch') {
       const existing = fileMap.get(safePath);

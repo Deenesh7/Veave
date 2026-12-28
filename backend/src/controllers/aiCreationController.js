@@ -731,6 +731,8 @@ exports.enhancePrompt = async (req, res, next) => {
     }
 
     const result = await promptEngineService.enhancePrompt(prompt, { designSystem, model, command });
+    // Billing (WP3): only a prompt the model rewrote is charged; the local synthesizer used when the model fails is free.
+    res.locals.billingDegraded = result?.source !== 'llm';
     return res.status(200).json(result);
   } catch (err) {
     logger.error(`Prompt enhancement failed: ${err.message}`);
@@ -896,11 +898,10 @@ ${GSAP_ANIMATION_RULES}`;
       }
     }
 
-    let userCredits = null;
-    if (userId && !degraded) {
-      const updatedUser = await require('../services/billing/usageService').chargeCredits(userId, tokenUsage?.totalTokens, { projectId: project?._id });
-      if (updatedUser) userCredits = updatedUser.credits;
-    }
+    // Billing (WP3): this request runs as a billed operation (routes/aiCreation billedHandler). Credits were held before the first model
+    // call and are charged for every call's real tokens (repairs included) once the answer is sent; a degraded fallback is not charged.
+    res.locals.billingDegraded = Boolean(degraded);
+    const userCredits = null;
 
     const rootApp = files.find(f => f.path === 'src/App.jsx')?.content || '';
 
@@ -964,6 +965,15 @@ async function assertSessionAccess(id, user, minLevel = 'editor') {
 }
 
 const sendAccessError = (res, err) => res.status(err.statusCode || 500).json({ success: false, error: err.message });
+// Undo, redo and restore refusals keep their code and structured details (a conflict names the files and line regions), so the client
+// can show what overlapped; nothing was changed.
+const sendHistoryError = (res, err) => res.status(err.statusCode || 500).json({ success: false, error: err.message, code: err.code || null, details: err.details || null });
+// The revision the client saw: a history step on a project changed since is refused (PROJECT_CONFLICT), never applied over the newer work.
+const historyRequest = (req) => {
+  const raw = req.body?.expectedRevision ?? req.body?.baseRevision ?? req.headers['x-base-revision'];
+  if (raw === undefined || raw === null || raw === '') throw new AppError('Reload this project first: the request did not say which version of the project it was based on.', 428);
+  return { expectedRevision: raw, idempotencyKey: req.headers['idempotency-key'] ?? req.body?.idempotencyKey ?? null };
+};
 
 // 1b. Modify Design endpoint (Natural language modification of existing UI)
 exports.modifyDesign = async (req, res, next) => {
@@ -985,7 +995,7 @@ exports.modifyDesign = async (req, res, next) => {
     if (!project) {
       return res.status(404).json({ success: false, error: 'Project not found' });
     }
-    const expectedUpdatedAt = project.updatedAt;
+    const expectedRevision = project.revision || 0;
     project.files = await hydrateFiles(project.files);
 
     const tokens = dynamicGenerator.generateDesignSystem(prompt, designSystem || 'Modern');
@@ -1004,109 +1014,124 @@ exports.modifyDesign = async (req, res, next) => {
       throw error;
     }
 
-    let codeModifiedByAi = false;
-    // OpenRouter AI modification (GPT-6 Luna)
-    if (!codeModifiedByAi && process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key') {
-      try {
-        const currentApp = appFile.content;
-        // An instruction that needs real facts or pictures is researched in a real browser first (bounded; never blocks the edit).
-        const policy = await planFor({ prompt, project, workflow: 'workspace-edit', signal: req.signal });
-        const found = await researchForPrompt({ prompt, projectName: project.name, signal: req.signal, policy });
-        const researchText = found ? `\n\nREAL INFORMATION (read from web pages by the research browser; use only this for factual claims, and invent nothing that is not here):\n${found.block}\n` : '';
-        const modPrompt = `Given this current React component code:
+    // Billed like a background modify job: credits checked now (before any AI work), charged once for the tokens really used when the
+    // change is saved, never charged when it fails; a retried request (same Idempotency-Key) is not run or charged twice.
+    const aiRequestBilling = require('../services/billing/aiRequestBilling');
+    const billed = await aiRequestBilling.begin({ userId, projectId: project._id, kind: 'modify', idempotencyKey: aiRequestBilling.keyFrom(req) });
+    const outcome = await billed.run(async () => {
+      let codeModifiedByAi = false;
+      // OpenRouter AI modification (GPT-6 Luna)
+      if (!codeModifiedByAi && process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key') {
+        try {
+          const currentApp = appFile.content;
+          // An instruction that needs real facts or pictures is researched in a real browser first (bounded; never blocks the edit).
+          const policy = await planFor({ prompt, project, workflow: 'workspace-edit', signal: req.signal });
+          const found = await researchForPrompt({ prompt, projectName: project.name, signal: req.signal, policy });
+          const researchText = found ? `\n\nREAL INFORMATION (read from web pages by the research browser; use only this for factual claims, and invent nothing that is not here):\n${found.block}\n` : '';
+          const modPrompt = `Given this current React component code:
 
 ${currentApp}
 
 ${commandGuidance}Modify it according to this instruction: "${prompt}".${researchText}
 Keep existing design consistency, use Tailwind CSS and lucide-react. Return ONLY the updated code with "export default function App()".`;
 
-        const completion = await openrouterService.generateCompletion([
-          { role: 'system', content: 'You modify existing React component code with surgical precision.' },
-          { role: 'user', content: modPrompt }
-        ], { model });
+          const completion = await openrouterService.generateCompletion([
+            { role: 'system', content: 'You modify existing React component code with surgical precision.' },
+            { role: 'user', content: modPrompt }
+          ], { model, task: 'edit_small' });
 
-        const newCode = cleanSourceCode(completion?.content);
-        if (newCode) {
-          updatedFiles = updatedFiles.map(f => f.path === appFile.path ? { ...f, content: newCode } : f);
-          codeModifiedByAi = true;
-          tokenUsage = {
-            promptTokens: completion.usage?.prompt_tokens || Math.ceil(prompt.length / 4),
-            completionTokens: completion.usage?.completion_tokens || Math.ceil(newCode.length / 4),
-            totalTokens: (completion.usage?.prompt_tokens || 0) + (completion.usage?.completion_tokens || 0) || Math.ceil((prompt.length + newCode.length) / 4),
-            modelUsed: model || 'Veave AI',
-            provider: 'Veave AI'
-          };
+          const newCode = cleanSourceCode(completion?.content);
+          if (newCode) {
+            updatedFiles = updatedFiles.map(f => f.path === appFile.path ? { ...f, content: newCode } : f);
+            codeModifiedByAi = true;
+            tokenUsage = {
+              promptTokens: completion.usage?.prompt_tokens || Math.ceil(prompt.length / 4),
+              completionTokens: completion.usage?.completion_tokens || Math.ceil(newCode.length / 4),
+              totalTokens: (completion.usage?.prompt_tokens || 0) + (completion.usage?.completion_tokens || 0) || Math.ceil((prompt.length + newCode.length) / 4),
+              modelUsed: model || 'Veave AI',
+              provider: 'Veave AI'
+            };
+          }
+        } catch (e) {
+          // A budget stop or an invalid model setting is reported as itself, not as "no code".
+          if (e?.code === 'AI_BUDGET_EXHAUSTED' || e?.code === 'AI_MODEL_CONFIG_INVALID') throw e;
+          logger.warn(`AI modify fallback: ${e.message}`);
         }
-      } catch (e) {
-        logger.warn(`AI modify fallback: ${e.message}`);
       }
-    }
 
-    if (!codeModifiedByAi) {
-      throw new AIError('AI modification is unavailable or returned no code. The existing project was not changed.');
-    }
-    if (updatedFiles.find(f => f.path === appFile.path)?.content === appFile.content) {
-      throw new AIError('AI modification returned unchanged code. The existing project was not changed.');
-    }
-    // Only source-only React projects need scaffolding. Preserve imported manifests and entrypoints.
-    if (!manifest) {
-      updatedFiles = scaffoldReactProject(updatedFiles.map(f => f.path === 'App.jsx' ? { ...f, path: 'src/App.jsx' } : f), {
-        projectName: project.name, tokens
-      });
-    }
-    const validated = await jobManager.validateCandidate(updatedFiles, { model, tokens, signal: req.signal });
-    updatedFiles = validated.files;
-
-    // Conditional write: if the project was edited while the modification was generated and validated, the newer
-    // edit wins and nothing stale is saved.
-    const saved = await Project.findOneAndUpdate(
-      { _id: project._id, updatedAt: expectedUpdatedAt },
-      { $set: { files: updatedFiles, validation: validated.report } },
-      { new: true }
-    );
-    if (!saved) throw new AppError('The project changed while this modification was being validated. Your newer edits were preserved; submit the modification again.', 409);
-    project = saved;
-    
-    // Explicitly persist updated files to relational project_files table
-    await syncProjectFilesTable(project._id, userId, updatedFiles);
-
-    // Record session checkpoint
-    try {
-      const session = await sessionManager.getOrCreateSession({
-        projectId: project._id,
-        userId,
-        initialProject: project
-      });
-      await sessionManager.recordCheckpoint(session, {
-        prompt,
-        changeSummary: `Modified: ${prompt.slice(0, 30)}`,
-        files: updatedFiles,
-        activeCode: updatedFiles.find(f => f.path === appFile.path)?.content || '',
-        designTokens: tokens,
-        dependencies: project.dependencies,
-        validation: validated.report
-      });
-    } catch (sErr) {
-      logger.warn(`Failed to record session checkpoint: ${sErr.message}`);
-    }
-
-    // Record AIUsage metrics for modification
-    if (tokenUsage) {
-      try {
-        await AIUsage.create({
-          userId: userId || undefined,
-          projectId: project._id,
-          model: tokenUsage.modelUsed,
-          provider: tokenUsage.provider,
-          inputTokens: tokenUsage.promptTokens,
-          outputTokens: tokenUsage.completionTokens,
-          totalTokens: tokenUsage.totalTokens,
-          requestDuration: Date.now() - startTime
+      if (!codeModifiedByAi) {
+        throw new AIError('AI modification is unavailable or returned no code. The existing project was not changed.');
+      }
+      if (updatedFiles.find(f => f.path === appFile.path)?.content === appFile.content) {
+        throw new AIError('AI modification returned unchanged code. The existing project was not changed.');
+      }
+      // Only source-only React projects need scaffolding. Preserve imported manifests and entrypoints.
+      if (!manifest) {
+        updatedFiles = scaffoldReactProject(updatedFiles.map(f => f.path === 'App.jsx' ? { ...f, path: 'src/App.jsx' } : f), {
+          projectName: project.name, tokens
         });
-      } catch (uErr) {
-        logger.warn(`Failed to record modify AIUsage: ${uErr.message}`);
       }
-    }
+      const validated = await jobManager.validateCandidate(updatedFiles, { model, tokens, signal: req.signal });
+      updatedFiles = validated.files;
+      require('../services/ai/finalValidationGate').assertCommittable(updatedFiles, validated, `AI modify of project ${project._id}`);
+
+      // Conditional write, recorded as one transaction of the project history: if the project was edited while the modification was
+      // generated and validated, the newer edit wins and nothing stale is saved.
+      let saved;
+      try {
+        saved = (await require('../services/history/projectHistory').commitProjectChange({
+          projectId: project._id, userId, kind: 'ai_edit', label: String(prompt).trim().slice(0, 200), source: 'ai.modifyDesign',
+          baseRevision: expectedRevision, files: updatedFiles, set: { validation: validated.report }, recordEmpty: true
+        })).project;
+      } catch (error) {
+        if (error?.code === 'PROJECT_CONFLICT') throw new AppError('The project changed while this modification was being validated. Your newer edits were preserved; submit the modification again.', 409);
+        throw error;
+      }
+      project = saved;
+    
+      // Explicitly persist updated files to relational project_files table
+      await syncProjectFilesTable(project._id, userId, updatedFiles);
+
+      // Record session checkpoint
+      try {
+        const session = await sessionManager.getOrCreateSession({
+          projectId: project._id,
+          userId,
+          initialProject: project
+        });
+        await sessionManager.recordCheckpoint(session, {
+          prompt,
+          changeSummary: `Modified: ${prompt.slice(0, 30)}`,
+          files: updatedFiles,
+          activeCode: updatedFiles.find(f => f.path === appFile.path)?.content || '',
+          designTokens: tokens,
+          dependencies: project.dependencies,
+          validation: validated.report
+        });
+      } catch (sErr) {
+        logger.warn(`Failed to record session checkpoint: ${sErr.message}`);
+      }
+
+      // Record AIUsage metrics for modification
+      if (tokenUsage) {
+        try {
+          await AIUsage.create({
+            userId: userId || undefined,
+            projectId: project._id,
+            model: tokenUsage.modelUsed,
+            provider: tokenUsage.provider,
+            inputTokens: tokenUsage.promptTokens,
+            outputTokens: tokenUsage.completionTokens,
+            totalTokens: tokenUsage.totalTokens,
+            requestDuration: Date.now() - startTime
+          });
+        } catch (uErr) {
+          logger.warn(`Failed to record modify AIUsage: ${uErr.message}`);
+        }
+      }
+      return project;
+    });
+    project = outcome.result;
 
     res.status(200).json({
       success: true,
@@ -1114,7 +1139,8 @@ Keep existing design consistency, use Tailwind CSS and lucide-react. Return ONLY
       data: {
         project,
         files: project.files,
-        tokenUsage
+        tokenUsage,
+        creditsCharged: outcome.credits
       }
     });
   } catch (error) {
@@ -1200,11 +1226,15 @@ exports.streamGenerateDesign = async (req, res, next) => {
       tokens
     });
 
+    // Billing (WP3): a degraded fallback is not charged.
+    res.locals.billingDegraded = Boolean(validated.degraded);
     res.write('data: [DONE]\n\n');
     res.end();
   } catch (error) {
     sendEvent('error', { message: error.message });
     res.end();
+    // The stream already answered 200: the failure is passed on so the billed operation returns the held credits.
+    next(error);
   }
 };
 
@@ -1228,59 +1258,34 @@ exports.recreateScreenshot = async (req, res, next) => {
     // OpenRouter vision model (GPT-6 Luna)
     if (!code && process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY !== 'your_openrouter_api_key') {
       try {
-        const targetModel = openrouterService.resolveModel(model) || openrouterService.model;
-        const startedAt = Date.now();
-        const completion = await axios.post('https://openrouter.ai/api/v1/chat/completions', {
-          model: targetModel,
-          usage: { include: true },
-          ...(userId ? { user: String(userId) } : {}),
-          messages: [
-            {
-              role: 'system',
-              content: UI_GENERATION_SYSTEM_PROMPT
-            },
-            {
-              role: 'user',
-              content: [
-                {
-                  type: 'text',
-                  text: `${SCREENSHOT_TO_UI_FEATURE_PROMPT}\n\nUSER PROMPT: "${prompt || 'Recreate screenshot layout accurately.'}"\n\nDesign Tokens: Primary ${systemTokens.primary}, Bg ${systemTokens.bg}, Radius ${systemTokens.radius}.\n\nReturn ONLY executable React code with "export default function App()".`
-                },
-                {
-                  type: 'image_url',
-                  image_url: {
-                    url: image.startsWith('data:') ? image : `data:image/png;base64,${image}`
-                  }
-                }
-              ]
-            }
-          ],
-          max_tokens: 8192
-        }, {
-          headers: {
-            'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
-            'HTTP-Referer': process.env.CLIENT_URL || 'http://localhost:5173',
-            'X-Title': 'Veave AI',
-            'Content-Type': 'application/json'
-          },
-          timeout: 120000
-        });
-
-        require('../services/ai/openrouterCallLog').recordResponse(completion.data, { model: targetModel, startedAt, userId, feature: 'Screenshot to UI' });
-        const rawContent = completion.data?.choices?.[0]?.message?.content || '';
+        // Through the central OpenRouter wrapper (WP3 / F-COST2): model fallback, the execution budget, the spend limits, call logging
+        // and the request's billing meter all apply, exactly as for every other AI call.
+        const completion = await openrouterService.generateCompletion([
+          { role: 'system', content: UI_GENERATION_SYSTEM_PROMPT },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: `${SCREENSHOT_TO_UI_FEATURE_PROMPT}\n\nUSER PROMPT: "${prompt || 'Recreate screenshot layout accurately.'}"\n\nDesign Tokens: Primary ${systemTokens.primary}, Bg ${systemTokens.bg}, Radius ${systemTokens.radius}.\n\nReturn ONLY executable React code with "export default function App()".` },
+              { type: 'image_url', image_url: { url: image.startsWith('data:') ? image : `data:image/png;base64,${image}` } }
+            ]
+          }
+        ], { model, task: 'generation', max_tokens: 8192, response_format: false, signal: req.signal });
+        const targetModel = completion.model;
+        const rawContent = completion.content || '';
         const cleanCode = cleanSourceCode(rawContent);
         if (cleanCode) {
           code = cleanCode;
           methodUsed = 'AI Vision';
           tokenUsage = {
-            promptTokens: completion.data?.usage?.prompt_tokens || 0,
-            completionTokens: completion.data?.usage?.completion_tokens || 0,
-            totalTokens: completion.data?.usage?.total_tokens || 0,
+            promptTokens: completion.usage?.prompt_tokens || 0,
+            completionTokens: completion.usage?.completion_tokens || 0,
+            totalTokens: completion.usage?.total_tokens || 0,
             modelUsed: targetModel,
             provider: 'Veave AI'
           };
         }
       } catch (oErr) {
+        if (oErr?.statusCode === 429 && /^AI_/.test(oErr.code || '')) throw oErr; // a spend limit or emergency stop is not silently replaced by a template
         logger.warn(`OpenRouter Vision screenshot fallback: ${oErr.message}`);
       }
     }
@@ -1318,6 +1323,8 @@ exports.recreateScreenshot = async (req, res, next) => {
     );
     const scaffoldedFiles = validated.files;
     code = scaffoldedFiles.find(f => f.path === 'src/App.jsx')?.content || '';
+    // Billing (WP3): a screenshot the AI could not recreate (template fallback, degraded) is not charged.
+    res.locals.billingDegraded = Boolean(validated.degraded) || methodUsed !== 'AI Vision';
 
     const project = await Project.create({
       userId,
@@ -1798,11 +1805,11 @@ exports.startJob = async (req, res, next) => {
         await usageService.assertCanCreate(userId, { newProject: type !== 'modify' && !projectId });
         await usageService.assertCanUseAI(userId, { projectId });
         // Tell the user BEFORE the AI runs when the estimated cost (plus a buffer) is more than the credits they have.
+        // (The credits themselves are held atomically when the job is created: jobManager.createJob → billingService.reserve.)
         const { creditsForTokens } = require('../services/billing/plans');
-        const estimatedTokens = { generate: Number.parseInt(process.env.CREATION_ESTIMATED_TOKENS, 10) || 100000, modify: Number.parseInt(process.env.MODIFY_ESTIMATED_TOKENS, 10) || 40000, clone: Number.parseInt(process.env.CLONE_ESTIMATED_TOKENS_PER_STEP, 10) || 12000 }[type] || 40000;
-        // Deep generation writes the site section by section: several times the model calls of a one-shot site.
-        const deepFactor = type === 'generate' && req.body.deepGeneration !== false && req.body.deepGeneration !== 'false' && String(process.env.DEEP_GENERATION || 'true').toLowerCase() !== 'false' ? (Number.parseFloat(process.env.DEEP_ESTIMATE_MULTIPLIER) || 2.5) : 1;
-        await usageService.assertCanSpendCredits(userId, creditsForTokens(Math.round(estimatedTokens * deepFactor)), { projectId, estimate: true });
+        // Deep generation writes the site section by section: several times the model calls of a one-shot site (config/billingConfig).
+        const estimatedTokens = require('../config/billingConfig').jobEstimatedTokens(type, req.body);
+        await usageService.assertCanSpendCredits(userId, creditsForTokens(estimatedTokens), { projectId, estimate: true });
       } catch (limitError) {
         if (limitError.code === 'PLAN_LIMIT_REACHED') {
           return res.status(403).json({ success: false, code: limitError.code, error: limitError.message });
@@ -1879,6 +1886,7 @@ exports.getJobStatus = async (req, res, next) => {
         research: job.analysis?.browserResearch ? { organization: job.analysis.browserResearch.organization?.name || '', officialUrl: job.analysis.browserResearch.organization?.officialUrl || '', pages: job.analysis.browserResearch.diagnostics?.pagesRead || 0, verifiedFacts: job.analysis.browserResearch.verifiedFacts?.length || 0, unverifiedFacts: job.analysis.browserResearch.unverifiedFacts?.length || 0, images: job.analysis.browserResearch.images?.length || 0, missing: (job.analysis.browserResearch.missingInformation || []).length, status: job.analysis.browserResearch.diagnostics?.status || null, contentPages: (job.analysis.contentPlan?.pages || []).map((page) => page.name) } : null,
         usage: job.usage,
         approval: job.approval,
+        visualReview: require('../services/visual/review').summarize(job.visualReview),
         completedAt: job.completedAt,
         createdAt: job.createdAt,
         estimate: require('../services/ai/jobEstimate').forGenerationJob(job),
@@ -1888,6 +1896,46 @@ exports.getJobStatus = async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+};
+
+/** The visual review of an edit held unsaved (GET /ai/jobs/:jobId/visual-review). */
+exports.getVisualReview = async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    if (!await assertJobAccess(req.params.jobId, req.user, 'viewer')) return res.status(404).json({ success: false, error: 'Job not found' });
+    const job = await GenerationJob.findOne({ jobId: req.params.jobId }).select('jobId status projectId visualReview').lean();
+    if (!job?.visualReview) return res.status(404).json({ success: false, error: 'This job has no visual review' });
+    return res.status(200).json({ success: true, jobId: job.jobId, status: job.status, projectId: job.projectId, review: require('../services/visual/review').summarize(job.visualReview) });
+  } catch (err) { next(err); }
+};
+
+/** One before/after screenshot of a review (GET /ai/jobs/:jobId/visual-review/shots/:shotId/:side). */
+exports.getVisualReviewShot = async (req, res, next) => {
+  try {
+    if (!await assertJobAccess(req.params.jobId, req.user, 'viewer')) return res.status(404).json({ success: false, error: 'Job not found' });
+    const bytes = await require('../services/visual/review').shot(req.params.jobId, req.params.shotId, req.params.side);
+    if (!bytes) return res.status(404).json({ success: false, error: 'Screenshot not found' });
+    res.set('Cache-Control', 'private, max-age=300');
+    return res.type('image/jpeg').send(bytes);
+  } catch (err) { next(err); }
+};
+
+/** Approves a held edit (POST /ai/jobs/:jobId/visual-review/approve): editors only; 409 when the project changed meanwhile. */
+exports.approveVisualReview = async (req, res, next) => {
+  try {
+    if (!await assertJobAccess(req.params.jobId, req.user, 'editor')) return res.status(404).json({ success: false, error: 'Job not found' });
+    const result = await jobManager.approveVisualReview(req.params.jobId, req.user);
+    return res.status(200).json({ success: true, approved: true, revision: result.revision, project: { _id: result.project._id } });
+  } catch (err) { next(err); }
+};
+
+/** Discards a held edit (POST /ai/jobs/:jobId/visual-review/discard): the project is not changed. */
+exports.discardVisualReview = async (req, res, next) => {
+  try {
+    if (!await assertJobAccess(req.params.jobId, req.user, 'editor')) return res.status(404).json({ success: false, error: 'Job not found' });
+    await jobManager.discardVisualReview(req.params.jobId, req.user);
+    return res.status(200).json({ success: true, discarded: true });
+  } catch (err) { next(err); }
 };
 
 /**
@@ -1929,6 +1977,7 @@ exports.getActiveJob = async (req, res, next) => {
         research: job.analysis?.browserResearch ? { organization: job.analysis.browserResearch.organization?.name || '', officialUrl: job.analysis.browserResearch.organization?.officialUrl || '', pages: job.analysis.browserResearch.diagnostics?.pagesRead || 0, verifiedFacts: job.analysis.browserResearch.verifiedFacts?.length || 0, unverifiedFacts: job.analysis.browserResearch.unverifiedFacts?.length || 0, images: job.analysis.browserResearch.images?.length || 0, missing: (job.analysis.browserResearch.missingInformation || []).length, status: job.analysis.browserResearch.diagnostics?.status || null, contentPages: (job.analysis.contentPlan?.pages || []).map((page) => page.name) } : null,
         usage: job.usage,
         approval: job.approval,
+        visualReview: require('../services/visual/review').summarize(job.visualReview),
         completedAt: job.completedAt,
         createdAt: job.createdAt,
         estimate: require('../services/ai/jobEstimate').forGenerationJob(job),
@@ -2113,10 +2162,10 @@ exports.rollbackGeneration = async (req, res, next) => {
     const { id, generationId } = req.params;
     const userId = req.user ? req.user.id : null;
     await assertSessionAccess(id, req.user, 'editor');
-    const result = await sessionManager.restoreToCheckpoint(id, generationId, userId);
+    const result = await sessionManager.restoreToCheckpoint(id, generationId, userId, historyRequest(req));
     return res.status(200).json(result);
   } catch (err) {
-    if (err instanceof AppError && err.statusCode < 500) return sendAccessError(res, err);
+    if (err instanceof AppError && err.statusCode < 500) return sendHistoryError(res, err);
     logger.warn(`[aiCreationController] rollbackGeneration error: ${err.message}`);
     const isNotFound = err.message && (err.message.includes('not found') || err.message.includes('expired'));
     const isBadRequest = err.message && (err.message.includes('No previous') || err.message.includes('No forward') || err.message.includes('checkpoint'));
@@ -2138,10 +2187,10 @@ exports.undoLastGeneration = async (req, res, next) => {
     const { id } = req.params;
     const userId = req.user ? req.user.id : null;
     await assertSessionAccess(id, req.user, 'editor');
-    const result = await sessionManager.undo(id, userId);
+    const result = await sessionManager.undo(id, userId, historyRequest(req));
     return res.status(200).json(result);
   } catch (err) {
-    if (err instanceof AppError && err.statusCode < 500) return sendAccessError(res, err);
+    if (err instanceof AppError && err.statusCode < 500) return sendHistoryError(res, err);
     logger.warn(`[aiCreationController] undoLastGeneration error: ${err.message}`);
     const isNotFound = err.message && (err.message.includes('not found') || err.message.includes('expired'));
     const isBadRequest = err.message && (err.message.includes('No previous') || err.message.includes('No forward'));
@@ -2163,10 +2212,10 @@ exports.redoGeneration = async (req, res, next) => {
     const { id } = req.params;
     const userId = req.user ? req.user.id : null;
     await assertSessionAccess(id, req.user, 'editor');
-    const result = await sessionManager.redo(id, userId);
+    const result = await sessionManager.redo(id, userId, historyRequest(req));
     return res.status(200).json(result);
   } catch (err) {
-    if (err instanceof AppError && err.statusCode < 500) return sendAccessError(res, err);
+    if (err instanceof AppError && err.statusCode < 500) return sendHistoryError(res, err);
     logger.warn(`[aiCreationController] redoGeneration error: ${err.message}`);
     const isNotFound = err.message && (err.message.includes('not found') || err.message.includes('expired'));
     const isBadRequest = err.message && (err.message.includes('No previous') || err.message.includes('No forward'));

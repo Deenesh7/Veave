@@ -15,6 +15,11 @@ const { AppError, NotFoundError, AIError } = require('../../utils/errors');
 const logger = require('../../utils/logger');
 const { hydrateFiles } = require('../storage/s3BlobStorage');
 const projectAccess = require('../collaboration/projectAccess');
+const finalValidationGate = require('../ai/finalValidationGate');
+
+// The passed validation that covers a file list, carried on the list itself (not enumerable: it is never saved or sent).
+const VALIDATED = Symbol('validated');
+const attachValidated = (files, validated) => { Object.defineProperty(files, VALIDATED, { value: validated, enumerable: false, configurable: true }); return files; };
 
 class AgentService {
   /** The instruction as the model sees it: when its result needs outside facts or photographs (decided from what it needs), the browser research is appended. */
@@ -45,6 +50,35 @@ class AgentService {
     return gate.files;
   }
 
+  /**
+   * FINAL VALIDATION GATE. The lasting-rules correction runs after validation and may change files: the exact files to save must have
+   * passed validation. `validated` is the result applyActions validated; unchanged files reuse it, changed ones are validated again (no
+   * repairs) and a failure saves nothing. Returns the files to save, with the passed validation that covers them attached (_assertSaving).
+   */
+  async _finalFiles({ project, validated, files, signal }) {
+    const finalGate = await finalValidationGate.ensureFinal({
+      files, validated, label: `Agent edit of project ${project._id}`,
+      revalidate: (candidate) => jobManager.validateCandidate(candidate, { signal, maxRepairs: 0, pageVerification: validated?.pageVerification || null })
+    });
+    if (finalGate.revalidated) project.validation = { ...(finalGate.report || {}), finalValidation: { revalidated: true, changedPaths: finalGate.changed.slice(0, 50) } };
+    return attachValidated([...finalGate.files], finalGate.validated);
+  }
+
+  /** The last check before the project is saved: the files are exactly those a passed validation covered. */
+  _assertSaving(files) {
+    finalValidationGate.assertCommittable(files, files?.[VALIDATED] || null, 'Agent edit');
+  }
+
+  async _writeProject({ project, userId, files, label }) {
+    const result = await require('../history/projectHistory').commitProjectChange({
+      projectId: project._id, userId, kind: 'ai_edit', label: String(label || '').trim().slice(0, 200) || 'AI agent change', source: 'agent',
+      baseRevision: project.revision || 0, files
+    });
+    project.files = files;
+    if (result.project) project.revision = result.project.revision;
+    return result;
+  }
+
   async processMessage(userId, projectId, userMessage, imageBase64 = null, signal, selectedElement = null) {
     signal?.throwIfAborted();
     // Collaborators with edit rights can run the AI on a shared project; viewers and outsiders cannot.
@@ -66,12 +100,16 @@ class AgentService {
     const messages = buildContext(project, conversation, await this._withResearch(userMessage, project, signal), { selectedElement });
     if (memory.rules) messages.splice(1, 0, { role: 'system', content: memory.rules });
     
-    const { content, usage } = await openRouterService.generateCompletion(messages);
+    const { content, usage, model: answeredBy } = await openRouterService.generateCompletion(messages, { task: 'edit_small' });
     
     const { parsed, actions } = this._parseResponse(content);
     
-    const updatedFiles = await this._keepRules({ memory, project, files: await this.applyActions(project, actions, { signal, userMessage, selectedElement }), userMessage, signal });
-    project.files = updatedFiles;
+    const applied = await this.applyActions(project, actions, { signal, userMessage, selectedElement });
+    const updatedFiles = await this._finalFiles({ project, validated: applied[VALIDATED], files: await this._keepRules({ memory, project, files: applied, userMessage, signal }), signal });
+    this._assertSaving(updatedFiles);
+    // The project is written first (one history transaction, only if nobody saved since it was read); the checkpoint and the
+    // conversation are recorded only once that write succeeded, so a refused save leaves no phantom checkpoint.
+    await this._writeProject({ project, userId, files: updatedFiles, label: userMessage });
     
     await sessionManager.recordCheckpoint(conversation, {
       prompt: userMessage,
@@ -89,11 +127,11 @@ class AgentService {
       actions
     });
 
-    await project.save();
     await conversation.save();
     
     if (usage && userId) {
-      await this._trackUsage(userId, projectId, 'openai/gpt-6-luna', usage);
+      // The model that actually answered (the routed primary, or a fallback), as the router reports it.
+      await this._trackUsage(userId, projectId, answeredBy, usage);
     }
 
     return { message: parsed.message, actions, files: updatedFiles };
@@ -120,11 +158,15 @@ class AgentService {
     const messages = buildContext(project, conversation, await this._withResearch(userMessage, project, signal, onStatus), { selectedElement });
     if (memory.rules) messages.splice(1, 0, { role: 'system', content: memory.rules });
     
-    const fullContent = await openRouterService.streamCompletion(messages, {}, onChunk);
+    const fullContent = await openRouterService.streamCompletion(messages, { task: 'edit_small' }, onChunk);
     
     const { parsed, actions } = this._parseResponse(fullContent);
-    const updatedFiles = await this._keepRules({ memory, project, files: await this.applyActions(project, actions, { signal, userMessage, selectedElement }), userMessage, signal });
-    project.files = updatedFiles;
+    const applied = await this.applyActions(project, actions, { signal, userMessage, selectedElement });
+    const updatedFiles = await this._finalFiles({ project, validated: applied[VALIDATED], files: await this._keepRules({ memory, project, files: applied, userMessage, signal }), signal });
+    this._assertSaving(updatedFiles);
+    // The project is written first (one history transaction, only if nobody saved since it was read); the checkpoint and the
+    // conversation are recorded only once that write succeeded, so a refused save leaves no phantom checkpoint.
+    await this._writeProject({ project, userId, files: updatedFiles, label: userMessage });
     
     await sessionManager.recordCheckpoint(conversation, {
       prompt: userMessage,
@@ -142,7 +184,6 @@ class AgentService {
       actions
     });
 
-    await project.save();
     await conversation.save();
 
     return { message: parsed.message, actions, files: updatedFiles };
@@ -165,7 +206,12 @@ class AgentService {
       reason: action.reason
     }));
     if (selectedElement) {
-      incrementalEditor.validateStrictScopeOperations(userMessage, scopeOperations, originalFiles, selectedElement);
+      // Phase 3: the structured edit request of the selection (the agent has no model reading, so the word plan is the plan). A selection
+      // that matches several places or no longer matches the project is refused before anything is written.
+      const plan = incrementalEditor.classifyEditRequest(userMessage, selectedElement);
+      const editRequest = require('../ai/editRequest').buildEditRequest({ projectId: project._id, prompt: userMessage, selectedElement, revision: selectedElement.revision, currentRevision: project.revision, files: originalFiles, plan });
+      require('../ai/editRequest').assertTargetUsable(editRequest);
+      incrementalEditor.validateStrictScopeOperations(userMessage, scopeOperations, originalFiles, selectedElement, { plan, editRequest });
     }
     let currentFiles = originalFiles.map(file => ({ ...file }));
     for (const action of validation.actions) {
@@ -225,7 +271,8 @@ class AgentService {
     const validated = await jobManager.validateCandidate(currentFiles, { model, tokens, signal, onProgress, pageVerification });
     signal?.throwIfAborted();
     project.validation = validated.report;
-    return validated.files;
+    validated.pageVerification = pageVerification;
+    return attachValidated(validated.files, validated);
   }
 
   async handleErrorRecovery(userId, projectId, error, retryCount = 0, signal) {

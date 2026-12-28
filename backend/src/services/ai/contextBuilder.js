@@ -5,12 +5,65 @@ const templateService = require('../templates/templateService');
 
 class ContextBuilder {
   /**
-   * Check if user request is an undo/rollback request
+   * True only for an explicit request to undo the WHOLE last generation ("undo", "undo the last change", "go back to the previous
+   * version"). The entire message must be that command: a request that names something to put back ("revert the heading to the
+   * previous text", "go back to the previous colour", "undo the last button change", "restore the original hero section") is a
+   * normal edit of that one thing, never a rollback of the project. Anything unclear is an edit too, which changes nothing silently.
    */
   detectUndoIntent(prompt = '') {
     if (!prompt) return false;
-    const p = prompt.trim().toLowerCase();
-    return /^(undo|undo last|undo the last change|revert|revert last|revert the last change|go back|restore previous)\b/i.test(p);
+    const p = String(prompt).trim().toLowerCase()
+      .replace(/[.!?\s]+$/g, '')
+      .replace(/^(?:please|pls|ok|okay|hey)[,\s]+/, '')
+      .replace(/[,\s]+(?:please|pls|thanks|thank you)$/, '')
+      .replace(/\s+/g, ' ');
+    const step = '(?:change|changes|edit|edits|generation|update|updates|step|modification|modifications|version|prompt|request|one)';
+    const recent = '(?:last|previous|latest|most recent|prior)';
+    return [
+      /^(?:undo|revert|rollback|roll back)(?: (?:it|that|this))?$/,
+      new RegExp(`^(?:undo|revert|rollback|roll back)(?: (?:the|my|your|that))? ${recent}(?: ai)? ${step}$`),
+      new RegExp(`^(?:undo|revert|rollback|roll back) (?:everything|all of it|all|what) (?:that )?you (?:just )?(?:did|changed|made)$`),
+      new RegExp(`^(?:undo|revert|rollback|roll back) (?:everything|all of it)$`),
+      new RegExp(`^(?:go back|return|revert|restore|roll back|rollback)(?: to)?(?: the)? (?:previous|last|prior|earlier) (?:version|generation|state|checkpoint|step)$`),
+      /^restore previous$/
+    ].some((pattern) => pattern.test(p));
+  }
+
+  /** True for an edit that asks to put ONE named thing back as it was ("revert the heading to the previous text"). */
+  isTargetedRevert(prompt = '') {
+    const p = String(prompt || '').toLowerCase();
+    if (!p.trim() || this.detectUndoIntent(prompt)) return false;
+    return /\b(?:undo|revert|reverse|roll ?back|go back|put back|change back|switch back|set back|bring back|restore)\b/.test(p)
+      && /\b(?:previous|prior|earlier|before|original|originally|old|last|back)\b/.test(p);
+  }
+
+  /**
+   * For a targeted revert: the earlier content of the files this edit may change, from the conversation's checkpoints (the one
+   * before the current one, or the first one when the request says "original"), as read-only reference so the model can put that
+   * ONE thing back exactly and leave everything else as it is now. Empty when there is nothing earlier or nothing differs.
+   */
+  // maxChars: AI_UNDO_CONTEXT_MAX_CHARS (config/aiConfig) unless the caller gives one.
+  earlierVersionContext({ prompt = '', conversation = null, targetPaths = [], currentFiles = [], maxChars = require('../../config/aiConfig').number('AI_UNDO_CONTEXT_MAX_CHARS') } = {}) {
+    if (!this.isTargetedRevert(prompt)) return '';
+    const checkpoints = Array.isArray(conversation?.checkpoints) ? conversation.checkpoints : [];
+    const index = Number.isInteger(conversation?.currentIndex) ? conversation.currentIndex : checkpoints.length - 1;
+    if (checkpoints.length < 2 || index < 1) return '';
+    const earlier = /\b(?:original|originally|first)\b/i.test(prompt) ? checkpoints[0] : checkpoints[index - 1];
+    const snapshot = new Map((earlier?.filesSnapshot || []).map((file) => [file.path, file.content]));
+    const current = new Map(currentFiles.map((file) => [file.path, file.content]));
+    let budget = maxChars;
+    const blocks = [];
+    for (const path of targetPaths) {
+      const before = snapshot.get(path);
+      if (typeof before !== 'string' || before === current.get(path) || before.length > budget) continue;
+      budget -= before.length;
+      blocks.push(`--- ${path} (as it was at checkpoint ${earlier.stepNumber}) ---\n${before}`);
+    }
+    if (!blocks.length) return '';
+    return `EARLIER VERSION (read-only reference for this revert; never copy it wholesale):
+The user asked to put something back as it was before. Below is how the relevant files looked at an earlier checkpoint ("${String(earlier.changeSummary || earlier.userPrompt || '').slice(0, 120)}").
+Change ONLY the element or section the request names back to how it is here. Every other difference between this earlier version and the current files must stay exactly as it is now.
+${blocks.join('\n\n')}`;
   }
 
   /**

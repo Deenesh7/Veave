@@ -266,6 +266,7 @@ async function requestFullFileRepair({ files, diagnostics, history, model, sourc
   const prompt = aiProtocol.buildRepairPrompt({ files, diagnostics, history, targetPath: targetFile, model, sourceContext, fullFilePaths: [targetFile], patchFailure: reason });
   const messages = [{ role: 'system', content: `${prompt.systemPrompt}\n\nThis is a retry: return the whole file, never a PATCH.` }, prompt.messages[1]];
   let response = await openrouterService.generateCompletion(messages, {
+    task: 'repair',
     model, temperature: 0, max_tokens: maxTokens || Number.parseInt(process.env.OPENROUTER_REPAIR_MAX_TOKENS, 10) || 16000,
     reasoning: { effort: 'low', exclude: true }, response_format: false
   });
@@ -291,6 +292,7 @@ async function requestGeneratedCodeRepair(files, diagnostics, model, systemToken
     const requestAttempts = Math.max(1, Number.parseInt(process.env.REPAIR_REQUEST_ATTEMPTS, 10) || 3);
     let lastRepairError = null;
     for (let requestAttempt = 1; requestAttempt <= requestAttempts; requestAttempt++) {
+    require('./executionBudget').current()?.noteRepairAttempt();
     if (lastRepairError) {
       repairPrompt = aiProtocol.buildRepairPrompt({
         files,
@@ -322,7 +324,7 @@ async function requestGeneratedCodeRepair(files, diagnostics, model, systemToken
             ]
           }]
         : repairPrompt.messages;
-      let response = await openrouterService.generateCompletion(messages, options);
+      let response = await openrouterService.generateCompletion(messages, { ...options, task: 'repair' });
       let parsed;
       try {
         response = await completeOpenRouterResponse(messages, response, {
@@ -340,6 +342,7 @@ async function requestGeneratedCodeRepair(files, diagnostics, model, systemToken
           content: `${repairPrompt.messages[1].content}\n\nThe previous response could not be parsed: ${parseError.message}\nReturn only the smallest exact PATCH needed for the diagnostic.`
         }];
         response = await openrouterService.generateCompletion(delimiterMessages, {
+          task: 'repair',
           model,
           temperature: 0,
           max_tokens: 12000,
@@ -535,7 +538,11 @@ class JobManager {
     this.sweeper.unref?.();
     // Abandoned build directories and expired preview artifacts are removed in the background (cleanup worker; it only touches stale items).
     if (!this.cleaner) {
-      this.cleaner = setInterval(() => { cleanupWorker.sweep().catch(() => {}); }, Number.parseInt(process.env.JOB_CLEANUP_INTERVAL_MS, 10) || 15 * 60 * 1000);
+      this.cleaner = setInterval(() => {
+        cleanupWorker.sweep().catch(() => {});
+        // Visual reviews past their retention end unsaved (services/visual/review.js).
+        require('../visual/review').expireReviews().catch((error) => logger.warn(`Visual review expiry failed: ${error.message}`));
+      }, Number.parseInt(process.env.JOB_CLEANUP_INTERVAL_MS, 10) || 15 * 60 * 1000);
       this.cleaner.unref?.();
     }
   }
@@ -616,7 +623,19 @@ class JobManager {
   }
 
   // Validation is a worker (workers/validationWorker.js); these methods keep the public API the controllers and the agent call.
-  validateCandidate(files, options) { return this.validationWorker.validateCandidate(files, options); }
+  /** Validates a candidate; the passed result is stamped with the fingerprint of the exact files it covers (finalValidationGate). */
+  async validateCandidate(files, options) { return require('./finalValidationGate').stamp(await this.validationWorker.validateCandidate(files, options)); }
+
+  /**
+   * Approves an edit held for visual review: the build, security and runtime checks run again on the exact candidate (no corrections),
+   * then it is saved through the normal save path, only if the project is still at the revision the edit was made against.
+   */
+  approveVisualReview(jobId, user) {
+    return require('../visual/review').approve({ jobId, user, validate: (files) => this.validateCandidate(files, { timingScope: jobId, maxRepairs: 0 }) });
+  }
+
+  /** Discards an edit held for visual review: the project is not changed and nothing is charged. */
+  discardVisualReview(jobId, user) { return require('../visual/review').discard({ jobId, user }); }
   reviewRenderedLayout(files, options) { return this.validationWorker.reviewRenderedLayout(files, options); }
   checkRenderedImages(files, options) { return this.validationWorker.checkRenderedImages(files, options); }
   checkRenderedPages(files, options) { return this.validationWorker.checkRenderedPages(files, options); }
@@ -712,7 +731,23 @@ class JobManager {
 
     // One pipeline per kind of work: a free account runs one job at a time; a paid account never runs a template beside a template, or a clone beside a website.
     const jobConcurrency = require('../billing/jobConcurrency');
-    await jobConcurrency.assertCanStart(userId, jobConcurrency.laneOfGeneration({ payload }));
+    const lane = jobConcurrency.laneOfGeneration({ payload });
+    await jobConcurrency.assertCanStart(userId, lane);
+    // WP3: the slot makes the start atomic (two simultaneous starts cannot both pass the check above), and the job's credits are held
+    // before it is queued: as many as its execution budget allows at most, as far as the balances go, but at least its estimate.
+    await jobConcurrency.acquireSlot(userId, lane, finalJobId);
+    if (userId) {
+      try {
+        const billing = require('../billing/billingService');
+        const settings = require('../../config/billingConfig').billingSettings();
+        const ceiling = Math.min(require('./executionBudget').limitsFor(type === 'modify' ? 'edit' : 'build').maxCredits, settings.maxCreditsPerOperation);
+        const least = Math.min(ceiling, billing.estimateCredits(require('../../config/billingConfig').jobEstimatedTokens(type, payload)));
+        await billing.reserve({ ref: `job:${finalJobId}`, userId, projectId: targetProjectId, operation: `job-${type}`, credits: ceiling, minCredits: least });
+      } catch (holdError) {
+        await jobConcurrency.releaseSlot(finalJobId);
+        throw holdError;
+      }
+    }
 
     let job;
     try {
@@ -737,6 +772,8 @@ class JobManager {
         const winner = await GenerationJob.findOne({ jobId: finalJobId });
         if (winner) return winner;
       }
+      await require('../billing/billingService').release(`job:${finalJobId}`, 'job not created').catch(() => {});
+      await jobConcurrency.releaseSlot(finalJobId);
       throw createError;
     }
 
@@ -752,7 +789,41 @@ class JobManager {
   /**
    * Execute background task asynchronously with full stateful context awareness
    */
+  /**
+   * Runs a job inside its AI execution budget (executionBudget): every model call of the job, of every service, worker, repair loop and
+   * retry underneath, is checked against and counted in this one budget. An edit uses the edit limits, a new website or a clone the build
+   * limits. The record is kept on the job (analysis.aiBudget) after each call, so a job resumed after a restart continues from it.
+   */
   async executeJob(jobId) {
+    const executionBudget = require('./executionBudget');
+    const head = await GenerationJob.findOne({ jobId }).select('type analysis.aiBudget').lean().catch(() => null);
+    if (!head) return this.executeJobInBudget(jobId);
+    // WP3: the budget is capped at the credits held for the job, so the job can never use more than it holds.
+    const profile = head.type === 'modify' ? 'edit' : 'build';
+    const hold = await require('../../models/CreditReservation').findById(`job:${jobId}`).select('unlimited reservedCredits').lean().catch(() => null);
+    const cap = hold && !hold.unlimited ? { maxCredits: hold.reservedCredits, maxTokens: Math.min(executionBudget.limitsFor(profile).maxTokens, hold.reservedCredits * require('../billing/plans').TOKENS_PER_CREDIT) } : null;
+    const budget = new executionBudget.ExecutionBudget({ profile, label: jobId, limits: cap }).restore(head.analysis?.aiBudget);
+    let writing = null;
+    const persist = async () => {
+      await GenerationJob.updateOne({ jobId, analysis: null }, { $set: { analysis: {} } }).catch(() => {});
+      await GenerationJob.updateOne({ jobId }, { $set: { 'analysis.aiBudget': budget.summary() } }).catch(() => {});
+    };
+    budget.onChange = () => { if (!writing) writing = persist().finally(() => { writing = null; }); };
+    // The job keeps the shared preview browser open from its first render to its end, so its checks (build, visual, final gate) reuse
+    // one browser instead of starting a new one after every idle gap. Holding starts nothing: the browser opens at the first render.
+    const releaseBrowser = require('./targetRenderVerifier').holdSharedBrowser();
+    try {
+      // Calls that do not say what they are count as the job's main work for a website build, and as "other" calls for an edit.
+      return await executionBudget.runWithBudget(budget, () => executionBudget.runWithDefaultTask(budget.profile === 'build' ? 'generation' : 'other', () => this.executeJobInBudget(jobId)));
+    } finally {
+      releaseBrowser();
+      await writing;
+      await persist();
+      if (budget.stopReason) logger.warn(`Job ${jobId} AI budget stopped (${budget.stopReason}): ${JSON.stringify({ calls: budget.calls, tokens: budget.tokens, elapsedMs: budget.elapsedMs() })}`);
+    }
+  }
+
+  async executeJobInBudget(jobId) {
     const startTime = Date.now();
     let job = await GenerationJob.findOne({ jobId });
     // Only a job that is still waiting or interrupted may start, and never twice in one process: a finished, failed,
@@ -766,6 +837,8 @@ class JobManager {
     let timedOut = false;
     // Undo information for the project write; used if anything after it fails so "failed" really means "unchanged".
     let commitRollback = null;
+    // Phase 4: what the edit may change (the Phase 3 edit request and plan), for the scope-aware visual comparison after the edit.
+    let visualEditScope = null;
     this.activeValidations.set(jobId, validationController);
 
     try {
@@ -876,7 +949,8 @@ class JobManager {
         await job.save();
 
         try {
-          const undoResult = await sessionManager.undo(conversation.conversationId, userId);
+          // Keyed by the job: a job that is recovered and run again replays its first undo instead of undoing a second change.
+          const undoResult = await sessionManager.undo(conversation.conversationId, userId, { idempotencyKey: `job:${jobId}:undo`, exceptJobId: jobId });
           project = undoResult.project;
           revisionSaved = true;
 
@@ -1129,7 +1203,7 @@ class JobManager {
             },
             mergeUsage: (previous, usage) => mergeOpenRouterUsage(previous, usage, model),
             onState: (state) => sync.onState(state),
-            models: { PrototypeRun: require('../../models/PrototypeRun'), Project },
+            models: { PrototypeRun: require('../../models/PrototypeRun'), Project, history: require('../history/projectHistory') },
             blob: { dehydrateFiles, hydrateFiles },
             uploadedImages: (uploadedFiles || []).filter((f) => (f.isImage || /^image\//.test(f.type || '')) && f.dataUrl).map((f) => ({ name: f.name, mimeType: f.type, content: String(f.dataUrl).replace(/^data:[^;]+;base64,/, '') })),
             inspectRenderedPreview: require('./targetRenderVerifier').inspectRenderedPreview
@@ -1309,7 +1383,7 @@ class JobManager {
         researchProgress = new ResearchProgress({ persist: (queue) => { if (job.analysis) job.analysis.researchQueue = queue; return persistJob({ 'analysis.researchQueue': queue }); } });
         const browsed = await runWorker('browser-research', ({ log, signal }) => browserResearchWorker.runBrowserResearch({
           prompt, signal, log, model, wantsNoImages, policy: researchPlan, progress: researchProgress, mode: isIncremental ? 'edit' : 'create', projectName: project?.name || '', saveImages: !isIncremental,
-          ask: makeAsk({ model, maxTokens: 900, signal }),
+          ask: makeAsk({ task: 'research', model, maxTokens: 900, signal }),
           vision: imageConfig().visionEval ? makeVision({ model: imageConfig().visionModel, signal }) : null,
           onStep: (stepName) => reportProgress({ stepName })
         }), { jobId, signal: validationController.signal });
@@ -1377,7 +1451,7 @@ class JobManager {
               const more = await browserResearchWorker.runBrowserResearch({
                 policy: researchPlan, prompt: `Find additional real photographs of ${organisationName}${query ? ` showing: ${query}` : ''}.`, mode: 'create', saveImages: false, focus: 'images', imageQuery: query, signal: validationController.signal, model, env: process.env,
                 known: { organization: organisationName, officialUrl: browserResearch.officialUrl, nameTokens: browserResearch.analysis?.nameTokens }, excludeUrls: exclude,
-                ask: makeAsk({ model, maxTokens: 900, signal: validationController.signal }), progress: new ResearchProgress(),
+                ask: makeAsk({ task: 'research', model, maxTokens: 900, signal: validationController.signal }), progress: new ResearchProgress(),
                 limits: { maxIterations: 14, maxPages: 8, maxSearches: 5, maxImageSearches: 4, maxImageInspections: 26, maxSelectedImages: 10, totalTimeoutMs: 150000 }, log: { info: (m) => logger.info(`Job ${jobId} more images: ${m}`), warn: (m) => logger.warn(`Job ${jobId} more images: ${m}`), error: (m) => logger.error(`Job ${jobId} more images: ${m}`) }
               });
               return { discovered: more?.discoveredImages || [], rejected: more?.research?.rejectedImages || [] };
@@ -1441,7 +1515,7 @@ class JobManager {
       if (!documentBuild && compositionEligible && String(process.env.KNOWLEDGE_RETRIEVAL || 'true').toLowerCase() !== 'false') {
         const saved = job.knowledge && job.knowledge.promptHash === deepState.hashPrompt(prompt) ? job.knowledge : null;
         const retrieval = await runWorker('knowledge', ({ log, signal }) => knowledgeWorker.buildKnowledge({
-          prompt, ask: makeAsk({ model, maxTokens: String(prompt || '').length > 6000 ? 14000 : 8000, signal }), entityAssets: entityLocal?.assets || [], wantsNoImages, signal, log, officialUrlHint: browserResearch?.officialUrl || '',
+          prompt, ask: makeAsk({ task: 'research', model, maxTokens: String(prompt || '').length > 6000 ? 14000 : 8000, signal }), entityAssets: entityLocal?.assets || [], wantsNoImages, signal, log, officialUrlHint: browserResearch?.officialUrl || '',
           reuse: saved, onProgress: ({ stepName, stage }) => reportProgress({ stepName, 'analysis.imagePipeline.stage': stage })
         }), { jobId, signal: validationController.signal });
         if (!softFail(retrieval, 'requirement and knowledge retrieval')) {
@@ -1479,7 +1553,7 @@ class JobManager {
         researchProgress?.begin('structure', 'planning pages, layout and design');
         const planning = await runWorker('planning', () => planningWorker.planComposition({
           prompt: browserResearch?.planningBrief ? `${prompt}\n\n${browserResearch.planningBrief}` : prompt, spec: job.analysis?.spec || null, entities: entityImageReport?.entities || [], dossier: researchDossier, imageEligible, entityAssets: entityAssetsLocal,
-          ask: makeAsk({ model, maxTokens: deepMode ? (String(prompt || '').length > 6000 ? 22000 : 14000) : 4200, temperature: 0.2, signal: validationController.signal }),
+          ask: makeAsk({ task: 'planning', model, maxTokens: deepMode ? (String(prompt || '').length > 6000 ? 22000 : 14000) : 4200, temperature: 0.2, signal: validationController.signal }),
           deep: deepMode, requirements: knowledgeResult?.requirements || null, knowledge: knowledgeResult?.knowledge || null, personStatus: knowledgeResult?.personStatus || [],
           onProgress: ({ stepName, stage }) => reportProgress({ stepName, 'analysis.imagePipeline.stage': stage })
         }), { jobId, signal: validationController.signal });
@@ -1495,7 +1569,7 @@ class JobManager {
         const imaging = await runWorker('image', ({ log }) => imageWorker.discoverSiteImages({
           jobId, prompt, spec: job.analysis?.spec || null, compositionPlan, entityAssets: entityAssetsLocal, entityReportAssets: entityImageReport?.assets || [], taken: sharedTaken,
           signal: validationController.signal, log, imageCfg,
-          ask: makeAsk({ model, maxTokens: 1400, signal: validationController.signal }),
+          ask: makeAsk({ task: 'research', model, maxTokens: 1400, signal: validationController.signal }),
           // A vision model looks at each downloaded candidate and judges it against its section. Without one, only metadata is used and
           // nothing is reported as visually verified.
           vision: imageCfg.visionEval ? makeVision({ model: imageCfg.visionModel, signal: validationController.signal }) : null,
@@ -1589,6 +1663,15 @@ class JobManager {
       // clicked element, the project's components and the conversation. Its reading drives the plan below; the word rules are the fallback.
       const nluRead = isIncremental ? await readIntentOnce({ rules: memory.decisions }) : null;
       const nluByModel = nluRead && nluRead.source !== 'rules-fallback' ? nluRead.intent : null;
+      // No model could read the request: the plan comes from the word rules (the editor's behaviour before the NLU step). That is recorded
+      // on the job, so a degraded reading is visible and never passes for a model reading.
+      if (nluRead && nluRead.source === 'rules-fallback' && nluRead.error) {
+        logger.warn(`Job ${jobId} intent: no model reading (${String(nluRead.error).slice(0, 160)}); the edit is planned from the word rules.`);
+        const intentReading = { source: 'rules-fallback', error: String(nluRead.error).slice(0, 300) };
+        // In the job's own analysis (saved with it later, which would overwrite a separate write) and in the database at once.
+        job.analysis = { ...(job.analysis || {}), intentReading };
+        await GenerationJob.updateOne({ jobId }, { $set: { 'analysis.intentReading': intentReading } }).catch(() => {});
+      }
       // "Add 10 images all over the website" is not about the page being viewed: no single page is the target then.
       const siteWideEdit = isIncremental && (nluByModel ? ['entire_website', 'multiple_pages'].includes(nluByModel.scope) || nluByModel.intent === 'website_wide_change' : incrementalEditor.isSiteWideRequest(prompt));
       const editViewingRoute = siteWideEdit ? null : (editTarget.source === 'default' ? null : editTarget.route);
@@ -1641,7 +1724,8 @@ class JobManager {
       // every model call that produced the patch (first attempt, retries, corrections), and the NLU reading of the request
       let incrementalUsage = nluRead?.usage ? addBilledUsage(null, { usage: nluRead.usage }, [], model) : null;
       const billedCompletion = async (messages, opts) => {
-        const completion = await openrouterService.generateCompletion(messages, opts);
+        // The edit's own calls are its main generation (small or large edit, see editTask) unless the call says what it is (a correction).
+        const completion = await openrouterService.generateCompletion(messages, { task: isIncremental ? editTask() : 'generation', ...opts });
         incrementalUsage = addBilledUsage(incrementalUsage, completion, messages, opts?.model || model);
         return completion;
       };
@@ -1659,6 +1743,15 @@ class JobManager {
       };
       let providerFailureReason = '';
       let editTargetFiles = []; // files chosen for an incremental edit; defines the edit's allowed scope
+      let readingScope = null; // the model reading's scope of an incremental edit (element | section | page | project), for the file-level scope guard
+      // Small or large edit (modelRouting: AI_MODEL_EDIT_SMALL / AI_MODEL_EDIT_LARGE): a site-wide edit, more than AI_EDIT_LARGE_FILES target
+      // files or more than AI_EDIT_LARGE_CHARS characters of target source is large.
+      const editTask = () => {
+        const chars = editTargetFiles.reduce((sum, file) => sum + String(file?.content || '').length, 0);
+        const maxFiles = require('../../config/aiConfig').number('AI_EDIT_LARGE_FILES');
+        const maxChars = require('../../config/aiConfig').number('AI_EDIT_LARGE_CHARS');
+        return siteWideEdit || editTargetFiles.length > maxFiles || chars > maxChars ? 'edit_large' : 'edit_small';
+      };
       // A brand-new site (not an edit, not a clone of a real website) must never end as an error when a working
       // deterministic site can be built and verified. The result is flagged `degraded`, never presented as AI output.
       const fallbackEligible = fallbackSite.isEnabled() && !isIncremental && !cloneCapture && ['generate', 'screenshot'].includes(job.type);
@@ -1682,6 +1775,38 @@ class JobManager {
         const editPlan = incrementalEditor.planFromIntent(nluRead, incrementalEditor.classifyEditRequest(prompt, contextualSelectedElement), contextualSelectedElement);
         logger.info(`Job ${jobId} edit plan: intent=${editPlan.intents.join('+')} scope=${editPlan.scope} target=${contextualSelectedElement ? `${editPlan.role} <${contextualSelectedElement.tagName}> ${contextualSelectedElement.sourceFile || 'unlocated'}${contextualSelectedElement.sourceLine ? `:${contextualSelectedElement.sourceLine}` : ''}` : 'none'}`);
         if (editPlan.clarification) throw new AIResponseValidationError(`Clarification needed: ${editPlan.clarification} No changes were made.`);
+        // Phase 3: the structured edit request (page, section, element, its place in the current source, revision, scope). A selection
+        // that matches several places or no longer matches the project is refused here, before any model call: nothing is guessed.
+        const editRequest = require('./editRequest').buildEditRequest({
+          projectId: project?._id, prompt, selectedElement, viewingRoute: job.payload?.viewingRoute || null,
+          revision: selectedElement?.revision, currentRevision: project?.revision, files: project.files.map(incrementalEditor.normalizeFile).filter(Boolean), plan: editPlan
+        });
+        if (editRequest.target.status === 'unresolved' && ['ambiguous', 'stale'].includes(contextualSelectedElement?.sourceTarget)) {
+          editRequest.target = { status: contextualSelectedElement.sourceTarget, reason: contextualSelectedElement.sourceTargetReason, candidates: contextualSelectedElement.sourceCandidates || [] };
+        }
+        require('./editRequest').assertTargetUsable(editRequest);
+        {
+          // The visual comparison classifies every rendered change against this: the selected element (when its source was found), its
+          // section, the scope, and what the plan allows. When the request could not be read, Phase 3 holds the edit to the section and
+          // allows a new link or picture only when it is written in the request; the comparison applies the same rule.
+          const fallback = incrementalEditor.isStructuralFallback(editRequest, editPlan);
+          const allowed = structuralContext.allowedChanges(editPlan);
+          visualEditScope = {
+            scope: fallback && editRequest.scope === 'element' ? 'section' : (editRequest.scope || 'page'),
+            target: editRequest.target?.status === 'resolved' && editRequest.target.kind === 'jsx' ? { status: 'resolved', file: editRequest.target.file, line: editRequest.target.line, column: editRequest.target.column } : null,
+            elementId: editRequest.target?.status === 'resolved' ? (editRequest.element?.id || null) : null,
+            sectionId: editRequest.sectionId || null,
+            allowed: { behavior: allowed.behavior, image: allowed.image, kinds: allowed.kinds ? [...allowed.kinds] : null },
+            fallback, prompt
+          };
+        }
+        if (editPlan.source === 'nlu') readingScope = editRequest.scope;
+        if (selectedElement) {
+          const recorded = { ...editRequest };
+          delete recorded._node; // the parsed node is for this run only
+          job.analysis = { ...(job.analysis || {}), editRequest: { ...recorded, currentSource: recorded.currentSource ? { ...recorded.currentSource, excerpt: undefined } : null } };
+          await GenerationJob.updateOne({ jobId }, { $set: { 'analysis.editRequest': job.analysis.editRequest } }).catch(() => {});
+        }
         // "Add NM Veeraiyan's image in that box" names a particular picture: look it up (project, then Wikipedia/Commons) and
         // hand it to the editor as an attached image. When it cannot be found, say so; never put a different picture there.
         const namedImageSubject = editPlan.intents.some((name) => name.startsWith('image')) && !uploadedFiles.some((file) => file?.isImage)
@@ -1828,7 +1953,7 @@ class JobManager {
             const navigation = await this.repairCloneNavigation({
               project, files: working, signal: validationController.signal,
               ask: async (messages) => {
-                const completion = await openrouterService.generateCompletion(messages, { model, temperature: 0, max_tokens: 12000, reasoning: { effort: 'low', exclude: true }, response_format: false });
+                const completion = await openrouterService.generateCompletion(messages, { task: 'repair', model, temperature: 0, max_tokens: 12000, reasoning: { effort: 'low', exclude: true }, response_format: false });
                 tokenUsage = sumUsageRecords(tokenUsage, addBilledUsage(null, completion, messages, model));
                 return completion;
               }
@@ -1865,7 +1990,7 @@ class JobManager {
           const repairedClone = await sourceRefreshWorker.repairRecloned({
             jobId, files: updatedFiles, source: sourceRefresh, signal: validationController.signal,
             ask: async (messages) => {
-              const completion = await openrouterService.generateCompletion(messages, { model, temperature: 0, max_tokens: 8000, reasoning: { effort: 'low', exclude: true }, response_format: false });
+              const completion = await openrouterService.generateCompletion(messages, { task: 'visual_repair', model, temperature: 0, max_tokens: 8000, reasoning: { effort: 'low', exclude: true }, response_format: false });
               tokenUsage = sumUsageRecords(tokenUsage, addBilledUsage(null, completion, messages, model));
               return completion;
             },
@@ -1914,7 +2039,9 @@ class JobManager {
         const arrangement = await engines.arrange({ alreadyEdited: Boolean(generatedAppCode) });
         takeEngineResult(arrangement.applied);
         spacingContext += arrangement.context;
-        const memoryContext = [memory.rules, await memory.earlier(targetFiles.map((file) => file.path))].filter(Boolean).join('\n\n');
+        // "Revert the heading to the previous text" is an edit of that heading: the model gets the earlier version as reference.
+        const earlierVersion = contextBuilder.earlierVersionContext({ prompt, conversation, targetPaths: targetFiles.map((file) => file.path), currentFiles: project.files || [] });
+        const memoryContext = [memory.rules, await memory.earlier(targetFiles.map((file) => file.path)), earlierVersion].filter(Boolean).join('\n\n');
         const promptSourceContext = require('../context/untrustedText').asData(sourceRefresh?.context) + spacingContext + (editResearchContext ? `\n\n${editResearchContext}` : '');
         // The context packet: what the model needs for this edit, why, and what it costs in tokens. Recorded with the job; it decides the prompt only when CONTEXT_PACKET=on.
         const contextStage = require('../context/projectEditContext').prepare({
@@ -1993,7 +2120,7 @@ class JobManager {
 
             let completion = null;
             let parsed = null;
-            const patchCtx = { memoryRules: memory.rules, onFirstCall: (answer) => contextStage.learn(answer), jobId, prompt, model, signal: validationController.signal, project, targetFiles, compactedProject, conversation, uploadedFiles, selectedElement, contextualSelectedElement, sourceRefresh, spacingContext, incrementalPrompt, options, retryMaxTokens, billedCompletion, structuralMetrics, structuralPlan };
+            const patchCtx = { editPlan, editRequest, memoryRules: memory.rules, onFirstCall: (answer) => contextStage.learn(answer), jobId, prompt, model, signal: validationController.signal, project, targetFiles, compactedProject, conversation, uploadedFiles, selectedElement, contextualSelectedElement, sourceRefresh, spacingContext, incrementalPrompt, options, retryMaxTokens, billedCompletion, structuralMetrics, structuralPlan };
             ({ completion, parsed, structuralPlan } = await patchWorker.requestPatch(patchCtx));
 
             if (parsed && parsed.files && parsed.files.length) {
@@ -2018,7 +2145,7 @@ class JobManager {
                  structuralMetrics.usageSource = patchUsage.usageSource || (patchUsage.costReported ? 'provider' : null);
                  await saveStructuralMetrics();
               } else {
-                if (incrementalEditor.isElementScopedRequest(prompt)) {
+                if (incrementalEditor.strictScopeOf(prompt, editRequest, editPlan)) {
                   throw new AIResponseValidationError(`Strict scope validation failed: ${diffCheck.message}`);
                 }
                 logger.warn(`Job ${jobId} minimal diff check warning: ${diffCheck.message}`);
@@ -2154,7 +2281,7 @@ class JobManager {
           const checkedChanges = generatedChanges.filter((file) => !engineChangedPaths.has(file.path));
           const verifiedChanges = generatedChanges.filter((file) => engineChangedPaths.has(file.path));
           const guarded = editTargetFiles.length && checkedChanges.length
-            ? incrementalEditor.enforceEditScope(project.files.map(incrementalEditor.normalizeFile).filter(Boolean), checkedChanges, editTargetFiles, prompt, { supporting: lspSelection?.intentTargets?.supporting || [], strict: Boolean(lspSelection?.strictScope), trusted: Boolean(lspSelection && lspSelection.source !== 'heuristic') })
+            ? incrementalEditor.enforceEditScope(project.files.map(incrementalEditor.normalizeFile).filter(Boolean), checkedChanges, editTargetFiles, prompt, { supporting: lspSelection?.intentTargets?.supporting || [], strict: Boolean(lspSelection?.strictScope), trusted: Boolean(lspSelection && lspSelection.source !== 'heuristic'), planScope: readingScope })
             : { files: checkedChanges, reverted: [] };
           const scope = { ...guarded, files: [...guarded.files, ...verifiedChanges] };
           if (scope.reverted.length) {
@@ -2226,7 +2353,7 @@ class JobManager {
                 { role: 'system', content: `${aiProtocol.DELIMITER_INSTRUCTIONS}\n\nYou are fixing errors the language server found AFTER an edit. Change the SMALLEST amount of code that fixes ONLY the listed errors. Output ONLY <PATCH path="..."><SEARCH>..</SEARCH><REPLACE>..</REPLACE></PATCH> blocks for the files shown. Do not touch anything else. Copy SEARCH text verbatim.` },
                 { role: 'user', content: `ORIGINAL REQUEST:\n"${prompt}"\n\n${memory.rules ? `${memory.rules}\n\n` : ''}ERRORS INTRODUCED BY THE EDIT:\n${introduced.slice(0, 12).map((item) => `${item.file}:${(item.line ?? 0) + 1}:${(item.character ?? 0) + 1} [${item.code}] ${item.message}`).join('\n')}\n\nCURRENT FILES:\n${shown.map((file) => `--- FILE: ${file.path} ---\n${file.content}`).join('\n\n').slice(0, 120000)}` }
               ];
-              const fixCompletion = await openrouterService.generateCompletion(messages, { model, temperature: 0, max_tokens: 16000, reasoning: { effort: 'minimal', exclude: true }, response_format: false });
+              const fixCompletion = await openrouterService.generateCompletion(messages, { task: 'repair', model, temperature: 0, max_tokens: 16000, reasoning: { effort: 'minimal', exclude: true }, response_format: false });
               extraUsage = sumUsageRecords(extraUsage, addBilledUsage(null, fixCompletion, messages, model));
               const fixParsed = aiProtocol.parseAIResponse(fixCompletion, null);
               const allowedFix = new Set(generatedChanges.map((file) => file.path));
@@ -3253,6 +3380,8 @@ class JobManager {
       // Self-validating incremental edit: render the affected pages before/after, compare with the real website, repair
       // only what this edit broke or what the request targeted, and record an auditable report.
       let visualSummary = '';
+      let visualCoverage = null; // the visual verdict and the exact files it covers (finalValidationGate)
+      let pendingVisualReview = null; // a verdict that holds the edit for the owner's review: { report, shots }
       // A request about empty space on a page rebuilt from a captured website: the space usually comes from the captured stylesheet,
       // which the model cannot patch line by line. Measure it against the real page and let the model write CSS for the exact gaps.
       if (isIncremental && !engines.state.spacingEngineFixed && !image && !degradedInfo && incrementalValidation.isSpacingRequest(prompt) && sourceRefreshService.isCloneProvenance(project.provenance)
@@ -3266,7 +3395,7 @@ class JobManager {
             render: (files, options) => inspectRenderedPreview(files, { signal: validationController.signal, ...options }),
             reference: async (routePath) => { const url = sourceRefreshService.sourceUrlForRoute(provenanceLike, routePath); return { url, snapshot: await snapshotLivePage(url, { signal: validationController.signal }) }; },
             ask: async (messages) => {
-              const completion = await openrouterService.generateCompletion(messages, { model, temperature: 0, max_tokens: 8000, reasoning: { effort: 'low', exclude: true }, response_format: false });
+              const completion = await openrouterService.generateCompletion(messages, { task: 'visual_repair', model, temperature: 0, max_tokens: 8000, reasoning: { effort: 'low', exclude: true }, response_format: false });
               tokenUsage = sumUsageRecords(tokenUsage, addBilledUsage(null, completion, messages, model));
               return completion;
             },
@@ -3323,10 +3452,10 @@ class JobManager {
             const messages = built.messages;
             if (built.related.length) logger.info(`Job ${jobId} visual correction ${attempt} widened to ${built.related.map((item) => item.path).join(', ')}.`);
             const layoutIssue = issues.some((issue) => issue?.kind === 'layout-not-applied');
-            let completion = await openrouterService.generateCompletion(messages, { model, temperature: layoutIssue ? 0.2 : 0, max_tokens: 16000, reasoning: { effort: layoutIssue ? 'medium' : 'minimal', exclude: true }, response_format: false });
+            let completion = await openrouterService.generateCompletion(messages, { task: 'visual_repair', model, temperature: layoutIssue ? 0.2 : 0, max_tokens: 16000, reasoning: { effort: layoutIssue ? 'medium' : 'minimal', exclude: true }, response_format: false });
             if (!String(completion?.content || '').trim()) {
               // Some models spend the whole budget thinking and answer with nothing: ask once more with little reasoning.
-              completion = await openrouterService.generateCompletion(messages, { model, temperature: 0, max_tokens: 16000, reasoning: { effort: 'low', exclude: true }, response_format: false });
+              completion = await openrouterService.generateCompletion(messages, { task: 'visual_repair', countAs: 'other', model, temperature: 0, max_tokens: 16000, reasoning: { effort: 'low', exclude: true }, response_format: false });
             }
             extraUsage = sumUsageRecords(extraUsage, addBilledUsage(null, completion, messages, model));
             const parsed = aiProtocol.parseAIResponse(completion, null);
@@ -3361,8 +3490,9 @@ class JobManager {
           } catch (error) { logger.warn(`Job ${jobId} debug dump failed: ${error.message}`); }
         };
         dumpCandidate('before-validation', updatedFiles);
-        const outcome = await incrementalValidation.runIncrementalValidation({
-          beforeFiles, afterFiles: updatedFiles,
+        // The arguments of the visual validation, kept so the final gate can run it again (no corrections) on the exact final files.
+        const visualArgs = {
+          beforeFiles,
           changedPaths: [...new Set([...generatedChanges.filter((file) => file.encoding !== 'base64').map((file) => file.path), ...appliedOperations.map((operation) => operation.path)])].filter(Boolean),
           knownRoutes, viewingRoute: editViewingRoute,
           focusTerms: sourceRefresh?.focused ? (() => { const terms = sourceRefreshService.focusTerms(prompt); return [...terms.words, ...terms.quoted]; })() : [],
@@ -3375,18 +3505,55 @@ class JobManager {
           inspectContent: inspectRenderedPage,
           render: (files, options) => inspectRenderedPreview(files, { signal: validationController.signal, ...options }),
           routing: knownRoutes.length > 1 ? (files) => routingValidation.validateRouting({ files, routes: (() => { const registered = new Set(deriveStaticRoutes(files, 10000).map((item) => item.path)); return knownRoutes.filter((route) => route !== '/' && (registered.size ? registered.has(route.replace(/\/+$/, '') || '/') : hasRouteDefinition(files, route))); })().slice(0, 60).map((route) => (recloned && sourceRefresh && route === sourceRefresh.routePath ? { path: route, expectedTextLength: realMainTextLength(sourceRefresh.page) } : { path: route })), render: (f, o) => inspectRenderedPreview(f, { signal: validationController.signal, ...o }), signal: validationController.signal }) : null,
-          reference, repair: memory.guardRepair(repair, project.files.map(incrementalEditor.normalizeFile).filter(Boolean)),
-          rebuild: async (files) => { const next = await this.validateCandidate(files, validationOptions); validated = next; return next.files; },
+          reference,
           fidelity: fidelityAudit, onState: setState, signal: validationController.signal, config: visualConfig,
+          // Without a selected element the edit is judged at page scope: styles may change on the edited pages, content only where the
+          // edit rewrote it (services/visual/scope.js).
+          visualRequest: visualConfig.visual.score.enabled ? (visualEditScope || { scope: 'page', target: null, allowed: { behavior: false, image: false, kinds: null }, fallback: false, prompt }) : null,
           buildResult: { status: 'passed', detail: validated.report?.checks?.some((item) => item.name === 'build' && item.status === 'passed') ? 'syntax check, build and browser smoke checks passed' : 'syntax check and browser preview smoke checks passed' }
+        };
+        const outcome = await incrementalValidation.runIncrementalValidation({
+          ...visualArgs, afterFiles: updatedFiles,
+          repair: memory.guardRepair(repair, project.files.map(incrementalEditor.normalizeFile).filter(Boolean)),
+          rebuild: async (files) => { const next = await this.validateCandidate(files, validationOptions); validated = next; return next.files; }
         });
         const report = outcome.report;
         await GenerationJob.updateOne({ jobId }, { $set: { 'analysis.visualValidation': report } }).catch(() => {});
         dumpCandidate('after-validation', outcome.files);
-        if (report.status === incrementalValidation.STATES.FAILED && visualConfig.enforce && (report.defects.introducedRemaining.some((defect) => incrementalValidation.BLOCKING_KINDS.has(defect.kind)) || report.checks.some((item) => ['edit-reaches-screen', 'multipage-routing', 'requested-content', 'requested-layout', 'requested-link', 'rendered-theme-validation', 'request-intent-validation', 'route-regression-validation'].includes(item.name) && item.status === 'failed') || (incrementalValidation.isSpacingRequest(prompt) && !engines.state.spacingEngineFixed && report.checks.some((item) => item.name === 'reference-comparison' && item.status === 'failed')))) {
-          const reasons = report.checks.filter((item) => item.status === 'failed').map((item) => `${item.name}: ${item.detail}`).join(' | ');
-          throw new AIResponseValidationError(`The edit did not pass visual validation after ${report.repairAttempts.length} correction attempt(s), so the project was not changed. ${reasons}`.slice(0, 1500));
+        // Whether a visual report refuses the edit (the same rule for the validation here and for the final gate's re-run).
+        const visualRefusal = (visualReport) => {
+          const refused = visualReport.status === incrementalValidation.STATES.FAILED && visualConfig.enforce && (visualReport.defects.introducedRemaining.some((defect) => incrementalValidation.BLOCKING_KINDS.has(defect.kind)) || visualReport.checks.some((item) => ['comparison-complete', 'edit-reaches-screen', 'multipage-routing', 'requested-content', 'requested-layout', 'requested-link', 'rendered-theme-validation', 'request-intent-validation', 'route-regression-validation', 'visual-scope'].includes(item.name) && item.status === 'failed') || (incrementalValidation.isSpacingRequest(prompt) && !engines.state.spacingEngineFixed && visualReport.checks.some((item) => item.name === 'reference-comparison' && item.status === 'failed')));
+          return refused ? visualReport.checks.filter((item) => item.status === 'failed').map((item) => `${item.name}: ${item.detail}`).join(' | ') : null;
+        };
+        // A visual verdict that needs the owner's review (REVIEW_REQUIRED) or could not be completed (INCOMPLETE) holds the edit unsaved
+        // (Stage 6): it is kept beside the project, with its screenshots, until the owner approves or discards it. With enforcement off the
+        // verdict is recorded only, as for every other visual check.
+        const holdFor = (visualReport, shots) => {
+          const verdict = visualReport?.visualVerdict;
+          pendingVisualReview = verdict && visualConfig.enforce && ['REVIEW_REQUIRED', 'INCOMPLETE'].includes(verdict.outcome) ? { report: visualReport, shots: shots || [] } : null;
+        };
+        holdFor(report, outcome.visualShots);
+        const refusal = visualRefusal(report);
+        if (refusal) {
+          throw new AIResponseValidationError(`The edit did not pass visual validation after ${report.repairAttempts.length} correction attempt(s), so the project was not changed. ${refusal}`.slice(0, 1500));
         }
+        // The visual verdict covers exactly these files (finalValidationGate): if anything changes them before the save, the visual
+        // validation runs again on the final files, without corrections, and only a pass lets them be saved.
+        visualCoverage = {
+          fingerprint: require('./finalValidationGate').fingerprint(outcome.files),
+          files: outcome.files,
+          status: report.status,
+          revalidate: async (files) => {
+            const again = await incrementalValidation.runIncrementalValidation({
+              ...visualArgs, afterFiles: files, repair: null, rebuild: null,
+              changedPaths: [...new Set([...visualArgs.changedPaths, ...files.filter((file) => file.encoding !== 'base64' && (beforeFiles.find((old) => old.path === file.path)?.content) !== file.content).map((file) => file.path)])]
+            });
+            const againRefusal = visualRefusal(again.report);
+            if (againRefusal) throw Object.assign(new AIResponseValidationError(`The final files did not pass visual validation. ${againRefusal}`.slice(0, 1500)), { report: again.report });
+            holdFor(again.report, again.visualShots); // the verdict of the files that would be saved decides whether they are held
+            return again.report;
+          }
+        };
         if (outcome.files !== updatedFiles) {
           updatedFiles = outcome.files;
           const original = new Map(project.files.map((file) => [file.path, file.content]));
@@ -3494,7 +3661,7 @@ class JobManager {
             render: (files, options) => inspectRenderedPreview(files, { signal: validationController.signal, ...options }),
             reference: async (routePath) => { const url = sourceRefreshService.sourceUrlForRoute(provenanceLike, routePath); return { url, snapshot: await snapshotLivePage(url, { signal: validationController.signal }) }; },
             ask: async (messages) => {
-              const completion = await openrouterService.generateCompletion(messages, { model, temperature: 0, max_tokens: 8000, reasoning: { effort: 'low', exclude: true }, response_format: false });
+              const completion = await openrouterService.generateCompletion(messages, { task: 'visual_repair', model, temperature: 0, max_tokens: 8000, reasoning: { effort: 'low', exclude: true }, response_format: false });
               cloneRepairUsage = sumUsageRecords(cloneRepairUsage, addBilledUsage(null, completion, messages, model));
               return completion;
             },
@@ -3535,17 +3702,6 @@ class JobManager {
           recloned.validation = { route: sourceRefresh.routePath, ok: null, summary: `The structure of the saved page could not be checked: ${String(auditError.message).slice(0, 160)}` };
         }
       }
-      const committing = await jobState.beginCommitting(jobId, { analysis: finalCloneAnalysis });
-      if (!committing) return;
-      job = committing;
-      job.validation = validated.report;
-      const usedBuildRunner = validated.report?.checks?.some((check) => check.name === 'build' && check.status === 'passed');
-       job.stepName = validated.report?.visual?.passed
-          ? 'Build, browser, and screenshot comparison passed; saving verified revision...'
-         : usedBuildRunner
-            ? 'Build and browser checks passed; saving verified revision...'
-            : 'Browser preview checks passed; saving verified revision...';
-
       // Keep everything the crawler read (text, tables, forms, documents, contact details, JSON-LD...)
       // as a project data file so no scraped content is lost after generation.
       const scrapedContentFiles = cloneCapture?.pages?.some((page) => page.data) ? [{
@@ -3558,7 +3714,57 @@ class JobManager {
           pages: cloneCapture.pages.filter((page) => page.data).map((page) => ({ url: page.url, path: page.path, title: page.title, description: page.description, pageType: page.pageType, ...page.data }))
         })
       }] : [];
-      const persistedFiles = await dehydrateFiles([...updatedFiles.filter((file) => scrapedContentFiles.length === 0 || file.path !== 'src/data/scraped-content.json'), ...scrapedContentFiles]);
+      // FINAL VALIDATION GATE (finalValidationGate): the exact files about to be saved, after every step that changed them following the
+      // validation above (source identity, slideshows, captured-image visibility, empty space, clone visual repair, asset isolation, the
+      // scraped-content file), must have passed validation as they are. Unchanged files reuse the result; changed ones are validated
+      // again (no repairs) and a failure saves nothing: the project stays exactly as it was.
+      let commitFiles = [...updatedFiles.filter((file) => scrapedContentFiles.length === 0 || file.path !== 'src/data/scraped-content.json'), ...scrapedContentFiles];
+      const finalGate = await require('./finalValidationGate').ensureFinal({
+        files: commitFiles, validated, label: `Job ${jobId}`,
+        revalidate: (files) => this.validateCandidate(files, { ...validationOptions, maxRepairs: 0 }),
+        onRevalidate: async () => { job.stepName = 'Validating the final version before saving...'; await GenerationJob.updateOne({ jobId, status: 'processing' }, { $set: { stepName: job.stepName } }).catch(() => {}); },
+        visual: visualCoverage
+      });
+      commitFiles = finalGate.files;
+      if (finalGate.visualRevalidated && finalGate.visualReport) {
+        // The visual report describes the files that are saved: the final re-run replaces the earlier one.
+        validated.report = { ...(validated.report || {}), incrementalVisual: { ...finalGate.visualReport, finalRerun: true } };
+        await GenerationJob.updateOne({ jobId }, { $set: { 'analysis.visualValidation': { ...finalGate.visualReport, finalRerun: true } } }).catch(() => {});
+      }
+      if (finalGate.revalidated) {
+        // The report describes the files that are saved: the final run's checks, with what the earlier stages recorded kept beside them.
+        validated.report = { ...(validated.report || {}), ...(finalGate.report || {}), finalValidation: { revalidated: true, changedPaths: finalGate.changed.slice(0, 50), fingerprint: finalGate.fingerprint } };
+        updatedFiles = commitFiles.filter((file) => !scrapedContentFiles.some((item) => item.path === file.path));
+      } else if (validated?.report) {
+        validated.report.finalValidation = { revalidated: false, fingerprint: finalGate.fingerprint };
+      }
+      const finalValidationRecord = { revalidated: finalGate.revalidated, changedPaths: finalGate.changed.slice(0, 50), fingerprint: finalGate.fingerprint, visual: visualCoverage ? { fingerprint: visualCoverage.fingerprint, status: visualCoverage.status, revalidated: Boolean(finalGate.visualRevalidated) } : null };
+      await GenerationJob.updateOne({ jobId }, { $set: { 'analysis.finalValidation': finalValidationRecord } }).catch(() => {});
+      // A clone replaces the job's analysis when it starts committing: the final validation record goes with it.
+      if (finalCloneAnalysis) finalCloneAnalysis.finalValidation = finalValidationRecord;
+      // REVIEW: the verdict of exactly these files needs the owner. Nothing is saved; the candidate waits beside the project.
+      if (pendingVisualReview) {
+        require('./finalValidationGate').assertCommittable(commitFiles, finalGate.validated, `Job ${jobId}`, { visual: visualCoverage });
+        await require('../visual/review').holdForReview({
+          job, jobId, project, conversation, prompt, files: commitFiles, fingerprint: finalGate.fingerprint, verdictReport: pendingVisualReview.report,
+          shots: pendingVisualReview.shots, validation: validated.report, tokenUsage, changedPaths: generatedChanges.map((file) => file.path)
+        });
+        return;
+      }
+      const committing = await jobState.beginCommitting(jobId, { analysis: finalCloneAnalysis });
+      if (!committing) return;
+      job = committing;
+      job.validation = validated.report;
+      const usedBuildRunner = validated.report?.checks?.some((check) => check.name === 'build' && check.status === 'passed');
+       job.stepName = validated.report?.visual?.passed
+          ? 'Build, browser, and screenshot comparison passed; saving verified revision...'
+         : usedBuildRunner
+            ? 'Build and browser checks passed; saving verified revision...'
+            : 'Browser preview checks passed; saving verified revision...';
+
+      // The last check at the write: exactly the files the final validation covered (nothing can change them between here and the write).
+      require('./finalValidationGate').assertCommittable(commitFiles, finalGate.validated, `Job ${jobId}`, { visual: visualCoverage });
+      const persistedFiles = await dehydrateFiles(commitFiles);
       commitRollback = commitWorker.snapshotForRollback({ project, validated });
       // The crawler's per-image records are large (tens of MB for a big site) and are never read back while editing. They go to S3
       // and the project keeps a small reference, so the project document stays small and fast to load.
@@ -3570,10 +3776,11 @@ class JobManager {
       }
       const written = await commitWorker.writeProject({
         project, userId, projectName, prompt, template, files: persistedFiles, validation: validated.report, systemTokens, designSystem, model, tokenUsage,
-        recrawlResult,
+        recrawlResult, jobId,
         provenance: commitWorker.buildProvenance({ cloneCapture, captureBlob, captureAssets, template, templateTokenInfo, templateRestored, degradedInfo, prototypeReport, prototypeUrl })
       });
       project = written.project;
+      if (written.transactionId) commitRollback.transactionId = written.transactionId;
       // Rules the owner gave in the message that created this project are saved now that it exists (idempotent: a second run saves nothing twice).
       if (memory.pending.length) await memory.persist(project._id, { revision: project.revision ?? null });
       if (written.created) {
@@ -3623,7 +3830,10 @@ class JobManager {
         commitWorker.recordUsage({ jobId, userId, projectId: project._id, tokenUsage, durationMs: Date.now() - startTime })
       ]);
       const { generationId, parentGenId, versionNumber } = turn;
-      const userCredits = await commitWorker.chargeOnce({ jobId, userId, tokenUsage, projectId: project?._id, degraded: Boolean(degradedInfo) });
+      // WP3: the usage is written to the job's credit reservation now; the charge itself happens only once the job is really completed
+      // (settleJob, below). A crash in between is settled by billing recovery from this stored usage.
+      await commitWorker.noteJobUsage({ jobId, tokenUsage });
+      let userCredits = null;
 
       // Where the time went (workers and the slow validation stages), kept with the job so a slow run can be diagnosed afterwards.
       {
@@ -3701,6 +3911,8 @@ class JobManager {
       // Never report success unless the completed state was really written.
       if (!completion.matchedCount) throw new Error('The job was no longer committing when it finished; the saved revision was rolled back.');
       commitRollback = null;
+      // Charged only now, after completion (F-AI1), never for a degraded fallback site; a failed settlement is retried by recovery (F-AI2).
+      userCredits = await commitWorker.settleJob({ jobId, degraded: Boolean(degradedInfo), tokenUsage });
       // Email only when a project was built (creation/clone). Incremental edits ('modify') are frequent and must stay silent.
       if (job.type !== 'modify') {
         this.emailJobOwner(jobId, 'project', { projectId: project._id, projectName: project.name, summary: changeSummary });
@@ -3721,7 +3933,7 @@ class JobManager {
         ? Object.assign(new Error(`The generation took longer than ${Math.round(JOB_MAX_MS / 60000)} minutes and was stopped. Your previous project is unchanged. Please try again, or ask for a smaller site.`), { report: null })
         : leaseLost ? Object.assign(new Error(`The generation was interrupted (${leaseLost}). Your previous project is unchanged. Please try again.`), { report: null })
         : err;
-      await jobState.markFailed({ jobId, error: err, failure, status, errorCode: leaseLost && !timedOut ? 'JOB_LEASE_LOST' : failureCode(err, { timedOut }), rolledBack, revisionSaved, message: fallbackSite.actionableMessage(failure) });
+      await jobState.markFailed({ jobId, error: err, failure, status, errorCode: leaseLost && !timedOut ? 'JOB_LEASE_LOST' : (require('./executionBudget').current()?.exhausted() && ['JOB_FAILED', 'REPAIR_EXHAUSTED', 'AI_RESPONSE_INVALID'].includes(failureCode(err, { timedOut })) ? 'AI_BUDGET_EXHAUSTED' : failureCode(err, { timedOut })), rolledBack, revisionSaved, message: fallbackSite.actionableMessage(failure) });
     } finally {
       if (timeoutTimer) clearTimeout(timeoutTimer);
       if (leaseTimers) leaseTimers.stop();
@@ -3879,7 +4091,12 @@ class JobManager {
       { status: 'cancelled', stepName: 'Cancelled by user' },
       { new: true }
     );
-    if (job) this.activeValidations.get(jobId)?.abort();
+    if (job) {
+      this.activeValidations.get(jobId)?.abort();
+      // WP3: a cancelled job is not charged; its hold goes back and its slot is freed.
+      await require('../billing/billingService').release(`job:${jobId}`, 'cancelled by user').catch((error) => logger.error(`Job ${jobId}: credit release failed (${error.message}); recovery will retry.`));
+      await require('../billing/jobConcurrency').releaseSlot(jobId);
+    }
     return job;
   }
 
