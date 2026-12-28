@@ -29,6 +29,7 @@ export const adminService = {
   aiUsageSummary: (params) => api.get(`/admin/ai-usage/summary${qs(params)}`).then(data),
   aiUsageUsers: (params) => api.get(`/admin/ai-usage/users${qs(params)}`).then(data),
   aiUsageLog: (params) => api.get(`/admin/ai-usage/log${qs(params)}`).then(data),
+  aiUsageFailedJobs: (params) => api.get(`/admin/ai-usage/failed-jobs${qs(params)}`).then(data),
   userAiUsage: (id, params) => api.get(`/admin/users/${id}/ai-usage${qs(params)}`).then(data),
 
   creditSummary: (params) => api.get(`/admin/credits/summary${qs(params)}`).then(data),

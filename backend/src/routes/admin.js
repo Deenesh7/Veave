@@ -69,7 +69,15 @@ router.get('/audit-logs', requireFullAdmin, c.auditLogs);
 router.get('/ai-usage/summary', requireFullAdmin, c.aiUsageSummary);
 router.get('/ai-usage/users', requireFullAdmin, c.aiUsageUsers);
 router.get('/ai-usage/log', requireFullAdmin, c.aiUsageLog);
+// Failed jobs: what each cost and why it failed. The root administrator only.
+router.get('/ai-usage/failed-jobs', requireRootAdmin, c.aiUsageFailedJobs);
 router.get('/users/:id/ai-usage', requireFullAdmin, c.userAiUsage);
+// Billing auditability (WP3). The emergency stop pauses every AI call on the platform: root administrators only.
+router.get('/billing/reservations', requireFullAdmin, c.billingReservations);
+router.get('/billing/unsettled', requireFullAdmin, c.billingUnsettled);
+router.get('/billing/platform', requireFullAdmin, c.billingPlatform);
+router.get('/billing/models', requireFullAdmin, c.billingModels);
+router.put('/billing/emergency-stop', adminSensitiveLimiter, requireRootAdmin, requireStepUp, c.setEmergencyStop);
 
 router.get('/notifications', c.notifications);
 router.get('/notifications/unread-count', c.unreadCount);

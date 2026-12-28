@@ -1,6 +1,6 @@
 const mongoose = require('mongoose');
 
-const TYPES = ['NEW_USER', 'UNUSUAL_CREDIT_USAGE', 'GENERATION_FAILED', 'TEMPLATE_PUBLISHED', 'SECURITY', 'SYSTEM_ERROR', 'RESOURCE_WARNING', 'LOW_CREDITS'];
+const TYPES = ['NEW_USER', 'UNUSUAL_CREDIT_USAGE', 'GENERATION_FAILED', 'TEMPLATE_PUBLISHED', 'SECURITY', 'SYSTEM_ERROR', 'RESOURCE_WARNING', 'LOW_CREDITS', 'AI_SPEND', 'BILLING'];
 
 // Notifications for the admin team (shared: one read state for the team, plus who read it).
 const schema = new mongoose.Schema({

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { billingService } from '../services/billingService';
 import { useAuthStore } from './authStore';
+import { hasSession } from '../services/session';
 import { loadRazorpayScript } from '../utils/razorpay';
 
 // The customer has already paid when verification runs, so a dropped connection or a server hiccup must not look like a failed payment:
@@ -48,7 +49,7 @@ export const useBillingStore = create((set, get) => ({
   // usage, so Projects / Storage / Credits / Tokens follow the real data instead of a snapshot.
   lastUpdated: null,
   refreshOverview: async () => {
-    if (!localStorage.getItem('veave_token')) return null;
+    if (!hasSession()) return null;
     try {
       const res = await billingService.getOverview();
       const data = res.data?.data || null;

@@ -37,7 +37,9 @@ function cleanAmount(amount) {
  * Changes one user's balance by `amount` (signed) and records the transaction.
  * Returns { transaction, duplicate }. `expectedBalance` makes the change apply only if the balance is still that value.
  */
-async function applyChange({ userId, amount, type, reason, adminId = null, idempotencyKey = null, expectedBalance = null, meta }) {
+// `grant: false` returns credits that were only held (an unused AI reservation): the balance goes back up but the monthly allowance is
+// not raised, since nothing new was given.
+async function applyChange({ userId, amount, type, reason, adminId = null, idempotencyKey = null, expectedBalance = null, meta, grant = true, projectId = undefined }) {
   if (!TYPES.includes(type)) throw new ValidationError('Unknown credit transaction type.');
   const delta = cleanAmount(amount);
   const note = cleanReason(reason, { required: Boolean(adminId) });
@@ -51,7 +53,7 @@ async function applyChange({ userId, amount, type, reason, adminId = null, idemp
   const transactionId = newId();
   let pending;
   try {
-    pending = await CreditTransaction.create({ transactionId, userId, amount: delta, type, reason: note, adminId, idempotencyKey: key || undefined, status: 'pending', meta });
+    pending = await CreditTransaction.create({ transactionId, userId, amount: delta, type, reason: note, adminId, idempotencyKey: key || undefined, status: 'pending', meta, ...(projectId ? { projectId } : {}) });
   } catch (error) {
     if (error?.code === 11000 && key) return { transaction: await CreditTransaction.findOne({ idempotencyKey: key }).lean(), duplicate: true };
     throw error;
@@ -67,7 +69,7 @@ async function applyChange({ userId, amount, type, reason, adminId = null, idemp
       updatedAt: new Date()
     };
     // Credits that are given (not taken) also lift the monthly token cap, exactly like purchased credits do.
-    if (delta > 0) {
+    if (delta > 0 && grant) {
       set['subscription.bonusCredits'] = { $add: [{ $ifNull: ['$subscription.bonusCredits', 0] }, delta] };
       set['subscription.creditsAllocated'] = { $add: [{ $ifNull: ['$subscription.creditsAllocated', 0] }, delta] };
     }

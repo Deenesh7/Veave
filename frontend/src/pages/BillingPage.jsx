@@ -16,6 +16,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
+import { hasSession } from '../services/session';
 import { useBillingStore } from '../store/billingStore';
 
 function formatBytes(bytes) {
@@ -87,8 +88,8 @@ export default function BillingPage() {
   const [creditQty, setCreditQty] = useState(50);
 
   useEffect(() => {
-    // Billing is private: without a token every request would 401, so send the user to log in instead.
-    if (!localStorage.getItem('veave_token')) {
+    // Billing is private: without a session every request would 401, so send the user to log in instead.
+    if (!hasSession()) {
       window.location.replace(`/login?redirect=${encodeURIComponent('/billing')}`);
       return;
     }

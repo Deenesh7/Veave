@@ -232,4 +232,136 @@ async function activityFromOpenRouter(q) {
   return { available: true, days: 30, models: [...byModel.entries()].map(([model, row]) => ({ model, ...row, usageUsd: round(row.usageUsd) })).sort((x, y) => y.usageUsd - x.usageUsd) };
 }
 
-module.exports = { summary, byUser, forUser, log };
+/* --------------------------------------------- failed jobs (root administrator) --------------------------------------------- */
+
+// Where AI work is recorded: background website jobs (new site, clone, edits), Template Studio jobs, and the paid AI requests that run
+// inside an HTTP request (an edit, the agent chat, plan-and-build). Each counts as failed in its own failed state.
+const SOURCES = {
+  generation: () => require('../../models/GenerationJob'),
+  template: () => require('../../models/TemplateGenerationJob'),
+  request: () => require('../../models/BilledAIRequest')
+};
+
+/** Every failed job in the period (by when it ended), as one shape, newest first. */
+async function failedJobRecords(range) {
+  const when = range ? { updatedAt: range } : {};
+  const [generation, template, requests] = await Promise.all([
+    SOURCES.generation().find({ status: 'failed', ...when }).select('jobId userId projectId type payload.prompt errorCode error stepName startedAt createdAt completedAt updatedAt analysis.aiBudget creditChargedAt').lean(),
+    SOURCES.template().find({ status: 'failed', ...when }).select('jobId userId siteId type instruction errorCode error stepName startedAt createdAt completedAt updatedAt aiBudget creditChargedAt creditsCharged').lean(),
+    SOURCES.request().find({ status: { $in: ['failed', 'abandoned'] }, ...when }).select('userId projectId kind status errorCode error createdAt finishedAt updatedAt aiBudget creditChargedAt creditsCharged').lean()
+  ]);
+  const shape = (source, row, fields) => ({
+    source, userId: row.userId ? String(row.userId) : null, errorCode: row.errorCode || null, error: String(row.error || '').slice(0, 2000),
+    startedAt: row.startedAt || row.createdAt || null, charged: Boolean(row.creditChargedAt) || Number(row.creditsCharged) > 0, ...fields
+  });
+  return [
+    ...generation.map((row) => shape('generation', row, { id: row.jobId, type: row.type, projectId: row.projectId ? String(row.projectId) : null, instruction: String(row.payload?.prompt || '').slice(0, 500), step: row.stepName || null, failedAt: row.completedAt || row.updatedAt, budget: row.analysis?.aiBudget || null })),
+    ...template.map((row) => shape('template', row, { id: row.jobId, type: row.type, siteId: row.siteId ? String(row.siteId) : null, instruction: String(row.instruction || '').slice(0, 500), step: row.stepName || null, failedAt: row.completedAt || row.updatedAt, budget: row.aiBudget || null })),
+    ...requests.map((row) => shape('request', row, { id: String(row._id), type: row.kind, projectId: row.projectId ? String(row.projectId) : null, instruction: '', step: row.status === 'abandoned' ? 'abandoned' : null, failedAt: row.finishedAt || row.updatedAt, budget: row.aiBudget || null }))
+  ].sort((x, y) => new Date(y.failedAt) - new Date(x.failedAt));
+}
+
+/**
+ * What each failed job cost. Calls logged since the call log records the job (OpenRouterCall.jobId) are added up exactly per job, and a
+ * job that started after that and has no calls really made none. For older jobs the cost is estimated from the same user's calls between
+ * the job's start and its end (shared among that user's failed jobs running at the time). Other AI work the user ran meanwhile is counted
+ * in, so it is always marked as an estimate.
+ */
+async function attachCosts(rows) {
+  if (!rows.length) return rows;
+  const exact = await OpenRouterCall.aggregate([
+    { $match: { jobId: { $in: rows.map((row) => row.id) } } },
+    { $group: { _id: '$jobId', calls: { $sum: 1 }, failedCalls: { $sum: { $cond: ['$ok', 0, 1] } }, tokens: { $sum: '$totalTokens' }, cost: { $sum: '$cost' } } }
+  ]);
+  const byJob = new Map(exact.map((item) => [item._id, item]));
+  const linkedSince = (await OpenRouterCall.findOne({ jobId: { $nin: ['', null] } }).sort({ createdAt: 1 }).select('createdAt').lean())?.createdAt || null;
+  const older = rows.filter((row) => !byJob.has(row.id) && !(linkedSince && row.startedAt && new Date(row.startedAt) >= linkedSince) && row.userId && row.startedAt && row.failedAt);
+  const callsByUser = new Map();
+  if (older.length) {
+    const from = new Date(Math.min(...older.map((row) => new Date(row.startedAt).getTime())));
+    const to = new Date(Math.max(...older.map((row) => new Date(row.failedAt).getTime())));
+    const calls = await OpenRouterCall.find({ userId: { $in: [...new Set(older.map((row) => row.userId))].map(oid) }, jobId: { $in: ['', null] }, createdAt: { $gte: from, $lte: to } })
+      .select('userId createdAt cost totalTokens ok').lean();
+    for (const call of calls) {
+      const key = String(call.userId);
+      if (!callsByUser.has(key)) callsByUser.set(key, []);
+      callsByUser.get(key).push(call);
+    }
+  }
+  // Each older call is shared equally among that user's older jobs that were running when it was made, so overlapping jobs never count
+  // the same call twice and the estimates add up to what the calls really cost.
+  const shares = new Map(older.map((row) => [row.id, { calls: 0, failedCalls: 0, tokens: 0, cost: 0 }]));
+  for (const [userId, calls] of callsByUser) {
+    const jobs = older.filter((row) => row.userId === userId).map((row) => ({ id: row.id, start: new Date(row.startedAt).getTime(), end: new Date(row.failedAt).getTime() }));
+    for (const call of calls) {
+      const at = new Date(call.createdAt).getTime();
+      const owners = jobs.filter((job) => at >= job.start && at <= job.end);
+      for (const job of owners) {
+        const share = shares.get(job.id);
+        share.calls += 1 / owners.length;
+        if (call.ok === false) share.failedCalls += 1 / owners.length;
+        share.tokens += (call.totalTokens || 0) / owners.length;
+        share.cost += (call.cost || 0) / owners.length;
+      }
+    }
+  }
+  return rows.map((row) => {
+    const found = byJob.get(row.id);
+    if (found) return { ...row, calls: found.calls, failedCalls: found.failedCalls, tokens: found.tokens, cost: round(found.cost), costSource: 'exact' };
+    const share = shares.get(row.id);
+    if (!share) return { ...row, calls: 0, failedCalls: 0, tokens: 0, cost: 0, costSource: linkedSince && row.startedAt && new Date(row.startedAt) >= linkedSince ? 'exact' : 'unknown' };
+    return {
+      ...row, calls: Math.round(share.calls), failedCalls: Math.round(share.failedCalls), tokens: Math.round(share.tokens), cost: round(share.cost),
+      costSource: share.calls > 0 ? 'estimated' : 'unknown'
+    };
+  });
+}
+
+/**
+ * The failed jobs of a period with what each one cost and why it failed, and the totals: how many failed, what they cost (exact and
+ * estimated kept apart), and the same per failure reason. Filters: days / from / to (when the job ended), reason (an error code, or
+ * "none" for jobs without one), source (generation, template, request). The root administrator's view.
+ */
+async function failedJobs(query = {}) {
+  const page = Math.max(1, Number.parseInt(query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, Number.parseInt(query.limit, 10) || 25));
+  if (query.source && !SOURCES[query.source]) throw new ValidationError('Choose a kind of job.');
+  const all = await attachCosts(await failedJobRecords(periodOf(query)));
+  const reasonOf = (row) => row.errorCode || 'none';
+  const byReason = new Map();
+  for (const row of all) {
+    const key = reasonOf(row);
+    const entry = byReason.get(key) || { reason: key, jobs: 0, cost: 0, estimatedCost: 0, tokens: 0, example: row.error };
+    entry.jobs += 1;
+    entry.tokens += row.tokens;
+    if (row.costSource === 'estimated') entry.estimatedCost += row.cost; else entry.cost += row.cost;
+    byReason.set(key, entry);
+  }
+  const rows = all.filter((row) => (!query.reason || reasonOf(row) === query.reason) && (!query.source || row.source === query.source));
+  const sum = (list, pick) => list.reduce((total, row) => total + pick(row), 0);
+  const pageRows = rows.slice((page - 1) * limit, page * limit);
+  const users = await User.find({ _id: { $in: [...new Set(pageRows.map((row) => row.userId).filter(isId))].map(oid) } }).select('name email').lean();
+  const byId = new Map(users.map((user) => [String(user._id), user]));
+  return {
+    totals: {
+      jobs: rows.length,
+      cost: round(sum(rows.filter((row) => row.costSource !== 'estimated'), (row) => row.cost)),
+      estimatedCost: round(sum(rows.filter((row) => row.costSource === 'estimated'), (row) => row.cost)),
+      unknownCost: rows.filter((row) => row.costSource === 'unknown').length,
+      tokens: sum(rows, (row) => row.tokens),
+      calls: sum(rows, (row) => row.calls),
+      charged: rows.filter((row) => row.charged).length
+    },
+    reasons: [...byReason.values()].map((entry) => ({ ...entry, cost: round(entry.cost), estimatedCost: round(entry.estimatedCost), example: String(entry.example || '').slice(0, 300) }))
+      .sort((a, b) => b.jobs - a.jobs || (b.cost + b.estimatedCost) - (a.cost + a.estimatedCost)),
+    jobs: pageRows.map(({ budget, ...row }) => ({
+      ...row, userName: byId.get(row.userId)?.name || '', userEmail: byId.get(row.userId)?.email || '',
+      durationMs: row.startedAt && row.failedAt ? Math.max(0, new Date(row.failedAt) - new Date(row.startedAt)) : null,
+      budgetStop: budget?.stopped?.reason ? { reason: budget.stopped.reason, kind: budget.stopped.kind || null } : null,
+      models: budget?.models ? Object.keys(budget.models) : []
+    })),
+    total: rows.length, page, pages: Math.max(1, Math.ceil(rows.length / limit))
+  };
+}
+
+module.exports = { summary, byUser, forUser, log, failedJobs };

@@ -61,7 +61,21 @@ exports.creditSummary = wrap(async (req, res) => {
 exports.aiUsageSummary = wrap(async (req, res) => ok(res, await aiUsage.summary(req.query)));
 exports.aiUsageUsers = wrap(async (req, res) => ok(res, await aiUsage.byUser(req.query)));
 exports.aiUsageLog = wrap(async (req, res) => ok(res, await aiUsage.log(req.query)));
+exports.aiUsageFailedJobs = wrap(async (req, res) => ok(res, await aiUsage.failedJobs(req.query)));
 exports.userAiUsage = wrap(async (req, res) => ok(res, await aiUsage.forUser(req.params.id, req.query)));
+
+/* billing auditability (WP3): reservations, unsettled ledger rows, platform spend, served vs requested models, emergency stop */
+const billingAdmin = require('../services/admin/adminBillingService');
+exports.billingReservations = wrap(async (req, res) => ok(res, await billingAdmin.reservations(req.query)));
+exports.billingUnsettled = wrap(async (req, res) => ok(res, await billingAdmin.unsettled()));
+exports.billingPlatform = wrap(async (req, res) => ok(res, await billingAdmin.platform()));
+exports.billingModels = wrap(async (req, res) => ok(res, await billingAdmin.modelMismatches(req.query)));
+exports.setEmergencyStop = wrap(async (req, res) => {
+  const before = await require('../services/billing/spendGuard').emergencyStop();
+  const after = await billingAdmin.setEmergencyStop({ on: req.body?.on, reason: req.body?.reason, adminId: req.user._id });
+  await audit.record(req.user, after.on ? 'AI_EMERGENCY_STOP_ON' : 'AI_EMERGENCY_STOP_OFF', { resourceType: 'settings', resourceId: 'aiEmergencyStop', before, after, req });
+  ok(res, after);
+});
 
 /* templates */
 const pick = (body) => ({ name: body.name, description: body.description, category: body.category, tags: body.tags, keywords: body.keywords });

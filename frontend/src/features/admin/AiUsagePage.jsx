@@ -5,13 +5,13 @@ import { Async, Btn, EmptyState, Input, Pagination, Select, Table, TableSkeleton
 import { DonutChart, compact } from './charts';
 
 // The exact amount, not a rounded one: $24.755682, $0.000012, $3.50 (at least two decimals, at most six, no trailing zeros beyond that).
-const usd = (value) => {
+export const usd = (value) => {
   const text = Number(value || 0).toFixed(6).replace(/0+$/, '');
   const [whole, decimals = ''] = text.split('.');
   return `$${Number(whole).toLocaleString('en-US')}.${decimals.padEnd(2, '0')}`;
 };
 // A short amount for headlines: $1.03, $0.0042, $1,249.24.
-const usdShort = (value) => {
+export const usdShort = (value) => {
   const n = Number(value) || 0;
   if (n === 0) return '$0.00';
   if (Math.abs(n) < 0.01) return `$${n.toPrecision(2)}`;
