@@ -1,7 +1,11 @@
+// LEGACY JSON EXPORT, for looking at development data only. It is NOT a backup: JSON loses BSON types (ObjectId, Date, Binary,
+// Decimal128, Int64), every collection is read into memory, and the files stay on this disk. Real backups: `npm run backup -- run`
+// (mongodump archive, verified, stored encrypted in S3): deploy/ops/BACKUP_AND_RECOVERY.md.
 const fs = require('fs');
 const path = require('path');
 const mongoose = require('mongoose');
 require('../src/config/loadEnv');
+const { redact } = require('../src/config/backupConfig');
 
 const uri = process.env.MONGODB_URI || 'mongodb://localhost:27017/veave';
 
@@ -14,7 +18,8 @@ async function dumpDatabase() {
   fs.mkdirSync(dumpDir, { recursive: true });
   fs.mkdirSync(latestDir, { recursive: true });
 
-  console.log(`Connecting to MongoDB at: ${uri}`);
+  console.log(`Connecting to MongoDB at: ${redact(uri)}`);
+  console.warn('Note: this is a lossy JSON export for inspection, not a backup. Use `npm run backup -- run` for backups.');
   await mongoose.connect(uri, { serverSelectionTimeoutMS: 8000 });
   const db = mongoose.connection.db;
   console.log(`Connected to database: "${db.databaseName}"`);

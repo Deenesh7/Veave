@@ -1,0 +1,28 @@
+# /etc/systemd/system/veave-backup.service — one database backup run, started by veave-backup.timer (not enabled by this repository).
+# Install: copy both files, `systemctl daemon-reload && systemctl enable --now veave-backup.timer`. See BACKUP_AND_RECOVERY.md.
+# Paths follow veave-backend.service; adjust WorkingDirectory/User if the deployment differs.
+[Unit]
+Description=Veave database backup (mongodump to S3, verified)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=veave
+WorkingDirectory=/var/www/veave/backend
+Environment=NODE_ENV=production
+# Settings (BACKUP_S3_BUCKET, BACKUP_S3_PREFIX, BACKUP_S3_SSE, ...) come from backend/.env.production like the API's. AWS credentials come
+# from the EC2 instance role: never put access keys here.
+ExecStart=/usr/bin/node --no-warnings scripts/backup.cjs run --scheduled
+# Exit 3 means another backup held the lock (this run was skipped on purpose), not a failure.
+SuccessExitStatus=3
+# Temporary archives and tool settings are created owner-only.
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=8h
+NoNewPrivileges=true
+PrivateTmp=true
+# Optional: run a unit that pages someone when the backup fails (in addition to the in-app admin alert the script raises).
+# OnFailure=veave-alert@%n.service

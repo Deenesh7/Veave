@@ -1,0 +1,12 @@
+# /etc/systemd/system/veave-backup.timer — daily database backup. Persistent=true runs a missed backup after the server was down.
+[Unit]
+Description=Daily Veave database backup
+
+[Timer]
+OnCalendar=*-*-* 02:15:00 UTC
+RandomizedDelaySec=10m
+Persistent=true
+Unit=veave-backup.service
+
+[Install]
+WantedBy=timers.target

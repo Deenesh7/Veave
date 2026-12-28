@@ -1,0 +1,11 @@
+# /etc/systemd/system/veave-backup-check.timer — hourly freshness check of the database backups.
+[Unit]
+Description=Hourly Veave backup freshness check
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=veave-backup-check.service
+
+[Install]
+WantedBy=timers.target

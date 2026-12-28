@@ -1,0 +1,16 @@
+# /etc/systemd/system/veave-backup-check.service — alerts when the newest verified backup is older than BACKUP_MAX_AGE_HOURS.
+# Exit 2 = backup out of date (the script also raises a critical admin notification).
+[Unit]
+Description=Veave database backup freshness check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=veave
+WorkingDirectory=/var/www/veave/backend
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node --no-warnings scripts/backup.cjs check
+UMask=0077
+NoNewPrivileges=true
+# OnFailure=veave-alert@%n.service
