@@ -8,6 +8,7 @@
  * navigation links to it, and a link is WRONG when the clone sends a menu label somewhere other than where the real menu does.
  */
 
+const { untrustedFetch } = require('../security/networkPolicy'); // every download of an untrusted URL: DNS-pinned, redirects re-validated (WP2 / F-SEC5)
 const NAV_FILE = /(?:^|\/)(?:[\w-]*(?:nav|header|menu|topbar|masthead)[\w-]*)\.(?:jsx?|tsx?)$/i;
 
 const decode = (text) => String(text || '').replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&nbsp;/g, ' ').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
@@ -127,7 +128,7 @@ async function fetchRealMenu({ sourceUrl, validateUrl, signal }) {
     for (let hop = 0; hop < 5; hop += 1) {
       signal?.throwIfAborted?.();
       await validateUrl(url);
-      const response = await fetch(url, { method: head ? 'HEAD' : 'GET', redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'user-agent': 'Mozilla/5.0 (compatible; VeaveCloner/1.0)' } });
+      const response = await untrustedFetch(url, { method: head ? 'HEAD' : 'GET', redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'user-agent': 'Mozilla/5.0 (compatible; VeaveCloner/1.0)' } });
       const next = response.headers.get('location');
       if (response.status >= 300 && response.status < 400 && next) {
         const target = new URL(next, url);

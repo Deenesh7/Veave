@@ -1,3 +1,4 @@
+const { untrustedFetch } = require('../security/networkPolicy'); // every download of an untrusted URL: DNS-pinned, redirects re-validated (WP2 / F-SEC5)
 const { MIME_TYPES, replaceAssetReferences, prepareLocalizedAssets } = require('./assetLocalizationService');
 
 /**
@@ -259,7 +260,7 @@ async function fetchMissingImages(urls, { validateUrl, signal, startIndex = 0, m
       for (let hop = 0; hop < 4; hop += 1) {
         signal?.throwIfAborted();
         await validateUrl(current);
-        const response = await fetch(current, { redirect: 'manual', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000) });
+        const response = await untrustedFetch(current, { redirect: 'manual', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000) });
         if (response.status >= 300 && response.status < 400 && response.headers.get('location')) { current = new URL(response.headers.get('location'), current).href; continue; }
         if (!response.ok) break;
         const body = Buffer.from(await response.arrayBuffer());
@@ -454,15 +455,41 @@ function expectedOutcome({ prompt, focused, terms, wantedWords, coverage, fullHt
   return { route: routePath, texts, assetPaths, requireAsset: imageRequest && assetPaths.length > 0, additive };
 }
 
+// The form an exact text is compared in: Unicode-normalised, lower case (CSS text-transform changes the case the visitor sees) and with
+// runs of white space as one space (the layout decides line breaks). Curly quotes and dashes count as their plain forms. Punctuation stays.
+const exactForm = (value = '') => String(value).normalize('NFKC').toLowerCase()
+  .replace(/[\u2018\u2019\u201b\u2032]/g, "'").replace(/[\u201c\u201d\u201f\u2033]/g, '"').replace(/[\u2013\u2014]/g, '-')
+  .replace(/\s+/g, ' ').trim();
+const isWordChar = (char) => char !== undefined && /[\p{L}\p{N}]/u.test(char);
+
 /**
- * Pure check: which expected texts/images are absent from what the page rendered (`rendered` = { text, images }).
- * A text block counts as shown when its words appear in order, or when at least 85% of its words appear on the page.
+ * Whether `pageText` shows `wanted` as a whole phrase: every character of it in order (white space and case aside), with no letter or
+ * digit directly before or after it, so "Edited heading" is not found in "Edited headline" or "Edited headings". Punctuation that only
+ * ends the request ("... to 'Our happy patients.'") is not required; punctuation inside the phrase is. An empty phrase is never shown.
+ */
+function showsExactText(pageText, wanted) {
+  const target = exactForm(wanted).replace(/^[\s.,;:!?]+|[\s.,;:!?]+$/g, '');
+  if (!target) return false;
+  const page = exactForm(pageText);
+  for (let at = page.indexOf(target); at !== -1; at = page.indexOf(target, at + 1)) {
+    if (!isWordChar(page[at - 1]) && !isWordChar(page[at + target.length])) return true;
+  }
+  return false;
+}
+
+/**
+ * Pure check: which expected texts/images are absent from what the page rendered (`rendered` = { text, visibleText, images }).
+ * expected.exact (text the owner asked for in their own words): each text must be shown exactly, as a whole phrase in the page's VISIBLE
+ * text (never in hidden elements or page code); there is no partial or similar match. A page without visible text shows nothing.
+ * Otherwise (text captured from the real website, which a rebuild may lay out a little differently) a text block counts as shown when its
+ * words appear in order, or when at least 85% of its words appear on the page.
  */
 function verifyExpectedOutcome(expected, rendered, before = null) {
   if (!expected) return { ok: true, missingTexts: [], assetShown: true };
   const page = normWords(rendered?.text || '');
   const pageWords = new Set(page.split(' ').filter(Boolean));
   const missingTexts = (expected.texts || []).filter((text) => {
+    if (expected.exact) return !showsExactText(rendered?.visibleText ?? '', text);
     const wanted = normWords(text);
     if (!wanted || page.includes(wanted)) return false;
     const words = wanted.split(' ').filter((word) => word.length >= 3);
@@ -531,7 +558,7 @@ async function discoverMissingUrls({ project, signal, exists = () => false, vali
     for (let hop = 0; hop < 4; hop += 1) {
       signal?.throwIfAborted();
       await validateUrl(url);
-      const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'user-agent': 'Mozilla/5.0 (compatible; VeaveCloner/1.0)' } });
+      const response = await untrustedFetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'user-agent': 'Mozilla/5.0 (compatible; VeaveCloner/1.0)' } });
       if (response.status >= 300 && response.status < 400 && response.headers.get('location')) {
         const next = new URL(response.headers.get('location'), url);
         if (bare(next.hostname) !== bare(new URL(origin).hostname)) return '';
@@ -585,7 +612,7 @@ async function discoverMissingUrls({ project, signal, exists = () => false, vali
       for (let hop = 0; hop < 4; hop += 1) {
         signal?.throwIfAborted();
         await validateUrl(url);
-        const response = await fetch(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(12000), headers: { 'user-agent': 'Mozilla/5.0 (compatible; VeaveCloner/1.0)' } });
+        const response = await untrustedFetch(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(12000), headers: { 'user-agent': 'Mozilla/5.0 (compatible; VeaveCloner/1.0)' } });
         const next = response.headers.get('location');
         if (response.status >= 300 && response.status < 400 && next) { url = new URL(next, url).href; continue; }
         return response.status;
@@ -648,4 +675,4 @@ function localizeUsedAssets(files, changedPaths, assets) {
 }
 
 module.exports = {
-  isCloneProvenance, isNavigationRequest, cloneProgress, isRecloneRequest, routeNamedInPrompt, PAGE_NOT_CORRECT, expectedOutcome, verifyExpectedOutcome, focusTerms, findMissingPages, discoverMissingUrls, decideSourceRefresh, resolveSourceRoute, sourceUrlForRoute, excerptAroundMissing, readRealSource, localizeUsedAssets };
+  isCloneProvenance, isNavigationRequest, cloneProgress, isRecloneRequest, routeNamedInPrompt, PAGE_NOT_CORRECT, expectedOutcome, verifyExpectedOutcome, showsExactText, focusTerms, findMissingPages, discoverMissingUrls, decideSourceRefresh, resolveSourceRoute, sourceUrlForRoute, excerptAroundMissing, readRealSource, localizeUsedAssets };

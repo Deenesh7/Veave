@@ -176,8 +176,39 @@ function inspectRenderedPage() {
     if (style.visibility === 'hidden' || style.display === 'none') continue;
     colours.add(style.color); colours.add(style.backgroundColor); colours.add(style.borderTopColor);
   }
-  // textContent (like the capture's fullText) also holds text of menus that are closed, so both sides are measured alike.
-  return { text: document.body ? `${document.body.innerText}\n${document.body.textContent}` : '', images: [...local], colours: [...colours], layout: measureRenderedLayout() };
+  // Page text, never page code: <script>, <style>, <noscript> and <template> hold source, CSS or markup that is not shown as text (the
+  // preview's own runtime scripts are tens of thousands of characters of code that would otherwise count as words on the page).
+  const CODE_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+  // visibleText: what a visitor can read. innerText already leaves out display:none and visibility:hidden; for the read, code elements,
+  // [hidden] elements and fully transparent ones (with all they contain) are also taken out of the layout, then put back.
+  let visibleText = '';
+  if (document.body) {
+    const marked = [];
+    for (const element of document.body.querySelectorAll('*')) {
+      if (!CODE_TAGS.has(element.tagName.toUpperCase()) && getComputedStyle(element).opacity === '0') { element.setAttribute('data-veave-text-hidden', ''); marked.push(element); }
+    }
+    const probe = document.createElement('style');
+    probe.textContent = 'script,style,noscript,template,[hidden],[data-veave-text-hidden]{display:none!important}';
+    document.head.appendChild(probe);
+    try { visibleText = document.body.innerText || ''; } finally {
+      probe.remove();
+      for (const element of marked) element.removeAttribute('data-veave-text-hidden');
+    }
+  }
+  // textContent (like the capture's fullText) also holds text of menus that are closed, so both sides are measured alike; code is not text.
+  let hiddenAndShownText = '';
+  if (document.body) {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => {
+        for (let element = node.parentElement; element && element !== document.body; element = element.parentElement) if (CODE_TAGS.has(element.tagName.toUpperCase())) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    const parts = [];
+    while (walker.nextNode()) parts.push(walker.currentNode.nodeValue);
+    hiddenAndShownText = parts.join('');
+  }
+  return { text: document.body ? `${visibleText}\n${hiddenAndShownText}` : '', visibleText, images: [...local], colours: [...colours], layout: measureRenderedLayout() };
 }
 
 /** Pure scoring from what was expected and what was rendered. */

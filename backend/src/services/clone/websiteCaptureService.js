@@ -1,5 +1,5 @@
+const { newGuardedContext } = require('../security/browserGuard'); // untrusted pages: every connection checked at connect time (WP2 / F-SEC5)
 const dns = require('node:dns').promises;
-const net = require('node:net');
 const { chromium } = require('playwright');
 const { prepareLocalizedAssets, buildAssetPlacementQueue } = require('./assetLocalizationService');
 const { pageSnapshot } = require('./fidelityAudit');
@@ -61,23 +61,9 @@ function withTimeout(promise, ms, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+/** One address policy for every outbound path (security/networkPolicy): also IPv4-mapped/compatible, NAT64, 6to4 and Teredo forms. */
 function isPrivateAddress(address) {
-  if (!net.isIP(address)) return true;
-  if (address.includes(':')) {
-    const value = address.toLowerCase().split('%')[0];
-    return value === '::' || value === '::1' || value.startsWith('fc') || value.startsWith('fd') ||
-      /^fe[89ab]/.test(value) || value.startsWith('ff') || value.startsWith('2001:db8:') ||
-      value.startsWith('::ffff:127.') || value.startsWith('::ffff:10.') || value.startsWith('::ffff:192.168.') ||
-      /^::ffff:172\.(?:1[6-9]|2\d|3[01])\./.test(value);
-  }
-  const octets = address.split('.').map(Number);
-  const [a, b] = octets;
-  return a === 0 || a === 10 || a === 127 || a >= 224 ||
-    (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
-    (a === 192 && b === 0) || (a === 192 && b === 2) ||
-    (a === 198 && (b === 18 || b === 19 || b === 51)) ||
-    (a === 203 && b === 0);
+  return require('../security/networkPolicy').isBlockedAddress(address);
 }
 
 async function validatePublicUrl(value, lookup = dns.lookup) {
@@ -86,8 +72,9 @@ async function validatePublicUrl(value, lookup = dns.lookup) {
   catch { throw new Error('Website URL must be a valid absolute URL.'); }
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Website URL must use HTTP or HTTPS.');
   if (url.username || url.password) throw new Error('Website URL must not contain credentials.');
-  if (!url.hostname || url.hostname === 'localhost' || url.hostname.endsWith('.localhost')) {
-    throw new Error('Local and private website addresses are not allowed.');
+  // Local names and IP literals (any notation the URL parser accepts) are refused by the shared policy before any DNS query.
+  try { require('../security/networkPolicy').parsePublicUrl(url.href); } catch (error) {
+    throw new Error(error.code === 'INVALID_URL' ? 'Website URL has an invalid host name.' : 'Local and private website addresses are not allowed.');
   }
   let records;
   try {
@@ -1330,7 +1317,7 @@ async function captureWebsite(sourceUrl, { signal, maxRoutes, onlyRoutes = null,
   signal?.throwIfAborted();
   // With a shared session the browser stays open for the next scrape; only this scrape's own context is closed at the end.
   const browser = session ? await session.get() : await launchChromium({ browserType: chromium });
-  const context = await browser.newContext({
+  const context = await newGuardedContext(browser, {
     viewport: { width: 1440, height: 900 },
     serviceWorkers: 'block',
     acceptDownloads: false,
@@ -1371,6 +1358,12 @@ async function captureWebsite(sourceUrl, { signal, maxRoutes, onlyRoutes = null,
     }
     return null;
   };
+  // Deterministic cloning (WP1.3): detailed stylesheet capture, only when CLONE_CAPTURE_DETAIL is on (null otherwise).
+  const cssDetail = require('./capture/cssDetail').createCollector({ fetchText: fetchSheetText });
+  // Deterministic cloning (WP1.2): raw HTML, the DOM before interaction, and interaction states; only when CLONE_CAPTURE_DETAIL is on.
+  const htmlDetail = require('./capture/htmlDetail').createCollector({ fetchText: fetchSheetText });
+  // Deterministic cloning (WP1.4): hidden assets, extra asset references and requesting pages; only when CLONE_CAPTURE_DETAIL is on.
+  const assetDetail = require('./capture/assetDetail').createCollector();
 
   await context.route('**/*', async (route) => {
     try {
@@ -1406,6 +1399,7 @@ async function captureWebsite(sourceUrl, { signal, maxRoutes, onlyRoutes = null,
       pendingAssetCaptures.add(capture);
       capture.finally(() => pendingAssetCaptures.delete(capture));
     });
+    if (assetDetail) assetDetail.observe(targetPage);
     return targetPage;
   };
   let page = attachCaptureListeners(await context.newPage());
@@ -1565,6 +1559,7 @@ async function captureWebsite(sourceUrl, { signal, maxRoutes, onlyRoutes = null,
         failedRoutes.add(route);
         return;
       }
+      const htmlBefore = htmlDetail ? await htmlDetail.beforeInteraction(workerPage).catch((error) => ({ preInteraction: { unavailable: 'snapshot-failed', error: String(error?.message || error).slice(0, 300) }, states: null })) : null;
       const scrollResult = await workerPage.evaluate(async ({ maximumScrollHeight, maximumDurationMs }) => {
         const startedAt = performance.now();
         // Dismiss cookie/consent banners so they do not cover content or get cloned as page content.
@@ -1686,6 +1681,9 @@ async function captureWebsite(sourceUrl, { signal, maxRoutes, onlyRoutes = null,
       const routePath = `${new URL(workerPage.url()).pathname}${new URL(workerPage.url()).search}`;
       const pageType = classifyPage({ path: routePath, title: analysis.title, headings: analysis.headings });
       const stylesheets = await require('./capturedCss').collectPageStylesheets(workerPage, fetchSheetText).catch(() => []);
+      if (cssDetail) analysis.deterministic = { ...(analysis.deterministic || {}), stylesheets: await cssDetail.collectPage(workerPage, stylesheets).catch((error) => ({ version: 1, error: String(error?.message || error).slice(0, 300) })) };
+      if (htmlDetail) analysis.deterministic = { ...(analysis.deterministic || {}), html: await htmlDetail.afterInteraction(workerPage, htmlBefore).catch((error) => ({ version: 1, error: String(error?.message || error).slice(0, 300) })) };
+      if (assetDetail) analysis.deterministic = { ...(analysis.deterministic || {}), assetReferences: await assetDetail.collectPage(workerPage).catch((error) => ({ version: 1, error: String(error?.message || error).slice(0, 300) })) };
       pagesByIndex[routeIndex] = { url: workerPage.url(), path: routePath, pageType, captureStatus: 'captured', discoveredFrom: discoveryMetadata.get(route) || null, scrollStatus: scrollResult, ...analysis, data: structuredData, links: undefined, stylesheets };
       // Links that are not plain <a href>: data-href attributes, onclick navigation, rel=next/prev pagination.
       const scriptedLinks = await workerPage.evaluate(() => {
@@ -2072,6 +2070,7 @@ async function captureWebsite(sourceUrl, { signal, maxRoutes, onlyRoutes = null,
     cleaned.assetDiscovery = { ...raw.assetDiscovery, localizedAssets: cleaned.assets.length };
     cleaned.duplicateAudit = duplicateAudit;
     // The site's own CSS, once per distinct stylesheet (pages share most of it), kept apart from the per-page records.
+    const legacySheetSnapshot = cssDetail ? cssDetail.noteLegacySheets(cleaned.pages) : null;
     const sheetByKey = new Map();
     let sheetBytes = 0;
     for (const page of cleaned.pages) {
@@ -2083,6 +2082,8 @@ async function captureWebsite(sourceUrl, { signal, maxRoutes, onlyRoutes = null,
       delete page.stylesheets;
     }
     cleaned.stylesheets = [...sheetByKey.values()];
+    if (cssDetail) cssDetail.finalize(cleaned, legacySheetSnapshot);
+    if (assetDetail) await assetDetail.finalize(cleaned, { requester: context.request, validate: validateRequestUrl, referer: `${origin}/`, signal, isTracking: isTrackingAssetUrl, legacy: { missingReferences, budgetDropped: budgeted.dropped } }).catch((error) => { if (signal?.aborted) throw error; cleaned.deterministic = { ...(cleaned.deterministic || {}), extraAssets: { version: 1, error: String(error?.message || error).slice(0, 300) } }; });
     return cleaned;
   } finally {
     signal?.removeEventListener('abort', abort);
@@ -2105,7 +2106,7 @@ async function inspectLivePage(sourceUrl, { signal, timeoutMs = 60000, inspect, 
   signal?.throwIfAborted();
   const browser = await launchChromium({ browserType: chromium });
   try {
-    const context = await browser.newContext({
+    const context = await newGuardedContext(browser, {
       viewport, serviceWorkers: 'block', acceptDownloads: false, ignoreHTTPSErrors: true,
       userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
     });

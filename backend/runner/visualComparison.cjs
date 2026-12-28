@@ -30,44 +30,78 @@ async function inspectReference(referencePath) {
   return { input, width: metadata.width, height: metadata.height, format: metadata.format };
 }
 
-async function normalizedPixels(input, width, height) {
+/**
+ * THE pixel comparison of Veave (one implementation, used here by the runner and in the backend through services/visual/pixels.js).
+ *
+ * normalizePixels turns an image into raw pixels the same way for both sides of a comparison: an optional crop (`extract`), flattening
+ * on white, a resize (`width`/`height`/`fit`), a blur, greyscale, and the alpha channel removed. pixelDelta compares two such images of
+ * the same size: the mean absolute difference (0 = identical, 1 = opposite), the share of pixels whose largest channel difference is
+ * above `channelThreshold`, and the same numbers per cell of a `grid` x `grid` split.
+ */
+async function normalizePixels(input, { extract = null, width = null, height = null, fit = 'fill', flatten = null, blur = 0, greyscale = false, limitInputPixels = 16_000_000 } = {}) {
   const sharp = require('sharp');
+  let image = sharp(input, { limitInputPixels });
+  if (extract) image = image.extract(extract);
+  if (flatten) image = image.flatten({ background: flatten });
+  if (width || height) image = image.resize(width || null, height || null, { fit });
+  if (blur) image = image.blur(blur);
+  if (greyscale) image = image.greyscale();
+  const { data, info } = await image.removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height, channels: info.channels };
+}
+
+function pixelDelta(a, b, { channelThreshold = null, grid = 0 } = {}) {
+  if (a.width !== b.width || a.height !== b.height || a.channels !== b.channels || a.data.length !== b.data.length) throw new Error('Normalized screenshot sizes do not match.');
+  const cells = grid > 0 ? grid * grid : 0;
+  const cellError = cells ? new Float64Array(cells) : null;
+  const cellSamples = cells ? new Float64Array(cells) : null;
+  const cellChanged = cells ? new Float64Array(cells) : null;
+  const cellPixels = cells ? new Float64Array(cells) : null;
+  const colour = Math.min(a.channels, 3);
+  let error = 0;
+  let changed = 0;
+  for (let y = 0; y < a.height; y += 1) {
+    const row = cells ? Math.min(grid - 1, Math.floor(y * grid / a.height)) * grid : 0;
+    for (let x = 0; x < a.width; x += 1) {
+      const offset = (y * a.width + x) * a.channels;
+      let largest = 0;
+      let sum = 0;
+      for (let channel = 0; channel < colour; channel += 1) {
+        const delta = Math.abs(a.data[offset + channel] - b.data[offset + channel]);
+        sum += delta;
+        if (delta > largest) largest = delta;
+      }
+      error += sum;
+      const isChanged = channelThreshold !== null && largest > channelThreshold;
+      if (isChanged) changed += 1;
+      if (cells) {
+        const cell = row + Math.min(grid - 1, Math.floor(x * grid / a.width));
+        cellError[cell] += sum;
+        cellSamples[cell] += colour;
+        cellPixels[cell] += 1;
+        if (isChanged) cellChanged[cell] += 1;
+      }
+    }
+  }
+  const pixels = a.width * a.height;
+  return {
+    mean: pixels ? error / (pixels * colour * 255) : 0,
+    changedFraction: channelThreshold === null || !pixels ? null : changed / pixels,
+    cells: cells ? Array.from({ length: cells }, (_, index) => ({ index, mean: cellSamples[index] ? cellError[index] / (cellSamples[index] * 255) : 0, changedFraction: channelThreshold === null || !cellPixels[index] ? null : cellChanged[index] / cellPixels[index] })) : []
+  };
+}
+
+async function normalizedPixels(input, width, height) {
   const compareWidth = Math.min(width, 360);
   const compareHeight = Math.max(1, Math.round(height * compareWidth / width));
-  const { data, info } = await sharp(input, { limitInputPixels: 16_000_000 })
-    .flatten({ background: '#ffffff' })
-    .resize(compareWidth, compareHeight, { fit: 'fill' })
-    .blur(0.5)
-    .removeAlpha()
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-  return { data, width: info.width, height: info.height, channels: info.channels };
+  return normalizePixels(input, { flatten: '#ffffff', width: compareWidth, height: compareHeight, fit: 'fill', blur: 0.5 });
 }
 
 function scorePixels(reference, rendered) {
   if (reference.data.length !== rendered.data.length) throw new Error('Normalized screenshot sizes do not match.');
-  const regionErrors = Array(9).fill(0);
-  const regionSamples = Array(9).fill(0);
-  let error = 0;
-  for (let y = 0; y < reference.height; y++) {
-    for (let x = 0; x < reference.width; x++) {
-      const region = Math.min(2, Math.floor(y * 3 / reference.height)) * 3 +
-        Math.min(2, Math.floor(x * 3 / reference.width));
-      const offset = (y * reference.width + x) * reference.channels;
-      for (let channel = 0; channel < 3; channel++) {
-        const delta = Math.abs(reference.data[offset + channel] - rendered.data[offset + channel]);
-        error += delta;
-        regionErrors[region] += delta;
-        regionSamples[region]++;
-      }
-    }
-  }
-  const score = 1 - error / (reference.data.length * 255);
-  const regions = regionErrors.map((value, index) => ({
-    name: REGION_NAMES[index],
-    score: 1 - value / (regionSamples[index] * 255)
-  })).sort((a, b) => a.score - b.score);
-  return { score, regions };
+  const delta = pixelDelta(reference, rendered, { grid: 3 });
+  const regions = delta.cells.map((cell) => ({ name: REGION_NAMES[cell.index], score: 1 - cell.mean })).sort((a, b) => a.score - b.score);
+  return { score: 1 - delta.mean, regions };
 }
 
 async function compareScreenshot(reference, renderedBuffer, thresholdValue) {
@@ -93,4 +127,4 @@ async function compareScreenshot(reference, renderedBuffer, thresholdValue) {
   };
 }
 
-module.exports = { inspectReference, compareScreenshot, clampThreshold, scorePixels };
+module.exports = { inspectReference, compareScreenshot, clampThreshold, scorePixels, normalizePixels, pixelDelta };

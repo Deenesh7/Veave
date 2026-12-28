@@ -13,18 +13,19 @@ function measureGapBetween(snapshot, gap) {
   return { ok: true, size: round(size), A, B };
 }
 
-async function compareScreenshots(beforePng, afterPng, { aboveRows, threshold = 16 }) {
+/**
+ * Compares the rows above a corrected gap before and after (services/visual/pixels, the one pixel comparison): they must stay as they
+ * were. `threshold` is the channel difference that makes a pixel count as changed (VISUAL_PIXEL_CHANNEL_THRESHOLD unless given); at most
+ * LAYOUT_GAP_MAX_CHANGED_PIXELS of them may change.
+ */
+async function compareScreenshots(beforePng, afterPng, { aboveRows, threshold } = {}) {
   if (!beforePng || !afterPng) return { status: 'skipped', detail: 'screenshots unavailable' };
-  let sharp; try { sharp = require('sharp'); } catch { return { status: 'skipped', detail: 'image library unavailable' }; }
+  let pixels; try { pixels = require('../visual/pixels'); } catch { return { status: 'skipped', detail: 'image library unavailable' }; }
   try {
-    const [bm, am] = await Promise.all([sharp(beforePng).metadata(), sharp(afterPng).metadata()]);
-    const width = Math.min(bm.width, am.width); const rows = Math.max(1, Math.min(Math.floor(aboveRows), bm.height, am.height));
-    const raw = (png) => sharp(png).extract({ left: 0, top: 0, width, height: rows }).removeAlpha().raw().toBuffer();
-    const [x, y] = await Promise.all([raw(beforePng), raw(afterPng)]);
-    let changed = 0;
-    for (let i = 0; i < x.length; i += 3) if (Math.abs(x[i] - y[i]) > threshold || Math.abs(x[i + 1] - y[i + 1]) > threshold || Math.abs(x[i + 2] - y[i + 2]) > threshold) changed += 1;
-    const fraction = changed / (x.length / 3);
-    return { status: fraction <= 0.02 ? 'passed' : 'failed', changedFraction: Math.round(fraction * 10000) / 10000, comparedRows: rows, heightBefore: bm.height, heightAfter: am.height, detail: `${(fraction * 100).toFixed(2)}% of pixels above the gap changed` };
+    const settings = pixels.pixelSettings();
+    const result = await pixels.changedPixels(beforePng, afterPng, { extract: { left: 0, top: 0, height: Math.max(1, Math.floor(aboveRows)) }, channelThreshold: threshold ?? settings.channelThreshold });
+    const fraction = result.changedFraction;
+    return { status: fraction <= settings.gapMaxChangedPixels ? 'passed' : 'failed', changedFraction: Math.round(fraction * 10000) / 10000, comparedRows: result.height, heightBefore: result.beforeSize.height, heightAfter: result.afterSize.height, detail: `${(fraction * 100).toFixed(2)}% of pixels above the gap changed` };
   } catch (error) { return { status: 'skipped', detail: `screenshot comparison failed: ${error.message}` }; }
 }
 

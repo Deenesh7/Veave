@@ -14,7 +14,10 @@ const THUMB_WIDTH = 240;
 const COMPARE_SIZE = 64;
 const MAX_SECTIONS = 12;
 const MAX_SECTION_HEIGHT = 2400;
-const WEAK_BELOW = 0.78;
+// The mean brightness difference that counts as "nothing alike" (similarity 0): the scale of the similarity score, not a threshold.
+const SIMILARITY_SCALE = 0.25;
+// CLONE_SECTION_WEAK_SIMILARITY (config/aiConfig): a section less alike than this to its source is reported as different.
+const weakBelow = () => require('../visual/pixels').pixelSettings().cloneWeakSimilarity;
 
 /** Runs inside the page: the outermost visible sections (the same rule on the source and on the clone), top to bottom. */
 function listTopSections({ max, minHeight }) {
@@ -45,17 +48,9 @@ async function captureSectionShots(page, { max = MAX_SECTIONS, minHeight = 80 } 
   return shots;
 }
 
-async function grey(base64) {
-  return sharp(Buffer.from(base64, 'base64')).resize(COMPARE_SIZE, COMPARE_SIZE, { fit: 'fill' }).greyscale().raw().toBuffer();
-}
-
-/** 0..1, how alike two section pictures look (1 = identical). Mean brightness difference over a small greyscale copy. */
+/** 0..1, how alike two section pictures look (1 = identical). Mean brightness difference over a small greyscale copy (services/visual/pixels). */
 async function similarity(sourceBase64, cloneBase64) {
-  const [a, b] = await Promise.all([grey(sourceBase64), grey(cloneBase64)]);
-  let total = 0;
-  for (let i = 0; i < a.length; i += 1) total += Math.abs(a[i] - b[i]);
-  const mean = total / a.length / 255;
-  return Math.max(0, 1 - mean / 0.25);
+  return require('../visual/pixels').greySimilarity(Buffer.from(sourceBase64, 'base64'), Buffer.from(cloneBase64, 'base64'), { size: COMPARE_SIZE, scale: SIMILARITY_SCALE });
 }
 
 /**
@@ -64,6 +59,7 @@ async function similarity(sourceBase64, cloneBase64) {
  */
 async function compareSections(sourceShots = [], cloneShots = []) {
   const results = [];
+  const threshold = weakBelow();
   const norm = (text) => String(text || '').toLowerCase().replace(/\s+/g, ' ').trim();
   const used = new Set();
   // Sections are matched by their heading first (side-by-side sections have no reliable order), then by position.
@@ -81,7 +77,7 @@ async function compareSections(sourceShots = [], cloneShots = []) {
     try { score = await similarity(source.thumb, clone.thumb); } catch { score = 0; }
     const heightRatio = source.rect.height > 0 && clone.rect.height > 0 ? Math.min(source.rect.height, clone.rect.height) / Math.max(source.rect.height, clone.rect.height) : 0;
     const combined = score * 0.75 + heightRatio * 0.25;
-    results.push({ index: source.index, heading: source.heading, score: Math.round(combined * 100) / 100, heightRatio: Math.round(heightRatio * 100) / 100, weak: combined < WEAK_BELOW });
+    results.push({ index: source.index, heading: source.heading, score: Math.round(combined * 100) / 100, heightRatio: Math.round(heightRatio * 100) / 100, weak: combined < threshold });
   }
   return results;
 }
@@ -113,4 +109,4 @@ async function measureResponsive(page, desktop = { width: 1440, height: 900 }) {
   return captureResponsiveLayouts(page, desktop);
 }
 
-module.exports = { captureSectionShots, compareSections, compareResponsive, measureResponsive, similarity, listTopSections, WEAK_BELOW };
+module.exports = { captureSectionShots, compareSections, compareResponsive, measureResponsive, similarity, listTopSections, weakBelow };

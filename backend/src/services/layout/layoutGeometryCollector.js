@@ -10,7 +10,10 @@ function collectInPage(options) {
   const maxElements = (options && options.maxElements) || 4000;
   const root = document.querySelector('#root') || document.body;
   const sx = window.scrollX; const sy = window.scrollY;
-  const STYLE_KEYS = ['marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderBottomWidth', 'height', 'minHeight', 'maxHeight', 'width', 'minWidth', 'maxWidth', 'display', 'position', 'top', 'bottom', 'left', 'visibility', 'opacity', 'overflowX', 'overflowY', 'rowGap', 'columnGap', 'transform', 'flexDirection', 'flexGrow', 'flexWrap', 'justifyContent', 'alignItems', 'alignContent', 'alignSelf', 'gridTemplateRows', 'gridAutoRows', 'aspectRatio', 'boxSizing', 'float', 'backgroundImage', 'backgroundColor', 'borderLeftWidth', 'borderRightWidth'];
+  const STYLE_KEYS = ['marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderBottomWidth', 'height', 'minHeight', 'maxHeight', 'width', 'minWidth', 'maxWidth', 'display', 'position', 'top', 'bottom', 'left', 'visibility', 'opacity', 'overflowX', 'overflowY', 'rowGap', 'columnGap', 'transform', 'flexDirection', 'flexGrow', 'flexWrap', 'justifyContent', 'alignItems', 'alignContent', 'alignSelf', 'gridTemplateRows', 'gridAutoRows', 'aspectRatio', 'boxSizing', 'float', 'backgroundImage', 'backgroundColor', 'borderLeftWidth', 'borderRightWidth',
+    // Typography, colour and painting, for the visual comparison of an edit (services/visual/diff.js).
+    'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing', 'textAlign', 'textTransform', 'textDecorationLine', 'whiteSpace', 'color',
+    'borderTopColor', 'borderRightColor', 'borderBottomColor', 'borderLeftColor', 'borderTopLeftRadius', 'boxShadow', 'zIndex', 'objectFit', 'objectPosition', 'backgroundSize', 'backgroundPosition', 'right', 'filter'];
   const SKIP = /^(SCRIPT|STYLE|NOSCRIPT|LINK|META|TITLE|HEAD|TEMPLATE|BR|WBR)$/;
   const records = []; const indexOf = new Map(); const pathCache = new Map();
   const pathOf = (el) => {
@@ -21,9 +24,21 @@ function collectInPage(options) {
     const value = `${parent ? pathOf(parent) : ''}>${el.tagName.toLowerCase()}:${n}`;
     pathCache.set(el, value); return value;
   };
+  // A short stable hash (FNV-1a) of a text, so long texts and handler sources are compared without being copied out of the page.
+  const hash = (text) => { let h = 0x811c9dc5; const value = String(text); for (let i = 0; i < value.length; i += 1) { h ^= value.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36); };
+  // The event handlers React attached to an element (its props), by name, each with a hash of its source: a changed or removed handler shows.
+  const handlersOf = (el) => {
+    const key = Object.keys(el).find((name) => name.startsWith('__reactProps$'));
+    const props = key ? el[key] : null;
+    if (!props) return null;
+    const found = {};
+    for (const [name, value] of Object.entries(props)) if (/^on[A-Z]/.test(name) && typeof value === 'function') found[name] = hash(value.toString());
+    return Object.keys(found).length ? found : null;
+  };
   const all = root.querySelectorAll('*');
+  let truncated = false;
   for (const el of all) {
-    if (records.length >= maxElements) break;
+    if (records.length >= maxElements) { truncated = true; break; }
     if (SKIP.test(el.tagName) || (el.closest('svg') && el.tagName.toLowerCase() !== 'svg')) continue;
     const cs = getComputedStyle(el);
     if (cs.display === 'none') continue;
@@ -62,11 +77,23 @@ function collectInPage(options) {
       text: ownText.slice(0, 80), textLength: ownText.length, hasText: ownText.length > 0, replaced,
       paintsImage: cs.backgroundImage !== 'none', hidden, pending: el.tagName === 'IMG' && (!el.complete || el.naturalWidth === 0),
       inline: el.getAttribute('style') || '', rect, vis, style, clipped, childCount: el.children.length,
-      busy: el.getAttribute('aria-busy') === 'true' || /skeleton|placeholder|loading|shimmer/i.test(el.getAttribute('class') || '')
+      busy: el.getAttribute('aria-busy') === 'true' || /skeleton|placeholder|loading|shimmer/i.test(el.getAttribute('class') || ''),
+      // Veave's element identity (stamped by the preview): stable element id, source location, repeat-item key and section.
+      identity: el.hasAttribute('data-veave-id') ? {
+        eid: el.getAttribute('data-veave-id'), src: el.getAttribute('data-veave-src') || '', itemKey: el.getAttribute('data-veave-item-key') || '',
+        itemChain: el.getAttribute('data-veave-item-chain') || '', group: el.getAttribute('data-veave-repeat-group') || '', section: el.getAttribute('data-veave-section') || '',
+        elementPath: el.getAttribute('data-veave-element-path') || '', cid: el.getAttribute('data-veave-cid') || ''
+      } : null,
+      textHash: ownText ? hash(ownText) : '', fullTextLength: (el.textContent || '').trim().length, fullTextHash: hash((el.textContent || '').replace(/\s+/g, ' ').trim()),
+      href: el.tagName === 'A' ? (el.getAttribute('href') || '') : '', target: el.getAttribute('target') || '', type: el.getAttribute('type') || '', role: el.getAttribute('role') || '',
+      handlers: handlersOf(el),
+      media: el.tagName === 'IMG' ? { src: el.getAttribute('src') || '', current: el.currentSrc || '', naturalWidth: el.naturalWidth, naturalHeight: el.naturalHeight, complete: el.complete }
+        : /^(VIDEO|AUDIO)$/.test(el.tagName) ? { src: el.currentSrc || el.getAttribute('src') || '', poster: el.getAttribute('poster') || '' } : null,
+      dynamic: /^(VIDEO|CANVAS|IFRAME|EMBED|OBJECT)$/.test(el.tagName) ? el.tagName.toLowerCase() : (el.getAnimations ? (el.getAnimations().some((animation) => animation.playState === 'running') ? 'animating' : '') : '')
     });
   }
   const doc = document.documentElement;
-  return { viewport: { width: window.innerWidth, height: window.innerHeight }, scroll: { x: sx, y: sy }, docHeight: Math.max(doc.scrollHeight, document.body.scrollHeight), docWidth: Math.max(doc.scrollWidth, document.body.scrollWidth), elements: records };
+  return { viewport: { width: window.innerWidth, height: window.innerHeight }, scroll: { x: sx, y: sy }, docHeight: Math.max(doc.scrollHeight, document.body.scrollHeight), docWidth: Math.max(doc.scrollWidth, document.body.scrollWidth), elements: records, truncated, elementLimit: maxElements };
 }
 
 /** Renders the project at one route/viewport and returns { snapshot, screenshot, errors }. */
