@@ -56,7 +56,7 @@ export function Console() {
           consoleOutput.map((log, i) => (
             <div key={i} className="flex items-start gap-2 py-1 border-b border-zinc-100/50 last:border-0 hover:bg-zinc-50/30 px-1">
               <span className="text-zinc-400 shrink-0 select-none">
-                [{new Date(log.timestamp).toLocaleTimeString()}]
+                [{new Date(log.timestamp).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })}]
               </span>
               {log.type === 'error' && <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0 mt-0.5" />}
               {log.type === 'warning' && <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />}

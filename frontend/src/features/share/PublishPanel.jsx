@@ -34,7 +34,7 @@ const writePrefs = (projectId, value) => { try { localStorage.setItem(prefsKey(p
 
 function formatTime(value) {
   if (!value) return '';
-  try { return new Date(value).toLocaleString(); } catch { return String(value); }
+  try { return new Date(value).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }); } catch { return String(value); }
 }
 
 export function PublishPanel({ project, onPublishUpdate, defaultOwnDomain = false }) {

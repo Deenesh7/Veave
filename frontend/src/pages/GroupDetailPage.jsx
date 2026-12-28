@@ -496,7 +496,7 @@ function MembersTab({ group, onChanged }) {
             <dt className="text-zinc-500">Role</dt><dd><RoleBadge role={selected.role} /></dd>
             <dt className="text-zinc-500">Email</dt><dd className="break-all">{selected.user?.email}</dd>
             <dt className="text-zinc-500">Status</dt><dd className="capitalize">{selected.status}</dd>
-            <dt className="text-zinc-500">Joined</dt><dd>{selected.joinedAt ? new Date(selected.joinedAt).toLocaleDateString() : 'Unknown'}</dd>
+            <dt className="text-zinc-500">Joined</dt><dd>{selected.joinedAt ? new Date(selected.joinedAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'Unknown'}</dd>
             <dt className="text-zinc-500">Can do</dt>
             <dd>{{ owner: 'Everything, including deleting the group', admin: 'Manage members and projects', editor: 'Edit shared projects', member: 'Open shared projects' }[selected.role]}</dd>
           </dl>

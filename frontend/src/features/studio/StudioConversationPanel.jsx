@@ -39,7 +39,7 @@ function formatMessageTime(timestamp) {
   try {
     const d = new Date(timestamp);
     if (isNaN(d.getTime())) return '';
-    return d.toLocaleTimeString('en-US', {
+    return d.toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata',
       hour: 'numeric',
       minute: '2-digit',
       hour12: true
@@ -129,7 +129,7 @@ export function StudioConversationPanel({
   const formatHistoryTime = (msg) => {
     const t = timeOf(msg.timestamp);
     if (t === null) return '';
-    return new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ', ' + formatMessageTime(msg.timestamp);
+    return new Date(t).toLocaleDateString('en-US', { timeZone: 'Asia/Kolkata', month: 'short', day: 'numeric' }) + ', ' + formatMessageTime(msg.timestamp);
   };
   // Lineage lists only the last 24 hours (plus whichever checkpoint is active, so the current state is always shown).
   const lineageItems = (generationHistory || [])

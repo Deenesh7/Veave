@@ -18,7 +18,7 @@ export function formatDate(date) {
   if (diffHours < 24) return `${diffHours}h ago`;
   if (diffDays === 1) return 'Yesterday';
   if (diffDays < 7) return `${diffDays}d ago`;
-  return d.toLocaleDateString();
+  return d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' });
 }
 
 export function truncate(str, len = 100) {

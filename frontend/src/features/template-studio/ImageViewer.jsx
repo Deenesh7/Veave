@@ -5,7 +5,7 @@ import { Modal, ConfirmModal, PrimaryButton, GhostButton, Spinner, Skeleton, Ico
 import Dropdown from './Dropdown';
 import { useImageSrc, formatBytes, dimensionsOf } from './imageUtils';
 
-const when = (value) => { try { return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }); } catch { return ''; } };
+const when = (value) => { try { return new Date(value).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }); } catch { return ''; } };
 
 /** Large preview of one library picture with zoom, its file details, the owner's notes, and Replace / Remove. */
 export default function ImageViewer({ image, onClose }) {

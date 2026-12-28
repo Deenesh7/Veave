@@ -1265,7 +1265,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
             {versionEntries.map((entry) => (
               <li key={entry.number} className={`border-b ${line} px-4 py-2.5`}>
                 <span className="flex items-center gap-1.5"><span className={`line-clamp-2 text-xs font-medium ${ink}`}>{entry.instruction || `Change ${entry.number}`}</span>{entry.current ? <span className="shrink-0 rounded bg-[#5E7B5F] px-1.5 py-0.5 text-[9px] font-medium text-white">Current</span> : null}</span>
-                <span className={`mt-0.5 block text-[11px] ${muted}`}>{entry.createdAt ? new Date(entry.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : ''}</span>
+                <span className={`mt-0.5 block text-[11px] ${muted}`}>{entry.createdAt ? new Date(entry.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }) : ''}</span>
                 <VersionChanges changes={entry.changes} notes={entry.changeNotes} />
                 {entry.current ? null : restoreButton(entry, 'after', 'Go back to this version')}
               </li>

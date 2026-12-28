@@ -284,6 +284,7 @@ export default function BillingPage() {
 
   const renewsAt = overview?.renewsAt
     ? new Date(overview.renewsAt).toLocaleDateString('en-US', {
+        timeZone: 'Asia/Kolkata',
         month: 'long',
         day: 'numeric',
         year: 'numeric',
@@ -351,12 +352,12 @@ export default function BillingPage() {
               {renewsAt && (
                 <p className="text-xs text-zinc-500 mt-1 flex items-center gap-1.5">
                   <Calendar className="w-3 h-3" />
-                  {overview?.plan?.planEndsAt ? `Yearly plan valid until ${new Date(overview.plan.planEndsAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })} · credits refill ${renewsAt}` : `Renews on ${renewsAt}`}
+                  {overview?.plan?.planEndsAt ? `Yearly plan valid until ${new Date(overview.plan.planEndsAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'long', year: 'numeric' })} · credits refill ${renewsAt}` : `Renews on ${renewsAt}`}
                 </p>
               )}
             </div>
             <div className="flex items-center gap-3">
-              <span className="flex items-center gap-1.5 text-[11px] text-zinc-500 font-medium" title={lastUpdated ? `Updated ${new Date(lastUpdated).toLocaleTimeString()}` : ''}>
+              <span className="flex items-center gap-1.5 text-[11px] text-zinc-500 font-medium" title={lastUpdated ? `Updated ${new Date(lastUpdated).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })}` : ''}>
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                 Live usage
               </span>
@@ -581,7 +582,8 @@ export default function BillingPage() {
                   <tr key={inv.id} className="hover:bg-zinc-50/70 transition-colors">
                     <td className="px-6 py-3.5 text-zinc-600 font-medium">
                       {new Date(inv.date).toLocaleDateString('en-US', {
-                        month: 'short',
+        timeZone: 'Asia/Kolkata',
+        month: 'short',
                         day: 'numeric',
                         year: 'numeric',
                       })}

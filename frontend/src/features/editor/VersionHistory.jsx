@@ -295,7 +295,7 @@ export function VersionHistory({ open, onClose, projectId }) {
                           </span>
                         )}
                         <span className="text-zinc-300">•</span>
-                        <span>{new Date(version.createdAt).toLocaleString()}</span>
+                        <span>{new Date(version.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</span>
                       </div>
 
                       {/* File list preview */}

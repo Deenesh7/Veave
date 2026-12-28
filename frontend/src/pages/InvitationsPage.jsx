@@ -61,8 +61,8 @@ export default function InvitationsPage() {
                   {inv.groupDescription && <p className="text-xs text-zinc-500 mt-0.5 line-clamp-2">{inv.groupDescription}</p>}
                   <p className="text-[11px] text-zinc-500 mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
                     <span>Invited by <b className="text-zinc-700">{inv.inviter?.name}</b></span>
-                    <span>{new Date(inv.createdAt).toLocaleDateString()} ({timeAgo(inv.createdAt)})</span>
-                    <span className="flex items-center gap-1"><Clock className="w-3 h-3" />expires {new Date(inv.expiresAt).toLocaleDateString()}</span>
+                    <span>{new Date(inv.createdAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} ({timeAgo(inv.createdAt)})</span>
+                    <span className="flex items-center gap-1"><Clock className="w-3 h-3" />expires {new Date(inv.expiresAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</span>
                     <span className="font-semibold text-zinc-700">
                       {inv.scope === 'project' ? `Single project: ${inv.projectName || ''} (${inv.projectPermission})` : inv.scope === 'both' ? `Whole group as ${inv.role === 'member' ? 'staff' : inv.role} + project ${inv.projectName || ''} (${inv.projectPermission})` : `Whole group as ${inv.role === 'member' ? 'staff' : inv.role}`}
                     </span>

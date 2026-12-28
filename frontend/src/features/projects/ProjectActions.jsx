@@ -14,7 +14,7 @@ const fieldClass = `w-full rounded-lg border border-stone-300 bg-white px-3 py-2
 const formatDateTime = (value) => {
   if (!value) return null;
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' });
 };
 
 /* ------------------------------------------------------------------------------------------- dialog shell */

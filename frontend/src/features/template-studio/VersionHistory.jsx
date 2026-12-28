@@ -14,7 +14,7 @@ const KIND = {
   edit: ['Edited', 'bg-[#EFEBE1] text-[#7A7366]'],
   'page-add': ['Page added', 'bg-[#EFEBE1] text-[#7A7366]'], 'replace-image': ['Photo replaced', 'bg-[#EFEBE1] text-[#7A7366]']
 };
-const when = (value) => { try { return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }); } catch { return ''; } };
+const when = (value) => { try { return new Date(value).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }); } catch { return ''; } };
 const kb = (bytes) => (bytes > 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
 
 /** Who made a version and how, in the words the timeline shows. */

@@ -225,7 +225,7 @@ export default function ImageResearchPreview({ source = null }) {
             <p className="mt-0.5 text-xs text-zinc-500">
               Organization: <span className="font-medium text-zinc-800">{review.organization || 'unknown'}</span> · {records.length} validated picture{records.length === 1 ? '' : 's'} from {review.sourceUrls?.length || 0} source page{review.sourceUrls?.length === 1 ? '' : 's'} · {review.validation?.rejected?.length || 0} rejected
             </p>
-            <p className="mt-1 text-xs text-zinc-500">Choose the pictures your website may use and where each goes. Nothing is built until you approve{deadline ? `; if there is no answer by ${deadline.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} the validated pictures are approved automatically` : ''}.</p>
+            <p className="mt-1 text-xs text-zinc-500">Choose the pictures your website may use and where each goes. Nothing is built until you approve{deadline ? `; if there is no answer by ${deadline.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })} the validated pictures are approved automatically` : ''}.</p>
           </div>
           <span className="shrink-0 rounded-full bg-zinc-100 px-2.5 py-1 text-xs text-zinc-700">{chosen.length} selected</span>
         </div>

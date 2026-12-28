@@ -129,7 +129,7 @@ export default function StartView() {
               <li key={project.id} className="flex items-center gap-3 p-3">
                 <button type="button" onClick={() => navigate(`/pdf-website/${project.id}`)} className="min-w-0 flex-1 text-left">
                   <p className="truncate text-sm font-medium text-zinc-900">{project.title}</p>
-                  <p className="text-xs text-zinc-500">{STATUS_TEXT[project.status] || project.status} · {new Date(project.updatedAt).toLocaleString()}</p>
+                  <p className="text-xs text-zinc-500">{STATUS_TEXT[project.status] || project.status} · {new Date(project.updatedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</p>
                 </button>
                 <button type="button" aria-label={`Delete ${project.title}`} onClick={() => setToDelete(project)} className="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-red-600"><Trash2 className="h-4 w-4" /></button>
               </li>
