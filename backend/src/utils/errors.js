@@ -137,6 +137,38 @@ class RepairExhaustedError extends AppError {
   }
 }
 
+/**
+ * The job's AI execution budget (calls, time, tokens or credits; see services/ai/executionBudget) is used up: no further model call is
+ * started. Permanent for this job, so no retry or fallback loop tries again, and never hidden behind a fallback site.
+ */
+class AIBudgetExhaustedError extends AppError {
+  constructor(message = 'The AI execution budget for this job is used up.', { reason = null, usage = null } = {}) {
+    super(message, 422);
+    this.code = 'AI_BUDGET_EXHAUSTED';
+    this.permanent = true;
+    this.reason = reason;
+    this.usage = usage;
+  }
+}
+
+/** A model setting (env) names something that is not a usable model id: never replaced silently by a default model. */
+class AIModelConfigError extends AppError {
+  constructor(message) {
+    super(message, 500);
+    this.code = 'AI_MODEL_CONFIG_INVALID';
+    this.permanent = true;
+  }
+}
+
+/** The exact files about to be saved did not pass the final validation (or were never validated): nothing is saved. */
+class FinalValidationError extends AppError {
+  constructor(message = 'The final version did not pass validation, so nothing was saved.', { code = 'FINAL_VALIDATION_FAILED', report = null } = {}) {
+    super(message, 422);
+    this.code = code;
+    this.report = report;
+  }
+}
+
 /** Errors that retrying cannot fix (bad key, no credits, unknown model) and that must never be hidden behind a fallback site. */
 function isPermanentProviderError(error) {
   return Boolean(error && (error.permanent === true || error instanceof OpenRouterAuthError || error instanceof OpenRouterCreditError || error instanceof OpenRouterModelError));
@@ -163,5 +195,8 @@ module.exports = {
   AIResponseValidationError,
   FileApplicationError,
   BuildValidationError,
-  RepairExhaustedError
+  RepairExhaustedError,
+  AIBudgetExhaustedError,
+  AIModelConfigError,
+  FinalValidationError
 };
