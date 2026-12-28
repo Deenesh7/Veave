@@ -26,7 +26,11 @@ const base64ByteLength = (content = '') => {
 };
 
 // Fields a client may never set through the generic update endpoint (ownership, concurrency and audit data).
-const PROTECTED_FIELDS = ['_id', 'userId', 'revision', 'lastEditedBy', 'createdAt', 'updatedAt', '__v'];
+const PROTECTED_FIELDS = ['_id', 'userId', 'revision', 'lastTransactionId', 'lastEditedBy', 'createdAt', 'updatedAt', '__v'];
+
+// What a client may say a file save was, for the project history (anything else is recorded as a manual save).
+const CLIENT_HISTORY_KINDS = new Set(['manual_save', 'visual_edit', 'file_create', 'file_delete', 'file_rename', 'asset_upload', 'asset_replace']);
+const MISSING_REVISION = 'Reload this project before saving: the save did not say which version it was based on.';
 
 const revisionFilter = (revision) => (revision === 0
   ? { $or: [{ revision: 0 }, { revision: { $exists: false } }] }
@@ -110,11 +114,10 @@ class ProjectService {
   }
 
   async _loadAll(userId) {
-    // A logged-in user's list is exactly their own projects (the same set billing counts); a guest only sees
-    // ownerless ones. It used to mix in everyone's ownerless projects, so the list and the usage numbers disagreed.
-    const query = userId
-      ? { userId, status: 'active' }
-      : { $or: [{ userId: null }, { userId: { $exists: false } }], status: 'active' };
+    // A logged-in user's list is exactly their own projects (the same set billing counts). A guest owns no projects (creating one
+    // needs an account), so a guest's list is empty: listing ownerless projects would hand anyone every legacy project.
+    if (!userId) return [];
+    const query = { userId, status: 'active' };
     // Dashboard listings only need file metadata for the count. Returning every
     // source body makes large generated projects stall unrelated API requests.
     const projects = await Project.find(query)
@@ -151,63 +154,57 @@ class ProjectService {
     return { ...project, access: accessInfo };
   }
 
-  async update(id, userId, data, { lite = false, baseRevision = null } = {}) {
+  async update(id, userId, data, { lite = false, baseRevision = null, idempotencyKey = null } = {}) {
     const ctx = await projectAccess.requireProjectAccess(id, userId, 'editor');
     // Extract versionLabel before persisting (it's not a Project field)
     const versionLabel = data.versionLabel;
     const persistData = { ...data };
-    delete persistData.versionLabel;
-    delete persistData.baseRevision;
-    delete persistData.origin;
+    for (const field of ['versionLabel', 'baseRevision', 'origin', 'historyKind', 'idempotencyKey', 'renames']) delete persistData[field];
     for (const field of PROTECTED_FIELDS) delete persistData[field];
     // Archiving / restoring changes the project's lifecycle: that needs project admin rights.
     if (persistData.status !== undefined && !ctx.canManage) delete persistData.status;
 
     const query = { _id: id };
     const expected = parseRevision(baseRevision ?? data.baseRevision);
-    // Collaborative projects must say which revision the edit is based on, so two people never silently overwrite each other.
-    if (await projectAccess.isShared(id)) {
-      if (expected === null) {
-        throw new AppError('Reload this shared project before saving: the save did not say which version it was based on.', 428);
-      }
-      Object.assign(query, revisionFilter(expected));
-    }
+    let project = null;
+    let filesWritten = false;
     if (Array.isArray(persistData.files)) {
-      persistData.files = await this.mergeUnchangedFiles({ _id: id }, persistData.files);
-      persistData.files = await dehydrateFiles(persistData.files);
+      // A file save always says which revision it was based on, on every project (a stale tab must never overwrite newer work), and is
+      // recorded in the project history together with any other field it sets.
+      if (expected === null) throw new AppError(MISSING_REVISION, 428);
+      const files = await this.mergeUnchangedFiles({ _id: id }, persistData.files);
+      delete persistData.files;
+      const kind = CLIENT_HISTORY_KINDS.has(data.historyKind) ? data.historyKind : 'manual_save';
+      const result = await require('../history/projectHistory').commitProjectChange({
+        projectId: id, userId, kind, label: versionLabel || '', source: 'project.update', baseRevision: expected, files, set: persistData,
+        renames: Array.isArray(data.renames) ? data.renames : [], idempotencyKey: idempotencyKey ?? data.idempotencyKey ?? null
+      });
+      filesWritten = !result.unchanged;
+      if (!result.unchanged || !Object.keys(persistData).length) project = result.project;
     }
-    if (userId) persistData.lastEditedBy = userId;
-    const project = await Project.findOneAndUpdate(
-      query,
-      { $set: persistData },
-      { new: true }
-    );
     if (!project) {
-      const current = await Project.findById(id).select('revision').lean();
-      if (!current) throw new NotFoundError('Project');
-      throw revisionConflict(current.revision || 0);
+      // A metadata change says which revision it is based on, like a file change (one rule for every write through this route): a stale
+      // tab can never overwrite a newer name, description or settings, on a private project either.
+      if (expected === null) throw new AppError(MISSING_REVISION, 428);
+      if (expected !== null) Object.assign(query, revisionFilter(expected));
+      if (userId) persistData.lastEditedBy = userId;
+      project = await Project.findOneAndUpdate(query, { $set: persistData }, { new: true });
+      if (!project) {
+        const current = await Project.findById(id).select('revision').lean();
+        if (!current) throw new NotFoundError('Project');
+        throw revisionConflict(current.revision || 0);
+      }
     }
-    if (Array.isArray(data.files)) require('../search/projectIndexHooks').invalidate(project._id); // manual save: cached symbols are stale
-
-    // If the update touched files, re-sync the relational store
-    if (Array.isArray(data.files)) {
+    if (filesWritten) {
+      require('../search/projectIndexHooks').invalidate(project._id); // manual save: cached symbols are stale
       await this._syncFiles(project, data.origin);
-
-      // Auto-create version snapshot when files change
-      try {
-        const versionCount = await ProjectVersion.countDocuments({ projectId: project._id });
-        const newVersion = new ProjectVersion({
-          projectId: project._id,
-          userId: userId || project.userId || null,
-          version: versionCount + 1,
-          label: versionLabel || `Auto-save v${versionCount + 1}`,
-          files: project.files,
-          dependencies: project.dependencies
-        });
-        await newVersion.save();
-      } catch (versionErr) {
-        // Version snapshot failures must never break project updates
-        logger.error(`Version snapshot failed for ${project._id}: ${versionErr.message}`);
+      // The transaction above is the history of this save. During a migration (HISTORY_MODE=dual) the legacy automatic snapshot is kept too.
+      if (require('../history/projectHistory').settings().mode === 'dual') {
+        try {
+          await require('../history/versionNumbers').createVersion({ projectId: project._id, userId: userId || project.userId || null, label: versionLabel, prefix: 'Auto-save', files: project.files, dependencies: project.dependencies });
+        } catch (versionErr) {
+          logger.error(`Version snapshot failed for ${project._id}: ${versionErr.message}`);
+        }
       }
     }
     const access = { level: ctx.level, canEdit: ctx.canEdit, canUseAi: ctx.canUseAi, canManage: ctx.canManage, isOwner: ctx.isOwner };
@@ -218,9 +215,11 @@ class ProjectService {
 
   /** Shared projects only accept a write that names the revision it was based on, and that revision must still be current. */
   async assertBaseRevision(id, baseRevision) {
-    if (!(await projectAccess.isShared(id))) return;
     const expected = parseRevision(baseRevision);
-    if (expected === null) throw new AppError('Reload this shared project before saving: the save did not say which version it was based on.', 428);
+    if (expected === null) {
+      if (!(await projectAccess.isShared(id))) return;
+      throw new AppError(MISSING_REVISION, 428);
+    }
     const current = await Project.findById(id).select('revision').lean();
     if (!current) throw new NotFoundError('Project');
     if ((current.revision || 0) !== expected) throw revisionConflict(current.revision || 0);
@@ -229,17 +228,7 @@ class ProjectService {
   async createManualVersion(id, userId, label) {
     const project = await this.getById(id, userId, { minLevel: 'editor' });
     const storedFiles = await dehydrateFiles(project.files);
-    const versionCount = await ProjectVersion.countDocuments({ projectId: project._id });
-    const newVersion = new ProjectVersion({
-      projectId: project._id,
-      userId: userId || project.userId || null,
-      version: versionCount + 1,
-      label: label || `Manual Snapshot v${versionCount + 1}`,
-      files: storedFiles,
-      dependencies: project.dependencies
-    });
-    await newVersion.save();
-    return newVersion;
+    return require('../history/versionNumbers').createVersion({ projectId: project._id, userId: userId || project.userId || null, label, prefix: 'Manual Snapshot', files: storedFiles, dependencies: project.dependencies });
   }
 
   async delete(id, userId) {
@@ -307,41 +296,28 @@ class ProjectService {
     };
   }
 
-  async updateFile(id, userId, path, content, { baseRevision = null } = {}) {
+  async updateFile(id, userId, path, content, { baseRevision = null, idempotencyKey = null, kind = null } = {}) {
     await projectAccess.requireProjectAccess(id, userId, 'editor');
     if (typeof path !== 'string' || !path.trim() || typeof content !== 'string') throw new ValidationError('A file path and string content are required.');
     // Plain object: only the file list and revision are needed, so no Mongoose document is built for the whole project.
-    const project = await Project.findById(id).select('files revision').lean();
+    const project = await Project.findById(id).select('files revision lastTransactionId').lean();
     if (!project) throw new NotFoundError('Project');
     const expected = parseRevision(baseRevision);
-    if (await projectAccess.isShared(id)) {
-      if (expected === null) throw new AppError('Reload this shared project before saving: the save did not say which version it was based on.', 428);
-      if (expected !== (project.revision || 0)) throw revisionConflict(project.revision || 0);
-    }
+    // Every file save names the revision it was based on (on every project), so a stale tab can never overwrite newer work.
+    if (expected === null) throw new AppError(MISSING_REVISION, 428);
+    if (expected !== (project.revision || 0)) throw revisionConflict(project.revision || 0);
     const language = this._detectLanguage(path);
     const files = project.files.map((f) => (typeof f.toObject === 'function' ? f.toObject() : f));
     const fileIndex = files.findIndex((f) => f.path === path);
     if (fileIndex > -1) files[fileIndex] = { ...files[fileIndex], content, blob: null, encoding: 'utf8' };
     else files.push({ path, content, language });
 
-    const stored = await dehydrateFiles(files);
-    // Compare-and-set on the revision we read: a concurrent writer makes this fail instead of being overwritten.
-    const saved = await Project.findOneAndUpdate(
-      { _id: id, ...revisionFilter(project.revision || 0) },
-      { $set: { files: stored, ...(userId ? { lastEditedBy: userId } : {}) } },
-      { new: true }
-    );
-    if (!saved) {
-      const current = await Project.findById(id).select('revision').lean();
-      throw revisionConflict(current?.revision || 0);
-    }
-
-    // Keep the relational store in sync
-    await ProjectFile.findOneAndUpdate(
-      { projectId: saved._id, path },
-      { $set: { content, blob: null, language, userId: saved.userId || null } },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    );
+    // Compare-and-set on the stated revision, recorded in the project history: a concurrent writer makes this fail instead of being overwritten.
+    const result = await require('../history/projectHistory').commitProjectChange({
+      projectId: id, userId, kind: kind || (fileIndex > -1 ? 'manual_save' : 'file_create'), label: `${fileIndex > -1 ? 'Edited' : 'Created'} ${path}`,
+      source: 'project.updateFile', baseRevision: expected, files, project, idempotencyKey
+    });
+    const saved = result.project;
 
     require('../search/projectIndexHooks').invalidate(saved._id); // manual save: cached symbols are stale
     saved.files = await hydrateFiles(saved.files);

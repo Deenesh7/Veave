@@ -20,6 +20,7 @@ export function EditorToolbar({
   onPublish,
   onUndo,
   onRedo,
+  history = null,
   isSaving = false,
   codeSave = null
 }) {
@@ -119,7 +120,7 @@ export function EditorToolbar({
       <div className="flex items-center gap-2 shrink-0">
         {activeMode === 'editor' && (
           <>
-            <UndoRedoControls onUndo={onUndo} onRedo={onRedo} />
+            <UndoRedoControls onUndo={onUndo} onRedo={onRedo} canUndo={Boolean(history?.canUndo)} canRedo={Boolean(history?.canRedo)} busy={Boolean(history?.busy) || isSaving} undoTitle={history?.undoTitle} redoTitle={history?.redoTitle} />
             <SaveButton onSave={onSave} isSaving={isSaving} />
           </>
         )}

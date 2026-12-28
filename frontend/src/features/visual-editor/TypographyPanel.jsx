@@ -77,8 +77,10 @@ export function TypographyPanel({ onApplyStyle, onApplyText }) {
 
   const handleTextChange = (e) => {
     const val = e.target.value;
-    updateElementText(val);
+    // One change, one history entry: the editor's handler records it (recording it here too made one Undo a no-op and let the
+    // "undone" change be saved).
     if (onApplyText) onApplyText(val);
+    else updateElementText(val);
   };
 
   const handleFontChange = (e) => {

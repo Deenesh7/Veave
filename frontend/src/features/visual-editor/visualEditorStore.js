@@ -1,6 +1,17 @@
 import { create } from 'zustand';
 import { EMPTY_REGISTRY, indexRegistry, reconcileRegistry, findNodeForElement } from './componentRegistry';
 
+/**
+ * What identifies the selected element in the source (the preview's identity), kept with each direct edit so the server can place the
+ * edit on exactly that element (POST /projects/:id/visual-edits) instead of the first matching text in the project.
+ */
+export const selectionSnapshot = (element) => (element ? {
+  tagName: element.tagName, text: element.text, className: element.className, elementId: element.elementId,
+  sourceFile: element.sourceFile, sourceLine: element.sourceLine, sourceColumn: element.sourceColumn, sourceExact: Boolean(element.sourceExact),
+  pageId: element.pageId, sectionId: element.sectionId, route: element.route,
+  componentPath: Array.isArray(element.componentPath) ? element.componentPath.map((part) => ({ id: part?.id, name: part?.name, filePath: part?.filePath })) : undefined
+} : null);
+
 export const useVisualEditorStore = create((set, get) => ({
   // Active selected element inside the preview canvas
   selectedElement: null,
@@ -152,6 +163,7 @@ export const useVisualEditorStore = create((set, get) => ({
       selector: selectedElement.selector,
       sourceFile: selectedElement.sourceExact ? selectedElement.sourceFile : undefined,
       componentId: selectedElement.componentId || undefined,
+      selection: selectionSnapshot(selectedElement),
       prevVal: prevText,
       newVal: newText,
       timestamp: Date.now(),
@@ -185,6 +197,7 @@ export const useVisualEditorStore = create((set, get) => ({
       selector: selectedElement.selector,
       sourceFile: selectedElement.sourceFile,
       sourceLine: selectedElement.sourceLine,
+      selection: selectionSnapshot(selectedElement),
       attribute: attr,
       prevVal,
       newVal: value,
@@ -285,4 +298,14 @@ export const useVisualEditorStore = create((set, get) => ({
 
   setSaveStatus: (status) => set({ saveStatus: status, isDirty: status !== 'saved' }),
   resetDirty: () => set({ isDirty: false, saveStatus: 'saved' }),
+  // After a save (its changes are now in the project's own history) or when another project opens: the unsaved-change history starts empty.
+  resetHistory: () => set({ history: [], historyIndex: -1, isDirty: false }),
+  // After a save that wrote the first `count` entries: only those leave the unsaved history. A change made while the save was on its way
+  // stays (still unsaved, so still dirty); local undo / redo are blocked during a save, so the saved entries are still the first ones.
+  consumeSaved: (count) => {
+    const { history, historyIndex } = get();
+    const rest = history.slice(count);
+    const index = Math.max(-1, historyIndex - count);
+    set({ history: rest, historyIndex: index, isDirty: index >= 0, ...(index >= 0 ? { saveStatus: 'idle' } : {}) });
+  },
 }));

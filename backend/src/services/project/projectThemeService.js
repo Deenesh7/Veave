@@ -47,27 +47,32 @@ function compute(project, themeInput) {
   const css = filesOf(project);
   const { template } = baseOf(css.content);
   const { theme, adjusted } = themes.normalize(themeInput, template);
-  const wanted = project.files.filter((file) => file.path === CSS || file.path === HTML);
+  // Plain files: spreading a stored (Mongoose) file drops its fields, which left the themed files without a path, so nothing was saved.
+  const wanted = project.files.filter((file) => file.path === CSS || file.path === HTML).map((file) => ({ path: file.path, content: file.content, language: file.language }));
   const next = themes.applyTheme(wanted, theme, template);
   return { files: next.map((file) => ({ path: file.path, content: file.content })), adjusted, theme };
 }
 
-/** Preview: the changed files, nothing saved. Save: written as normal file saves (access and revision checks included). */
-async function apply(id, userId, themeInput, { save = false } = {}) {
+/**
+ * Preview: the changed files, nothing saved. Save: src/index.css and index.html are written together as ONE write and one history
+ * transaction (access and revision checks included), so a failure can never leave one file themed and the other not.
+ */
+async function apply(id, userId, themeInput, { save = false, baseRevision = null, idempotencyKey = null } = {}) {
   const project = await projectService.getById(id, userId, { minLevel: save ? 'editor' : 'viewer' });
   const result = compute(project, themeInput);
   // The owner asked for this theme, so it is applied; a lasting rule it touches is reported next to the result.
   const memoryNotices = await require('../context/projectMemoryStage').advise({ projectId: id, before: project.files.filter((file) => result.files.some((item) => item.path === file.path)), after: result.files, action: 'this theme change' });
   result.memoryNotices = memoryNotices;
   if (!save) return result;
-  let revision = null;
-  for (const file of result.files) {
-    const original = project.files.find((item) => item.path === file.path);
-    if (original && original.content === file.content) continue;
-    const saved = await projectService.updateFile(id, userId, file.path, file.content, { baseRevision: revision });
-    revision = saved.revision;
-  }
-  return { ...result, revision };
+  const changed = new Map(result.files.filter((file) => project.files.find((item) => item.path === file.path)?.content !== file.content).map((file) => [file.path, file.content]));
+  if (!changed.size) return { ...result, revision: project.revision ?? 0 };
+  // The revision the theme was computed from (or the one the client stated, which must still be current).
+  const base = baseRevision === null || baseRevision === undefined || baseRevision === '' ? (project.revision ?? 0) : Number(baseRevision);
+  const files = project.files.map((file) => (changed.has(file.path) ? { path: file.path, content: changed.get(file.path), language: file.language, encoding: 'utf8' } : file));
+  const written = await require('../history/projectHistory').commitProjectChange({
+    projectId: id, userId, kind: 'theme', label: 'Changed the theme', source: 'project.theme', baseRevision: base, files, idempotencyKey
+  });
+  return { ...result, revision: written.project?.revision ?? written.revision };
 }
 
 module.exports = { describe, compute, apply };

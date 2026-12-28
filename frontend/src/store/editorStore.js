@@ -9,8 +9,6 @@ export const useEditorStore = create((set, get) => ({
   consoleOutput: [],
   showConsole: false,
   showFileExplorer: true,
-  history: [],
-  historyIndex: -1,
 
   setActiveFile: (path) => {
     const state = get();
@@ -74,26 +72,7 @@ export const useEditorStore = create((set, get) => ({
   toggleConsole: () => set((s) => ({ showConsole: !s.showConsole })),
   toggleFileExplorer: () => set((s) => ({ showFileExplorer: !s.showFileExplorer })),
 
-  undo: () => {
-    const { history, historyIndex } = get();
-    if (historyIndex > 0) {
-      set({ historyIndex: historyIndex - 1 });
-    }
-  },
-
-  redo: () => {
-    const { history, historyIndex } = get();
-    if (historyIndex < history.length - 1) {
-      set({ historyIndex: historyIndex + 1 });
-    }
-  },
-
-  pushHistory: (snapshot) => {
-    set((state) => {
-      const history = [...state.history.slice(0, state.historyIndex + 1), snapshot];
-      return { history, historyIndex: history.length - 1 };
-    });
-  },
+  // Undo / Redo are not kept here: the editor uses the project's saved history on the server (features/editor/historyActions.js).
 
   resetEditor: () =>
     set({
@@ -105,7 +84,5 @@ export const useEditorStore = create((set, get) => ({
       consoleOutput: [],
       showConsole: false,
       showFileExplorer: true,
-      history: [],
-      historyIndex: -1,
     }),
 }));

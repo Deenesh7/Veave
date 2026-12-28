@@ -26,7 +26,8 @@ export function noteRevisionsFromResponseBody(body) {
 }
 
 // Which write requests must carry the revision they were based on.
-const WRITE_URL = /^\/?(?:projects\/([a-f0-9]{24})(?:\/files)?|history\/projects\/([a-f0-9]{24})\/history)\/?$/i;
+// (a version restore too: restoring over a project changed since must be refused, not applied over the newer work)
+const WRITE_URL = /^\/?(?:projects\/([a-f0-9]{24})(?:\/files)?|history\/projects\/([a-f0-9]{24})\/(?:history|restore\/[a-f0-9]{24}))\/?$/i;
 
 export function projectIdForRevisionedWrite(method, url) {
   const m = String(method || '').toLowerCase();

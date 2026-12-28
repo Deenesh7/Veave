@@ -21,6 +21,8 @@ import { Separator } from '../../components/ui/Separator';
 import { VersionHistory } from './VersionHistory';
 import { useEditorStore } from '../../store/editorStore';
 import { useProjectStore } from '../../store/projectStore';
+import { useGenerationJobStore } from '../../store/generationJobStore';
+import { historyAvailability, runHistoryStep } from './historyActions';
 import { useUIStore } from '../../store/uiStore';
 import { projectService } from '../../services/projectService';
 import { cn } from '../../utils/helpers';
@@ -29,7 +31,22 @@ export function EditorToolbar() {
   const goBack = useSmartBack('/dashboard');
   const [historyOpen, setHistoryOpen] = useState(false);
   const currentProject = useProjectStore((s) => s.currentProject);
-  const { viewMode, setViewMode, previewSize, setPreviewSize, history, historyIndex, undo, redo } = useEditorStore();
+  const { viewMode, setViewMode, previewSize, setPreviewSize } = useEditorStore();
+  // Undo / Redo move through the project's saved edit history on the server (see historyActions.js).
+  const jobState = useGenerationJobStore();
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyError, setHistoryError] = useState(null);
+  const { canUndo, canRedo } = historyAvailability(jobState, { busy: historyBusy });
+  const stepHistory = async (direction) => {
+    setHistoryBusy(true);
+    setHistoryError(null);
+    try {
+      const outcome = await runHistoryStep(direction, { projectId: currentProject?._id });
+      if (!outcome.ok) setHistoryError(outcome.error);
+    } finally {
+      setHistoryBusy(false);
+    }
+  };
   const { agentPanelOpen, toggleAgentPanel } = useUIStore();
 
   const handleExport = async () => {
@@ -113,11 +130,12 @@ export function EditorToolbar() {
         
         <div className="flex items-center gap-1">
           <Tooltip content="Undo">
-            <Button variant="ghost" size="icon" className="h-7 w-7 text-zinc-400" disabled={historyIndex <= 0} onClick={undo} icon={Undo2} />
+            <Button variant="ghost" size="icon" className="h-7 w-7 text-zinc-400" disabled={!canUndo} onClick={() => stepHistory('undo')} icon={Undo2} aria-label="Undo" />
           </Tooltip>
           <Tooltip content="Redo">
-            <Button variant="ghost" size="icon" className="h-7 w-7 text-zinc-400" disabled={historyIndex >= history.length - 1} onClick={redo} icon={Redo2} />
+            <Button variant="ghost" size="icon" className="h-7 w-7 text-zinc-400" disabled={!canRedo} onClick={() => stepHistory('redo')} icon={Redo2} aria-label="Redo" />
           </Tooltip>
+          {historyError ? <span role="alert" className="max-w-[260px] truncate text-xs text-red-600" title={historyError}>{historyError}</span> : null}
         </div>
 
         <Separator orientation="vertical" className="h-5 mx-1" />

@@ -12,7 +12,11 @@ import { ScreensMode } from './ScreensMode';
 import { CodeWorkspace } from '../code-workspace/CodeWorkspace';
 import { ShareModal } from '../share/ShareModal';
 import { projectService } from '../../services/projectService';
+import { getKnownRevision } from '../../utils/projectRevisions';
 import { useProjectStore } from '../../store/projectStore';
+import { useProjectHistoryStore, describeConflicts } from '../../store/projectHistoryStore';
+import { useGenerationJobStore } from '../../store/generationJobStore';
+import { applyStyleOverrides, applyDeletes, styleEditsOf } from './visualSaveOps';
 
 function getFilesFingerprint(files) {
   return JSON.stringify(
@@ -59,6 +63,8 @@ export function VisualEditor({ project, onBack }) {
 
   const [isBuilding, setIsBuilding] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  // Why changes of the last save were not written (the element moved or is ambiguous, or the project changed meanwhile).
+  const [saveProblems, setSaveProblems] = useState([]);
   // Code mode: the embedded code workspace reports whether it has unsaved edits and exposes a save function.
   const [codeStatus, setCodeStatus] = useState({ isDirty: false, isSaving: false });
   const [codeSavedOnce, setCodeSavedOnce] = useState(false);
@@ -105,11 +111,16 @@ export function VisualEditor({ project, onBack }) {
     return () => window.removeEventListener('popstate', syncFromUrl);
   }, [setActiveMode]);
 
-  // Track pending text and style modifications to persist to files
-  const pendingEditsRef = useRef([]);
+  // The unsaved changes are the editor store's history (up to its undo position): one record, so an undone change is never saved.
   const handleSaveRef = useRef(null);
   const autoSaveTimerRef = useRef(null);
   const deferredPreviewBuildRef = useRef(false);
+  // The project the preview was built for, and whether the files changed under the editor (a saved-history undo / redo): then the
+  // preview is rebuilt from the files, since the live frame only holds the editor's own edits.
+  const previewProjectRef = useRef(null);
+  const rebuildPreviewRef = useRef(false);
+  const openIdForPreviewRef = useRef(null);
+  openIdForPreviewRef.current = activeProject?._id || null;
 
   // Edits are NOT saved on a timer: the change stays "unsaved" until the user clicks Save (or presses Ctrl+S). It is
   // still saved when they leave the editor or switch mode, so nothing is lost. Kept as a hook point for the edit handlers.
@@ -142,7 +153,11 @@ export function VisualEditor({ project, onBack }) {
 
     // Visual edits are already applied to the live iframe. Replacing srcDoc here
     // would reset the whole site, including its route, scroll, and selected element.
-    if (activeMode === 'editor' && previewHtml) {
+    const otherProject = previewProjectRef.current !== openIdForPreviewRef.current;
+    previewProjectRef.current = openIdForPreviewRef.current;
+    const forced = rebuildPreviewRef.current || otherProject;
+    rebuildPreviewRef.current = false;
+    if (activeMode === 'editor' && previewHtml && !forced) {
       deferredPreviewBuildRef.current = true;
       setIsBuilding(false);
       return;
@@ -194,12 +209,6 @@ export function VisualEditor({ project, onBack }) {
       property,
       value,
     });
-    pendingEditsRef.current.push({
-      type: 'style',
-      selector: selectedElement?.selector,
-      property,
-      value,
-    });
     useVisualEditorStore.getState().updateElementStyle(property, value);
     triggerVisualAutoSave();
   };
@@ -210,36 +219,17 @@ export function VisualEditor({ project, onBack }) {
       elementId: selectedElement?.elementId,
       text: newText,
     });
-    if (selectedElement?.text) {
-      pendingEditsRef.current.push({
-        type: 'text',
-        oldText: selectedElement.text,
-        newText,
-        sourceFile: selectedElement.sourceExact ? selectedElement.sourceFile : undefined,
-      });
-    }
     useVisualEditorStore.getState().updateElementText(newText);
     triggerVisualAutoSave();
   };
 
   const handleApplyAttribute = (attr, value) => {
-    const oldVal = selectedElement?.attributes?.[attr] || '';
     postToIframe({
       type: 'apply-visual-attribute',
       elementId: selectedElement?.elementId,
       attr,
       value,
     });
-    if (oldVal && oldVal !== value) {
-      pendingEditsRef.current.push({
-        type: 'attribute',
-        attr,
-        oldVal,
-        newVal: value,
-        sourceFile: selectedElement?.sourceFile,
-        sourceLine: selectedElement?.sourceLine,
-      });
-    }
     useVisualEditorStore.getState().updateElementAttribute(attr, value);
     triggerVisualAutoSave();
   };
@@ -257,6 +247,8 @@ export function VisualEditor({ project, onBack }) {
         tag: selectedElement.tagName,
         text: selectedElement.text,
         selector: selectedElement.selector,
+        // Where the element is in the code, so its deletion is written there and nowhere else.
+        sourceFile: selectedElement.sourceExact ? selectedElement.sourceFile : undefined,
       });
       setSelectedElement(null);
       triggerVisualAutoSave();
@@ -368,21 +360,86 @@ export function VisualEditor({ project, onBack }) {
     }
   }, [postToIframe, selectedElement, setSelectedElement]);
 
+  // One undo / redo for the whole editor: an unsaved visual change is stepped first (in the preview); with none left, the step goes to the
+  // project's saved history (the same unified history every other undo uses). Nothing happens while a save or a step is on its way, and
+  // a saved change is not undone while an AI change runs or while unsaved changes are waiting (they would be lost or misplaced).
+  const projectHistoryStep = useProjectHistoryStore((state) => state.step);
+  const projectHistoryBusy = useProjectHistoryStore((state) => state.busy);
+  const projectHistoryStatus = useProjectHistoryStore((state) => state.status);
+  const projectHistoryRefresh = useProjectHistoryStore((state) => state.refresh);
+  const jobRunning = useGenerationJobStore((state) => state.isGenerating);
+  const localCanUndo = useVisualEditorStore((state) => state.historyIndex >= 0);
+  const localCanRedo = useVisualEditorStore((state) => state.historyIndex < state.history.length - 1);
+  const isSavingRef = useRef(false);
+  const runProjectStep = useCallback(async (direction) => {
+    const id = activeProject?._id;
+    if (!id) return;
+    // Known to have nothing to step (the shortcut works even when the button is unavailable): nothing is sent.
+    const known = useProjectHistoryStore.getState();
+    if (known.projectId === id && known.status && !known.status[direction === 'undo' ? 'canUndo' : 'canRedo'] && !jobRunning) return;
+    const res = await projectHistoryStep(id, direction, { blockedReason: jobRunning ? 'An AI change is running. Wait for it to finish before undoing or redoing saved changes.' : null });
+    if (res.skipped) return;
+    if (res.ok && res.project) {
+      useVisualEditorStore.getState().resetHistory();
+      useVisualEditorStore.getState().setSelectedElement?.(null);
+      rebuildPreviewRef.current = true; // the files changed under the editor: the preview shows them, not the frame's old state
+      setCurrentProject?.(res.project);
+      setSaveProblems([]);
+      return;
+    }
+    const where = res.code === 'HISTORY_CONFLICT' ? describeConflicts(res.details) : '';
+    setSaveProblems([`${res.message}${where ? ` (${where})` : ''}`]);
+  }, [activeProject?._id, projectHistoryStep, jobRunning, setCurrentProject]);
+
   const handleUndoTrigger = useCallback(() => {
-    const action = useVisualEditorStore.getState().undo();
-    if (action) handleUndo(action);
-    triggerVisualAutoSave();
-  }, [handleUndo, triggerVisualAutoSave]);
+    if (isSavingRef.current || useProjectHistoryStore.getState().busy) return;
+    const store = useVisualEditorStore.getState();
+    if (store.historyIndex >= 0) {
+      const action = store.undo();
+      if (action) handleUndo(action);
+      triggerVisualAutoSave();
+      return;
+    }
+    if (store.history.length) store.resetHistory(); // only undone changes were left: nothing unsaved
+    runProjectStep('undo');
+  }, [handleUndo, triggerVisualAutoSave, runProjectStep]);
 
   const handleRedoTrigger = useCallback(() => {
-    const action = useVisualEditorStore.getState().redo();
-    if (action) handleRedo(action);
-    triggerVisualAutoSave();
-  }, [handleRedo, triggerVisualAutoSave]);
+    if (isSavingRef.current || useProjectHistoryStore.getState().busy) return;
+    const store = useVisualEditorStore.getState();
+    if (store.historyIndex < store.history.length - 1) {
+      const action = store.redo();
+      if (action) handleRedo(action);
+      triggerVisualAutoSave();
+      return;
+    }
+    if (store.historyIndex >= 0) {
+      setSaveProblems(['Save your changes first: a saved change cannot be redone while unsaved changes are waiting.']);
+      return;
+    }
+    runProjectStep('redo');
+  }, [handleRedo, triggerVisualAutoSave, runProjectStep]);
+
+  // The history follows the open project: another project starts with an empty unsaved history and its own saved history.
+  useEffect(() => {
+    useVisualEditorStore.getState().resetHistory();
+    if (activeProject?._id) projectHistoryRefresh(activeProject._id);
+  }, [activeProject?._id, projectHistoryRefresh]);
+  useEffect(() => {
+    if (activeProject?._id) projectHistoryRefresh(activeProject._id);
+  }, [activeProject?.revision, activeProject?._id, projectHistoryRefresh]);
+  const toolbarHistory = {
+    canUndo: localCanUndo || Boolean(projectHistoryStatus?.canUndo && !jobRunning),
+    canRedo: localCanRedo || Boolean(!localCanUndo && projectHistoryStatus?.canRedo && !jobRunning),
+    busy: projectHistoryBusy,
+    undoTitle: localCanUndo ? 'Undo (Ctrl + Z)' : projectHistoryStatus?.undo?.label ? `Undo saved change: ${projectHistoryStatus.undo.label}` : '',
+    redoTitle: localCanRedo ? 'Redo (Ctrl + Shift + Z)' : projectHistoryStatus?.redo?.label ? `Redo saved change: ${projectHistoryStatus.redo.label}` : '',
+  };
 
   // Persist visual changes directly to backend database (MongoDB Project & ProjectFile)
   const handleSave = useCallback(async () => {
-    if (!activeProject?._id) return;
+    if (!activeProject?._id || isSavingRef.current) return;
+    isSavingRef.current = true;
     setIsSaving(true);
     setSaveStatus('saving');
 
@@ -394,64 +451,12 @@ export function VisualEditor({ project, onBack }) {
       const { history, historyIndex } = useVisualEditorStore.getState();
       const activeHistory = history.slice(0, historyIndex + 1);
 
-      // 1. Group style edits by selector and append to index.css
-      const styleEditsBySelector = {};
-      activeHistory.forEach((action) => {
-        if (action.type === 'style' && action.selector && action.property && action.newVal !== undefined) {
-          if (!styleEditsBySelector[action.selector]) {
-            styleEditsBySelector[action.selector] = {};
-          }
-          const kebab = action.property.replace(/([A-Z])/g, '-$1').toLowerCase();
-          styleEditsBySelector[action.selector][kebab] = action.newVal;
-        }
-      });
-      pendingEditsRef.current.forEach((edit) => {
-        if (edit.type === 'style' && edit.selector && edit.property && edit.value !== undefined) {
-          if (!styleEditsBySelector[edit.selector]) {
-            styleEditsBySelector[edit.selector] = {};
-          }
-          const kebab = edit.property.replace(/([A-Z])/g, '-$1').toLowerCase();
-          styleEditsBySelector[edit.selector][kebab] = edit.value;
-        }
-      });
-
-      const selectorKeys = Object.keys(styleEditsBySelector);
-      if (selectorKeys.length > 0) {
-        let cssRules = '/* [VEAVE Visual Editor Overrides] */\n';
-        selectorKeys.forEach((sel) => {
-          cssRules += `${sel} {\n`;
-          Object.entries(styleEditsBySelector[sel]).forEach(([prop, val]) => {
-            cssRules += `  ${prop}: ${val} !important;\n`;
-          });
-          cssRules += '}\n';
-        });
-
-        const overrideHeader = '/* [VEAVE Visual Editor Overrides] */';
-        let foundCss = false;
-        updatedFiles = updatedFiles.map((f) => {
-          if (f.path.endsWith('index.css') || f.path.endsWith('App.css')) {
-            foundCss = true;
-            const originalWithoutOverrides = (f.content || '').split(overrideHeader)[0].trimEnd();
-            return {
-              ...f,
-              content: originalWithoutOverrides ? `${originalWithoutOverrides}\n\n${cssRules}` : cssRules
-            };
-          }
-          return f;
-        });
-        if (!foundCss) {
-          updatedFiles.push({
-            path: 'src/index.css',
-            content: cssRules
-          });
-        }
-      }
+      const problems = [];
+      // 1. Style edits go into the stylesheet's managed override block (earlier overrides kept, CSS around the block untouched).
+      updatedFiles = applyStyleOverrides(updatedFiles, styleEditsOf(activeHistory));
 
       // 2. Insert badges near their target elements in source files
-      const allBadgeEdits = [
-        ...activeHistory.filter(a => a.type === 'badge'),
-        ...pendingEditsRef.current.filter(p => p.type === 'badge')
-      ];
+      const allBadgeEdits = activeHistory.filter(a => a.type === 'badge');
       allBadgeEdits.forEach((edit) => {
         if (edit.text) {
           const colorClasses = {
@@ -478,11 +483,36 @@ export function VisualEditor({ project, onBack }) {
       });
 
       // 3. Apply text replacements or deletions to the source files
-      const allTextEdits = [
-        ...activeHistory.filter(a => a.type === 'text'),
-        ...pendingEditsRef.current.filter(p => p.type === 'text')
-      ];
-      allTextEdits.forEach((edit) => {
+      const allTextEdits = activeHistory.filter(a => a.type === 'text');
+      const allAttrEdits = activeHistory.filter(a => a.type === 'attribute');
+      // Edits that carry their element's selection are placed by the server on exactly that element (syntax-aware, nothing else in the
+      // file changes); an edit it cannot place (moved, ambiguous, worked out by code) is left out and reported, never written somewhere
+      // else. Only older history entries without a selection keep the text-replacement path below.
+      const exact = (edit) => Boolean(edit.selection && typeof edit.selection === 'object');
+      const placed = [
+        ...allTextEdits.filter(exact).map((edit) => ({ type: 'text', selection: edit.selection, oldValue: edit.prevVal ?? edit.oldText, newValue: edit.newVal ?? edit.newText })),
+        ...allAttrEdits.filter(exact).map((edit) => ({ type: 'attribute', selection: edit.selection, attribute: edit.attribute || edit.attr, oldValue: edit.prevVal ?? edit.oldVal, newValue: edit.newVal }))
+      ].filter((edit) => edit.oldValue !== edit.newValue);
+      if (placed.length) {
+        const sourceFiles = updatedFiles.filter((f) => f && f.encoding !== 'base64' && /\.(?:jsx?|tsx?)$/i.test(f.path || ''));
+        const response = await projectService.resolveVisualEdits(activeProject._id, {
+          files: sourceFiles.map(({ path, content }) => ({ path, content })),
+          edits: placed,
+          baseRevision: getKnownRevision(activeProject._id) ?? activeProject.revision ?? undefined
+        });
+        const result = response.data?.data || { files: [], results: [] };
+        const refused = (result.results || []).filter((item) => item.status === 'refused');
+        problems.push(...new Set(refused.map((item) => item.reason || 'A change could not be placed in the source.')));
+        if (result.conflict) {
+          // The project was saved elsewhere since the editor loaded it: saving this copy would overwrite that work.
+          setSaveProblems(problems);
+          setSaveStatus('idle');
+          return;
+        }
+        const byPath = new Map((result.files || []).map((f) => [f.path, f.content]));
+        updatedFiles = updatedFiles.map((f) => (byPath.has(f.path) ? { ...f, content: byPath.get(f.path) } : f));
+      }
+      allTextEdits.filter((edit) => !exact(edit)).forEach((edit) => {
         const oldT = edit.prevVal || edit.oldText;
         const newT = edit.newVal || edit.newText;
         if (oldT && newT && oldT !== newT) {
@@ -503,30 +533,12 @@ export function VisualEditor({ project, onBack }) {
         }
       });
 
-      const allDeleteEdits = [
-        ...activeHistory.filter(a => a.type === 'delete'),
-        ...pendingEditsRef.current.filter(p => p.type === 'delete')
-      ];
-      allDeleteEdits.forEach((edit) => {
-        const textToRemove = (edit.text || '').trim();
-        if (textToRemove && textToRemove.length > 1) {
-          updatedFiles = updatedFiles.map((f) => {
-            if (f.content && f.content.includes(textToRemove)) {
-              const lines = f.content.split('\n');
-              const filtered = lines.filter(l => !l.includes(textToRemove));
-              return { ...f, content: filtered.join('\n') };
-            }
-            return f;
-          });
-        }
-      });
+      // Each deletion is written in exactly one line of one file (the element's own file when known); one that cannot be told apart is
+      // reported, never guessed across files.
+      updatedFiles = applyDeletes(updatedFiles, activeHistory.filter((action) => action.type === 'delete'), problems);
 
-      // 4. Apply attribute changes (e.g. image src, button href, alt) to project files
-      const allAttrEdits = [
-        ...activeHistory.filter(a => a.type === 'attribute'),
-        ...pendingEditsRef.current.filter(p => p.type === 'attribute')
-      ];
-      allAttrEdits.forEach((edit) => {
+      // 4. Apply attribute changes (e.g. image src, button href, alt) to project files (those not placed exactly above)
+      allAttrEdits.filter((edit) => !exact(edit)).forEach((edit) => {
         const oldV = edit.oldVal || edit.prevVal;
         const newV = edit.newVal;
         if (oldV && newV && oldV !== newV) {
@@ -543,31 +555,37 @@ export function VisualEditor({ project, onBack }) {
 
       // Persist directly to backend database (auto-creates a version snapshot)
       if (updateProject) {
-        await updateProject(activeProject._id, { files: updatedFiles, versionLabel: 'Visual Editor Auto-save' });
+        await updateProject(activeProject._id, { files: updatedFiles, versionLabel: 'Visual editor change', historyKind: 'visual_edit' });
       } else {
-        await projectService.updateProject(activeProject._id, { files: updatedFiles, versionLabel: 'Visual Editor Auto-save' });
+        await projectService.updateProject(activeProject._id, { files: updatedFiles, versionLabel: 'Visual editor change', historyKind: 'visual_edit' });
         if (setCurrentProject) {
           setCurrentProject({ ...activeProject, files: updatedFiles });
         }
       }
 
       setSaveStatus('saved');
-      pendingEditsRef.current = [];
-      resetDirty();
+      setSaveProblems(problems);
+      // The saved changes are now in the project's history (undone from there) and leave the unsaved history; a change made while this
+      // save was on its way is not part of it and stays unsaved (it used to be dropped here).
+      useVisualEditorStore.getState().consumeSaved(activeHistory.length);
+      if (!useVisualEditorStore.getState().isDirty) resetDirty();
+      projectHistoryRefresh(activeProject._id);
     } catch (err) {
       console.error('Failed to save visual edits to database:', err);
+      setSaveProblems([err?.response?.data?.error?.message || err?.response?.data?.message || 'The changes could not be saved. Try again.']);
       setSaveStatus('idle');
     } finally {
+      isSavingRef.current = false;
       setIsSaving(false);
     }
-  }, [activeProject, currentProject, files, updateProject, setCurrentProject, setSaveStatus, resetDirty]);
+  }, [activeProject, currentProject, files, updateProject, setCurrentProject, setSaveStatus, resetDirty, projectHistoryRefresh]);
 
   handleSaveRef.current = handleSave;
 
   // Save whatever is pending, in whichever mode the user is in: Visual Edit changes, or edited code files.
   flushUnsavedRef.current = async () => {
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
-    const visualDirty = useVisualEditorStore.getState().isDirty || pendingEditsRef.current.length > 0;
+    const visualDirty = useVisualEditorStore.getState().isDirty;
     if (visualDirty && handleSaveRef.current) await handleSaveRef.current();
     await codeSaveRef.current?.save();
   };
@@ -575,7 +593,7 @@ export function VisualEditor({ project, onBack }) {
   // Closing the tab or reloading: start a save right away and let the browser ask before leaving while changes are unsaved.
   useEffect(() => {
     const onBeforeUnload = (e) => {
-      const visualDirty = useVisualEditorStore.getState().isDirty || pendingEditsRef.current.length > 0;
+      const visualDirty = useVisualEditorStore.getState().isDirty;
       if (!visualDirty && !codeDirtyRef.current) return;
       flushUnsavedRef.current().catch(() => {});
       e.preventDefault();
@@ -585,14 +603,18 @@ export function VisualEditor({ project, onBack }) {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, []);
 
-  // Automatically flush any unsaved visual edits when leaving Visual mode or unmounting
+  // Automatically flush any unsaved visual edits when leaving Visual mode or unmounting. When the open project itself changed, the
+  // waiting edits belong to the previous project: they are never saved into the newly opened one.
+  const openProjectIdRef = useRef(activeProject?._id || null);
+  openProjectIdRef.current = activeProject?._id || null;
   useEffect(() => {
+    const projectAtStart = activeProject?._id || null;
     return () => {
       if (autoSaveTimerRef.current) {
         clearTimeout(autoSaveTimerRef.current);
       }
       const { isDirty: dirtyNow } = useVisualEditorStore.getState();
-      if ((dirtyNow || pendingEditsRef.current.length > 0) && activeProject?._id) {
+      if (dirtyNow && projectAtStart && projectAtStart === openProjectIdRef.current) {
         if (handleSaveRef.current) {
           handleSaveRef.current();
         }
@@ -643,9 +665,22 @@ export function VisualEditor({ project, onBack }) {
         onPublish={handlePublish}
         onUndo={handleUndoTrigger}
         onRedo={handleRedoTrigger}
+        history={toolbarHistory}
         isSaving={isSaving}
         codeSave={{ isDirty: codeStatus.isDirty, isSaving: codeStatus.isSaving, saved: codeSavedOnce, onSave: handleSaveCode }}
       />
+
+      {saveProblems.length > 0 && (
+        <div role="alert" data-testid="visual-save-problems" className="mx-4 mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex items-start gap-3">
+          <div className="flex-1">
+            <p className="font-semibold">{saveProblems.length === 1 ? 'A change was not saved' : `${saveProblems.length} changes were not saved`}</p>
+            <ul className="mt-1 list-disc pl-4 space-y-0.5">
+              {saveProblems.map((reason) => <li key={reason}>{reason}</li>)}
+            </ul>
+          </div>
+          <button type="button" className="font-semibold underline" onClick={() => setSaveProblems([])}>Dismiss</button>
+        </div>
+      )}
 
       {/* 2. Middle Content Workspace Area */}
       <div className="flex-1 flex overflow-hidden min-h-0 relative">
