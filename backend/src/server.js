@@ -3,12 +3,34 @@ process.env.NODE_NO_WARNINGS = '1';
 process.emitWarning = () => {};
 Object.defineProperty(globalThis, 'localStorage', { value: undefined, configurable: true, writable: true });
 require('./config/loadEnv');
+// The AI settings (models, budget limits, tuning values) are checked before anything starts: a missing or invalid one stops the server
+// with a message that names it, instead of a job failing later or a default nobody configured being used.
+let aiSettings;
+try { aiSettings = require('./config/aiConfig').validateAtStartup(); } catch (error) {
+  console.error(`Refusing to start: ${error.message}`);
+  process.exit(1);
+}
+// Billing and spend limits (WP3): production refuses to start without its platform spend limits (AI_PLATFORM_DAILY_USD,
+// AI_PLATFORM_MONTHLY_USD) or with an invalid one; 0 or missing never means "no limit".
+try { require('./config/billingConfig').billingSettings(); } catch (error) {
+  console.error(`Refusing to start: ${error.message}`);
+  process.exit(1);
+}
 const app = require('./app');
 const connectDB = require('./config/db');
 const logger = require('./utils/logger');
 const jobManager = require('./services/ai/jobManager');
 
 const PORT = parseInt(process.env.PORT, 10) || 5000;
+// Session settings and token secrets are checked before anything listens: production refuses a missing, weak or default secret
+// (SecurityConfigError ends the process here); other environments start with a warning that names the problem, never the value.
+{
+  const security = require('./config/securityConfig');
+  security.authSettings();
+  const secretProblems = security.assertTokenSecrets();
+  if (secretProblems.length) logger.warn(`Token secrets are not production-grade: ${secretProblems.join('; ')}. Production would refuse to start.`);
+}
+logger.info(`AI settings: default model ${aiSettings.defaultModel}; intent fallback ${aiSettings.intentFallbackModel || 'none (INTENT_FALLBACK_MODEL is not set)'}; edit budget ${JSON.stringify(aiSettings.budgets.edit)}.`);
 
 let server;
 
@@ -47,8 +69,15 @@ const startServer = async () => {
 
   // Custom-domain workflows are durable: anything waiting for DNS, deployment or a certificate resumes from its saved stage.
   try { require('./services/hosting/domainOrchestrator').start(); } catch (error) { logger.warn(`Domain workflow not started: ${error.message}`); }
+  // The free <slug>.<base domain> addresses need a "*" DNS record: when it is missing the administrators are told (Admin -> Notifications).
+  try { require('./services/hosting/wildcardDnsCheck').start(); } catch (error) { logger.warn(`Wildcard DNS check not started: ${error.message}`); }
 
+  // Project history first: a transaction interrupted by the last shutdown is decided (committed or failed) from the project itself,
+  // before any job or request can build on it; then again every HISTORY_RECOVERY_INTERVAL_MS.
+  try { await require('./services/history/projectHistory').startRecovery(); } catch (error) { logger.warn(`History recovery not started: ${error.message}`); }
   const recovery = await jobManager.recoverInterruptedJobs();
+  // Credit reservations left open by the last shutdown are settled or released from the state of the work behind them.
+  try { await require('./services/billing/recovery').start(); } catch (error) { logger.error(`Billing recovery not started: ${error.message}`); }
   if (recovery.resumed || recovery.failedCommits) {
     logger.warn(`Recovered generation jobs after restart: resumed=${recovery.resumed}, failedCommits=${recovery.failedCommits}`);
   }

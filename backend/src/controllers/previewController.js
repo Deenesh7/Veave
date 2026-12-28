@@ -4,7 +4,7 @@ const preview = require('../services/preview/previewService');
 const assetToken = require('../services/preview/previewAssetToken');
 const { NotFoundError } = require('../utils/errors');
 
-// Same visibility rule as opening a project: owner, collaborator with any access level, or a legacy ownerless project.
+// Same visibility rule as opening a project: owner or collaborator with any access level (an ownerless project is not visible).
 async function assertCanView(projectId, user) {
   await require('../services/collaboration/projectAccess').requireProjectAccess(projectId, user, 'viewer');
 }

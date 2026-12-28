@@ -20,6 +20,9 @@ const projectSchema = new mongoose.Schema({
   // A credit balance of this project's own, set by the root administrator. null (the default) = the project has none and everything is charged
   // to its owner's account as before. A number is spent FIRST by generations in this project; when it is used up, the owner's balance takes over.
   creditBalance: { type: Number, default: null, min: 0 },
+  // Credits of creditBalance held by AI operations still running (billing/billingService): one entry per reservation, so a hold is taken and
+  // returned exactly once even when a request is retried or a worker restarts.
+  creditHolds: { type: [{ _id: false, ref: String, credits: Number }], default: undefined, select: false },
   settings: {
     framework: { type: String, default: 'react' },
     styling: { type: String, default: 'tailwindcss' },
@@ -37,6 +40,9 @@ const projectSchema = new mongoose.Schema({
   status: { type: String, enum: ['active', 'archived'], default: 'active' },
   // Monotonic change counter used for optimistic concurrency on shared projects (bumped by every write below).
   revision: { type: Number, default: 0 },
+  // The unified history transaction this project's files were last written by (services/history). It is set in the same write as the
+  // files and the revision, so it is the durable proof that a transaction's write happened (recovery reads it; nothing else writes it).
+  lastTransactionId: { type: String, default: null },
   lastEditedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   // The account that first created the project. `userId` is the current owner and changes on an ownership transfer.
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }
@@ -179,6 +185,7 @@ projectSchema.post('findOneAndDelete', async function cascadeDelete(doc) {
       require('./ProjectSharing').deleteMany({ projectId: doc._id }),
       ProjectFile.deleteMany({ projectId: doc._id }),
       ProjectVersion.deleteMany({ projectId: doc._id }),
+      require('./ProjectTransaction').deleteMany({ projectId: doc._id }),
       Conversation.deleteMany({ projectId: doc._id }),
       require('./ProjectDecision').deleteMany({ projectId: doc._id })
     ]);
@@ -197,6 +204,7 @@ projectSchema.post('deleteOne', { document: true, query: false }, async function
       require('./PrecompiledPreview').deleteMany({ projectId: this._id }),
       ProjectFile.deleteMany({ projectId: this._id }),
       ProjectVersion.deleteMany({ projectId: this._id }),
+      require('./ProjectTransaction').deleteMany({ projectId: this._id }),
       Conversation.deleteMany({ projectId: this._id }),
       require('./ProjectDecision').deleteMany({ projectId: this._id })
     ]);

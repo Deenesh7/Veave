@@ -108,7 +108,7 @@ async function runPrototype(ctx) {
     normalized = await stage('normalize', async (record) => {
       const result = normalizeReferenceUrl(state.url);
       if (!result.ok) throw new Error(result.message);
-      await (deps.validateUrl || (async () => {}))(result.url);
+      await (deps.validateUrl || require('../security/networkPolicy').assertPublicUrl)(result.url);
       state.normalizedUrl = result.url; record.detail = result.changed ? `normalized to ${result.url}` : null;
       return result;
     });

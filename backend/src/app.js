@@ -61,6 +61,9 @@ app.use('/api', tagAiFeature);
 // The assistant on generated websites: public, called from other origins, with its own CORS and limits.
 app.use('/api/site-ai', require('./routes/siteAi'));
 app.use(helmet({ contentSecurityPolicy: false }));
+// API answers are data, never pages: nothing in them may run, load or be framed by another site (WP2 / F-SEC8). Endpoints that serve a
+// file (pictures, documents, template previews) set their own, stricter or sandboxed, policy, which replaces this one.
+app.use('/api', helmet.contentSecurityPolicy({ useDefaults: false, directives: { defaultSrc: ["'none'"], frameAncestors: ["'self'"], baseUri: ["'none'"], formAction: ["'none'"] } }));
 app.use(cors(corsOptions));
 app.use('/api', require('./middleware/originGuard'));
 // Production: log only failed requests in a compact format (slow ones are reported by slowRequestLogger). Dev keeps the full log.

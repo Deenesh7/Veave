@@ -11,13 +11,9 @@ const tls = require('node:tls');
 const crypto = require('node:crypto');
 const { resolverList, makeResolver, authoritativeLookup } = require('./domainVerification');
 
-const privateRanges = new net.BlockList();
-for (const [addr, prefix] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]]) privateRanges.addSubnet(addr, prefix, 'ipv4');
-for (const [addr, prefix] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) privateRanges.addSubnet(addr, prefix, 'ipv6');
-
+// The shared address policy (security/networkPolicy): a probe never reaches a private, reserved or translated address.
 function isPublicAddress(address) {
-  const family = net.isIPv4(address) ? 'ipv4' : net.isIPv6(address) ? 'ipv6' : null;
-  return Boolean(family) && !privateRanges.check(address, family);
+  return (net.isIPv4(address) || net.isIPv6(address)) && !require('../security/networkPolicy').isBlockedAddress(address);
 }
 
 const TRANSIENT = ['ETIMEOUT', 'ESERVFAIL', 'ECONNREFUSED', 'EAI_AGAIN', 'ETIMEDOUT'];

@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const networkPolicy = require('../security/networkPolicy');
 const { parseColor, mix } = require('./colorUtils');
 
 // Stages 5 and 6 (assets): a deterministic manifest of every image on the reference site, tied to the element it appears
@@ -103,7 +104,7 @@ function buildAssetManifest(pages, { origin = '', maxAssets = 400 } = {}) {
  * Downloads the reference images into a cache OUTSIDE the project, to measure real dimensions and a content hash.
  * Images that cannot be fetched are recorded as unavailable (with the reason); nothing is substituted for them.
  */
-async function downloadReferenceAssets(manifest, { cacheDir, fetchImpl = fetch, validateUrl = async () => {}, signal, maxAssets = 80, maxBytes = 6 * 1024 * 1024, totalBytes = 60 * 1024 * 1024, timeoutMs = 20000, concurrency = 4 } = {}) {
+async function downloadReferenceAssets(manifest, { cacheDir, fetchImpl = networkPolicy.untrustedFetch, validateUrl = networkPolicy.assertPublicUrl, signal, maxAssets = 80, maxBytes = 6 * 1024 * 1024, totalBytes = 60 * 1024 * 1024, timeoutMs = 20000, concurrency = 4 } = {}) {
   const sharp = require('sharp');
   fs.mkdirSync(cacheDir, { recursive: true });
   let used = 0; let index = 0;
@@ -125,7 +126,8 @@ async function downloadReferenceAssets(manifest, { cacheDir, fetchImpl = fetch, 
           buffer = m[2] ? Buffer.from(m[3], 'base64') : Buffer.from(decodeURIComponent(m[3]));
         } else {
           await validateUrl(url);
-          const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'follow', headers: { 'user-agent': 'Mozilla/5.0 (compatible; VeavePrototype/1.0)' } });
+          // Page-supplied image URLs: checked first, then fetched through the DNS-pinned client that re-validates every redirect.
+          const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'follow', maxBytes, ...(validateUrl !== networkPolicy.assertPublicUrl ? { validate: validateUrl } : {}), headers: { 'user-agent': 'Mozilla/5.0 (compatible; VeavePrototype/1.0)' } });
           if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { code: 'http' });
           const length = Number(response.headers.get('content-length')) || 0;
           if (length > maxBytes) throw new Error(`larger than ${Math.round(maxBytes / 1048576)} MB`);

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { FileText, UploadCloud, X, Loader2, ArrowRight, RefreshCw, AlertCircle, Trash2 } from 'lucide-react';
 import DesignSystemPicker, { PRESETS, tokensOf } from './DesignSystemPicker';
 import { documentProjectService, errorMessage } from '../../services/documentProjectService';
+import { ConfirmDialog } from '../collaboration/ui';
 
 const MAX_FILES = 5;
 const MAX_MB = 60;
@@ -22,6 +23,7 @@ export default function StartView() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [recent, setRecent] = useState([]);
+  const [toDelete, setToDelete] = useState(null); // the project waiting for the delete confirmation
 
   const loadRecent = useCallback(() => documentProjectService.list().then(setRecent).catch(() => {}), []);
   useEffect(() => { loadRecent(); }, [loadRecent]);
@@ -129,12 +131,24 @@ export default function StartView() {
                   <p className="truncate text-sm font-medium text-zinc-900">{project.title}</p>
                   <p className="text-xs text-zinc-500">{STATUS_TEXT[project.status] || project.status} · {new Date(project.updatedAt).toLocaleString()}</p>
                 </button>
-                <button type="button" aria-label={`Delete ${project.title}`} onClick={async () => { if (window.confirm(`Delete "${project.title}" and its uploaded files?`)) { await documentProjectService.remove(project.id).catch(() => {}); loadRecent(); } }} className="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-red-600"><Trash2 className="h-4 w-4" /></button>
+                <button type="button" aria-label={`Delete ${project.title}`} onClick={() => setToDelete(project)} className="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-red-600"><Trash2 className="h-4 w-4" /></button>
               </li>
             ))}
           </ul>
         </section>
       )}
+
+      <ConfirmDialog
+        open={Boolean(toDelete)}
+        onClose={() => setToDelete(null)}
+        title="Delete this website?"
+        description={toDelete ? `"${toDelete.title}" and its uploaded files will be deleted. This cannot be undone.` : ''}
+        confirmLabel="Delete"
+        onConfirm={async () => {
+          try { await documentProjectService.remove(toDelete.id); } catch (e) { throw new Error(errorMessage(e, 'The website could not be deleted.')); }
+          loadRecent();
+        }}
+      />
     </div>
   );
 }

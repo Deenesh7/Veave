@@ -64,7 +64,8 @@ exports.updateProject = async (req, res, next) => {
     const userId = req.user ? req.user.id : null;
     const project = await projectService.update(req.params.id, userId, req.body, {
       lite: req.query.binary === 'omit',
-      baseRevision: req.body?.baseRevision ?? req.headers['x-base-revision']
+      baseRevision: req.body?.baseRevision ?? req.headers['x-base-revision'],
+      idempotencyKey: req.headers['idempotency-key'] ?? req.body?.idempotencyKey ?? null
     });
     res.status(200).json({ success: true, data: project });
   } catch (error) {
@@ -135,12 +136,30 @@ exports.getProjectSource = async (req, res, next) => {
   }
 };
 
+// The visual editor's direct edits (text, attributes), placed with the structured selection and syntax-aware edits. Nothing is saved:
+// the editor merges the changed files into its own save. Anyone who can open the project may ask (getById checks access).
+exports.resolveVisualEdits = async (req, res, next) => {
+  try {
+    const userId = req.user ? req.user.id : null;
+    const project = await projectService.getById(req.params.id, userId, { lite: true });
+    // The revision the editor's copy of the project was loaded at: when the project was saved since (another tab, an AI edit), the
+    // editor's selections and files are out of date and no edit is placed.
+    const base = req.body?.baseRevision ?? req.headers['x-base-revision'];
+    const projectChanged = base !== undefined && base !== null && base !== '' && Number.isInteger(project?.revision) && Number(base) !== project.revision;
+    const result = require('../services/project/visualEditService').resolveVisualEdits({ files: req.body?.files, edits: req.body?.edits, projectChanged });
+    res.status(200).json({ success: true, data: result });
+  } catch (error) {
+    next(error);
+  }
+};
+
 exports.updateProjectFile = async (req, res, next) => {
   try {
     const userId = req.user ? req.user.id : null;
     const { path, content } = req.body;
     const project = await projectService.updateFile(req.params.id, userId, path, content, {
-      baseRevision: req.body?.baseRevision ?? req.headers['x-base-revision']
+      baseRevision: req.body?.baseRevision ?? req.headers['x-base-revision'],
+      idempotencyKey: req.headers['idempotency-key'] ?? req.body?.idempotencyKey ?? null
     });
     res.status(200).json({ success: true, data: project });
   } catch (error) {
@@ -173,7 +192,11 @@ exports.getProjectTheme = async (req, res, next) => {
 exports.applyProjectTheme = async (req, res, next) => {
   try {
     const { theme = null, save = false } = req.body || {};
-    const data = await require('../services/project/projectThemeService').apply(req.params.id, req.user ? req.user.id : null, theme, { save: save === true });
+    const data = await require('../services/project/projectThemeService').apply(req.params.id, req.user ? req.user.id : null, theme, {
+      save: save === true,
+      baseRevision: req.body?.baseRevision ?? req.headers['x-base-revision'] ?? null,
+      idempotencyKey: req.headers['idempotency-key'] ?? req.body?.idempotencyKey ?? null
+    });
     res.status(200).json({ success: true, data });
   } catch (error) { next(error); }
 };

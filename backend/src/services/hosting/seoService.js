@@ -1,3 +1,4 @@
+const { blockWebSockets } = require('../security/browserGuard'); // preview pages may not open WebSockets (context.route never sees them) (WP2 / F-SEC5)
 const http = require('node:http');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -81,6 +82,7 @@ async function enhanceForSearch(files, { baseUrl, sourceFiles = [], log = () => 
     server = served.server;
     browser = await launchChromium({ browserType: chromium });
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+    await blockWebSockets(context);
     await context.addInitScript(() => { window.__veaveAudioQuiet = true; }); // Veave's own look at the page: the visitor's audio choice (backgroundAudio) must not cover it or end up in it
     // Only the local copy of the site is fetched; external images/fonts/scripts are skipped (the HTML keeps their URLs).
     await context.route('**/*', (route) => (route.request().url().startsWith(served.origin) || route.request().url().startsWith('data:') ? route.continue() : route.abort()));

@@ -35,7 +35,9 @@ router.post('/:id/process', aiLimiter, controller.process);
 router.post('/:id/cancel', controller.cancel);
 router.put('/:id/plan', controller.updatePlan);
 router.post('/:id/plan/regenerate', aiLimiter, controller.regenerate);
-router.post('/:id/plan/place-pictures', aiLimiter, controller.placePictures);
+// Placing the remaining pictures calls the AI inside the request: billed like every other AI request (WP3). Processing and plan
+// regeneration hold their credits in the service (they run in the background); generating creates a billed website job.
+router.post('/:id/plan/place-pictures', aiLimiter, require('../services/billing/billedRequest').billedHandler('document-processing', controller.placePictures));
 router.post('/:id/instructions', aiLimiter, controller.addInstructions);
 router.post('/:id/approve', controller.approve);
 router.post('/:id/generate', aiLimiter, controller.generate);

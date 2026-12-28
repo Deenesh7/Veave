@@ -39,7 +39,7 @@ export default function Sidebar({ collapsed, mobileMenuOpen, onCloseMobileMenu }
   const pendingInvitations = useCollabStore((s) => s.invitations.length);
 
   const [view, setView] = useState('menu'); // 'menu' | 'studio'
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const navigate = useNavigate();
   const setSidebarHidden = useTemplateStudioStore((s) => s.setAppSidebarHidden);
   const initStudio = useTemplateStudioStore((s) => s.init);
@@ -47,7 +47,9 @@ export default function Sidebar({ collapsed, mobileMenuOpen, onCloseMobileMenu }
   // Opening the Template Studio page shows its sites and pages in the sidebar.
   useEffect(() => {
     if (pathname.startsWith('/template-studio')) setView('studio');
-  }, [pathname]);
+    // The admin view has no Menu | Studio toggle: leaving a user's site (opened from the Users page) brings the admin menu back.
+    else if (isAdmin) setView('menu');
+  }, [pathname]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The admin view has no Studio pane: switching back to Admin from the User view (where Studio may be open) shows the admin menu.
   const wasAdmin = useRef(isAdmin);
@@ -57,8 +59,11 @@ export default function Sidebar({ collapsed, mobileMenuOpen, onCloseMobileMenu }
   }, [isAdmin]);
 
   useEffect(() => {
+    // A site asked for in the address (/template-studio?site=<id>, how an administrator opens a user's site) is loaded by the Template
+    // Studio page itself; loading the last site here as well races it, and the wrong site, or none, showed until a refresh.
+    if (new URLSearchParams(search).has('site')) return;
     if (view === 'studio' && !useTemplateStudioStore.getState().sitesLoaded) initStudio();
-  }, [view, initStudio]);
+  }, [view, initStudio]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const projectCount = projects?.length > 0 ? String(projects.length) : undefined;
 

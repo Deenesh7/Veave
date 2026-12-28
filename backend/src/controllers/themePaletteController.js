@@ -1,4 +1,5 @@
 const ThemePalette = require('../models/ThemePalette');
+const { writeScope } = require('../services/design/sharedDesignPolicy');
 
 // @desc    Get all theme palettes for current user or default palettes
 // @route   GET /api/theme-palettes
@@ -126,13 +127,14 @@ exports.createPalette = async (req, res, next) => {
       return res.status(400).json({ success: false, error: 'Theme palette name is required' });
     }
 
+    // Guests change nothing; the shared palettes (userId null) are changed only by the root administrator with scope "global".
+    const scope = writeScope(req, 'theme palettes');
     if (isDefault) {
-      const filter = { userId: req.user ? req.user.id : null };
-      await ThemePalette.updateMany(filter, { isDefault: false });
+      await ThemePalette.updateMany(scope, { isDefault: false });
     }
 
     const palette = await ThemePalette.create({
-      userId: req.user ? req.user.id : null,
+      userId: scope.userId,
       name: name.trim(),
       description: (description || '').trim(),
       colors: {
@@ -185,11 +187,11 @@ exports.updatePalette = async (req, res, next) => {
     const { id } = req.params;
     const { name, description, colors, typography, radius, geometry, isDefault, tags } = req.body;
 
-    const query = { _id: id, userId: req.user ? req.user.id : null };
+    const scope = writeScope(req, 'theme palettes');
+    const query = { _id: id, ...scope };
 
     if (isDefault) {
-      const filter = { userId: req.user ? req.user.id : null };
-      await ThemePalette.updateMany(filter, { isDefault: false });
+      await ThemePalette.updateMany(scope, { isDefault: false });
     }
 
     const updateFields = {};
@@ -228,7 +230,7 @@ exports.updatePalette = async (req, res, next) => {
 exports.deletePalette = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const query = { _id: id, userId: req.user ? req.user.id : null };
+    const query = { _id: id, ...writeScope(req, 'theme palettes') };
 
     const palette = await ThemePalette.findOneAndDelete(query);
     if (!palette) {
@@ -251,10 +253,14 @@ exports.deletePalette = async (req, res, next) => {
 exports.setDefaultPalette = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const filter = { userId: req.user ? req.user.id : null };
-    await ThemePalette.updateMany(filter, { isDefault: false });
+    const scope = writeScope(req, 'theme palettes');
+    // Only switch the default when the palette is really one the caller may change (checked before anything is cleared).
+    if (!(await ThemePalette.exists({ _id: id, ...scope }))) {
+      return res.status(404).json({ success: false, error: 'Theme palette not found' });
+    }
+    await ThemePalette.updateMany(scope, { isDefault: false });
 
-    const query = { _id: id, userId: req.user ? req.user.id : null };
+    const query = { _id: id, ...scope };
 
     const palette = await ThemePalette.findOneAndUpdate(
       query,

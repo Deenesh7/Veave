@@ -4,8 +4,9 @@
 // The engine only sees { loadState, saveState, persistProject, loadProjectFiles }, so tests replace all of this.
 
 function createMongoStore({ runId, userId, url, siteName, prompt, settings, models, blob, existingProjectId = null }) {
-  const { PrototypeRun, Project } = models;
+  const { PrototypeRun, Project, history = null } = models;
   let projectId = existingProjectId;
+  let revision = null; // the project revision this build last wrote (read once after a resume)
   const dehydrate = (files) => (blob?.dehydrateFiles ? blob.dehydrateFiles(files) : files);
   const hydrate = (files) => (blob?.hydrateFiles ? blob.hydrateFiles(files) : files);
 
@@ -38,10 +39,23 @@ function createMongoStore({ runId, userId, url, siteName, prompt, settings, mode
           provenance: { type: 'website-prototype', sourceUrl: url, runId, status: 'building', startedAt: new Date() }
         });
         projectId = String(project._id);
+        revision = project.revision || 0;
         await PrototypeRun.updateOne({ runId }, { $set: { projectId } }, { upsert: true });
         return { created: true, projectId };
       }
-      await Project.updateOne({ _id: projectId }, { $set: { files: stored, 'provenance.lastSave': { stage: meta.stage, route: meta.route || null, status: meta.status || null, at: new Date() } } });
+      const lastSave = { stage: meta.stage, route: meta.route || null, status: meta.status || null, at: new Date() };
+      if (history) {
+        // Each saved stage of the build is one transaction of the project history, written only at the revision this build last wrote:
+        // an edit made to the project meanwhile is never overwritten (the build stops with a conflict instead).
+        if (revision === null) revision = (await Project.findById(projectId).select('revision').lean())?.revision || 0;
+        const written = await history.commitProjectChange({
+          projectId, userId: userId || null, kind: 'import', label: `Website prototype: ${meta.stage || 'stage'}${meta.route ? ` ${meta.route}` : ''}`, source: 'prototype',
+          jobId: runId, baseRevision: revision, files: stored, set: { 'provenance.lastSave': lastSave }, recordEmpty: true
+        });
+        revision = written.project?.revision ?? revision;
+        return { created: false, projectId };
+      }
+      await Project.updateOne({ _id: projectId }, { $set: { files: stored, 'provenance.lastSave': lastSave } });
       return { created: false, projectId };
     },
 

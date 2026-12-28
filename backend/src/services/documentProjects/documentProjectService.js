@@ -331,8 +331,20 @@ async function process_(user, id, { regenerate = false, feedback = '', deps = {}
   const count = await TemplateDocument.countDocuments({ workflowId: project._id, deletedAt: null });
   if (!count) throw new ValidationError('Add a PDF or PowerPoint file first.');
   if (regenerate && !project.plan) regenerate = false;
+  // WP3: the document analysis and the plan are paid AI work: the credits are held now (a refusal reaches the user before the 202),
+  // charged for the real usage when the work ends well, and returned when it fails or is cancelled.
+  const billedRun = await require('../billing/billingService').holdThenRun({
+    ref: `doc:${project._id}:${crypto.randomUUID()}`, userId: user._id || user.id, projectId: null, operation: 'document-processing',
+    credits: require('../billing/billingService').estimateCredits(require('../../config/billingConfig').operationSettings('document-processing').tokens), budget: 'build'
+  });
   await DocumentProject.updateOne({ _id: project._id }, { $set: { status: 'extracting', stage: 'Starting', error: null, errorCode: null } });
-  setImmediate(() => { pipeline(project._id, { regenerate, feedback: clip(feedback, 4000), deps }).catch((error) => logger.error(`DocumentProject pipeline crashed: ${error.stack || error.message}`)); });
+  setImmediate(() => {
+    billedRun(async () => {
+      await pipeline(project._id, { regenerate, feedback: clip(feedback, 4000), deps });
+      const after = await DocumentProject.findById(project._id).select('status errorCode').lean();
+      if (['failed', 'cancelled'].includes(after?.status)) throw Object.assign(new Error(`document work ${after.status}`), { code: after.errorCode || 'FAILED' });
+    }).catch((error) => { if (!['FAILED', 'CANCELLED'].includes(error?.code) && !/document work/.test(error?.message || '')) logger.error(`DocumentProject pipeline crashed: ${error.stack || error.message}`); });
+  });
   return get(user, id);
 }
 

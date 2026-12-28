@@ -1,5 +1,5 @@
 const { createHash } = require('node:crypto');
-const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
+const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, HeadObjectCommand } = require('@aws-sdk/client-s3');
 const { Upload } = require('@aws-sdk/lib-storage');
 
 let client;
@@ -191,6 +191,18 @@ async function getNamedObject(name) {
   }
 }
 
+/** The stored size and type of an object written with putNamedObject, or null when it does not exist (used to verify an upload). */
+async function headNamedObject(name) {
+  if (!isConfigured()) return null;
+  try {
+    const result = await getClient().send(new HeadObjectCommand({ Bucket: process.env.S3_BUCKET, Key: objectKey(name) }));
+    return { size: Number.isFinite(result.ContentLength) ? result.ContentLength : null, contentType: result.ContentType || null };
+  } catch (error) {
+    if (error?.name === 'NotFound' || error?.name === 'NoSuchKey' || error?.$metadata?.httpStatusCode === 404) return null;
+    throw error;
+  }
+}
+
 /** Stores a JSON value as one content-addressed object and returns the blob reference to keep in the database. */
 async function putJson(name, value) {
   return uploadFile({ path: `${name}.json`, encoding: 'utf8', content: JSON.stringify(value) });
@@ -213,4 +225,4 @@ async function deleteNamedObject(name) {
   try { await getClient().send(new DeleteObjectCommand({ Bucket: process.env.S3_BUCKET, Key: objectKey(name) })); } catch (error) { if (!/NoSuchKey|NotFound/i.test(String(error?.name || error?.message))) throw error; }
 }
 
-module.exports = { putNamedObject, getNamedObject, deleteNamedObject, isConfigured, putJson, getJson, uploadFile, dehydrateFiles, hydrateFile, hydrateFiles, contentTypeForPath, setClientForTests };
+module.exports = { putNamedObject, getNamedObject, headNamedObject, deleteNamedObject, isConfigured, putJson, getJson, uploadFile, dehydrateFiles, hydrateFile, hydrateFiles, contentTypeForPath, setClientForTests };

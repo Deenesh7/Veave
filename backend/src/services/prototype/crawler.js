@@ -1,5 +1,6 @@
 'use strict';
 
+const { newGuardedContext } = require('../security/browserGuard'); // untrusted pages: every connection checked at connect time (WP2 / F-SEC5)
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -51,10 +52,10 @@ async function withRetries(operation, { retries, signal, onRetry } = {}) {
 }
 
 async function newReferenceContext(browser, viewport, validateUrl = capture.validatePublicUrl) {
-  const context = await browser.newContext({
+  const context = await newGuardedContext(browser, {
     viewport, serviceWorkers: 'block', acceptDownloads: false, ignoreHTTPSErrors: true, userAgent: UA, locale: 'en-US',
     extraHTTPHeaders: { 'Accept-Language': 'en-US,en;q=0.9' }
-  });
+  }, { validate: validateUrl === capture.validatePublicUrl ? null : validateUrl }); // an injected check (tests) also governs the proxy
   await context.addInitScript(() => { Object.defineProperty(navigator, 'webdriver', { get: () => undefined }); });
   const validated = new Set();
   // The crawler may only reach public hosts, never the machine's own network.

@@ -26,7 +26,15 @@ const publishedSiteSchema = new mongoose.Schema({
   customDomainWww: { type: Boolean, default: true },
   customDomainCanonical: { type: String, default: '' },
   // Deployment lock: only one publish per site at a time (stale locks expire).
-  publishingSince: { type: Date, default: null }
+  publishingSince: { type: Date, default: null },
+  // The public website assistant (window.VEAVE_AI), recorded by each publish from exactly the files published: it is answered only when
+  // enabled (the published code really asks it) and `version` is the live activeVersion; `facts` is the only text it may use.
+  assistant: {
+    enabled: { type: Boolean, default: false },
+    version: { type: String, default: null },
+    name: { type: String, default: '' },
+    facts: { type: String, default: '' }
+  }
 }, { timestamps: true });
 
 module.exports = mongoose.model('PublishedSite', publishedSiteSchema);

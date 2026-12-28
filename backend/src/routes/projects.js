@@ -1,5 +1,6 @@
 
 const express = require('express');
+const { aiLimiter } = require('../middleware/rateLimiter');
 const router = express.Router();
 const projectController = require('../controllers/projectController');
 const auth = require('../middleware/auth');
@@ -25,8 +26,17 @@ router.post('/:id/duplicate', requireLogin, projectController.duplicateProject);
 router.post('/:id/transfer', requireLogin, projectController.transferProject);
 
 router.get('/:id/preview', previewController.getPrecompiledPreview);
+// The website assistant inside the studio preview of a draft (the public one answers published sites only): edit + AI access needed.
+// It calls a paid model, so it is billed like every other AI request (WP3): rate limit, credits held first, charged for real usage.
+router.post('/:id/assistant-preview', requireLogin, aiLimiter, require('../services/billing/billedRequest').billedHandler('assistant-preview', async (req, res, next) => {
+  try {
+    const answer = await require('../services/siteAi/siteAiService').askPreview({ projectId: req.params.id, user: req.user, question: req.body?.question, topic: req.body?.topic });
+    res.set('Cache-Control', 'no-store').json({ success: true, answer });
+  } catch (error) { next(error); }
+}, { projectIdOf: (req) => req.params.id }));
 router.get('/:id/files', projectController.getProjectFiles);
 router.patch('/:id/files', projectController.updateProjectFile);
+router.post('/:id/visual-edits', projectController.resolveVisualEdits);
 router.get('/:id/theme', projectController.getProjectTheme);
 router.post('/:id/theme', projectController.applyProjectTheme);
 router.get('/:id/source', projectController.getProjectSource);

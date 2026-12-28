@@ -213,7 +213,12 @@ async function runDeployment({ deploymentId, signal, deps = defaultDeps }) {
     }
 
     // 2c. The assistant helper (window.VEAVE_AI) that pages of a generated website may call. Never blocks a publish.
-    try { built.files = require('../siteAi/siteAiRuntime').injectIntoFiles(built.files, String(siteBefore.projectId)); } catch (aiError) { await log(`Assistant helper skipped: ${aiError.message}`, 'warn'); }
+    // Only a site whose published code really asks the assistant gets it (and the public endpoint answers only for that version).
+    let assistant = { enabled: false, version: deployment.version, name: '', facts: '' };
+    try {
+      assistant = await require('../siteAi/siteAiService').assistantForPublish({ files, project, version: deployment.version });
+      if (assistant.enabled) built.files = require('../siteAi/siteAiRuntime').injectIntoFiles(built.files, String(siteBefore.projectId));
+    } catch (aiError) { assistant = { enabled: false, version: deployment.version, name: '', facts: '' }; await log(`Assistant helper skipped: ${aiError.message}`, 'warn'); }
 
     // 3. Uploading: write into the artifact store, then sanity-check the candidate before it can go live.
     await stage('uploading');
@@ -233,7 +238,7 @@ async function runDeployment({ deploymentId, signal, deps = defaultDeps }) {
         slug: deployment.slug, subdomainEnabled: deployment.subdomainEnabled !== false, status: 'published', activeVersion: deployment.version,
         previousVersion: siteBefore.activeVersion || siteBefore.previousVersion || null,
         activeDeploymentId: deploymentId, lastPublishedAt: now,
-        firstPublishedAt: siteBefore.firstPublishedAt || now, unpublishedAt: null
+        firstPublishedAt: siteBefore.firstPublishedAt || now, unpublishedAt: null, assistant
       } });
     } catch (error) {
       if (error.code === 11000) throw conflict(`"${deployment.slug}" was taken by another site while publishing.`);
@@ -254,6 +259,8 @@ async function runDeployment({ deploymentId, signal, deps = defaultDeps }) {
       await log(publicCheck.ok
         ? `Public URL reachable over ${config.scheme.toUpperCase()}.`
         : `Public URL not reachable yet: ${publicCheck.error}. Check DNS / TLS configuration.`, publicCheck.ok ? 'info' : 'warn');
+      // A missing wildcard record breaks every site's free address: the administrators are told (Admin -> Notifications), not only this log.
+      if (publicCheck.code === 'WILDCARD_DNS_MISSING') await require('./wildcardDnsCheck').notifyAdmins({ code: publicCheck.code, probe: siteHost(deployment.slug, config) }, config).catch(() => {});
     }
 
     // 6. Published
@@ -301,7 +308,8 @@ async function rollbackSite(before, attemptedSlug) {
     slug: before.slug, subdomainEnabled: before.subdomainEnabled !== false, status: hadLive ? 'published' : 'unpublished', activeVersion: before.activeVersion || null,
     previousVersion: before.previousVersion || null, activeDeploymentId: before.activeDeploymentId || null,
     lastPublishedAt: before.lastPublishedAt || null, firstPublishedAt: before.firstPublishedAt || null,
-    unpublishedAt: before.unpublishedAt || null
+    unpublishedAt: before.unpublishedAt || null,
+    assistant: before.assistant || { enabled: false, version: null, name: '', facts: '' }
   } });
   invalidateSite(before.slug);
   invalidateSite(attemptedSlug);
@@ -362,7 +370,8 @@ async function verifyPublic({ slug, config = hostingConfig(), expectedHtml = nul
     const matches = expectedHtml === null || result.body === expectedHtml;
     return { ok: matches, status: result.status, error: matches ? null : 'The address answers, but not with this website' };
   } catch (error) {
-    return { ok: false, status: null, error: error.code === 'ENOTFOUND' ? missingRecordMessage(slug, config) : error.message };
+    if (error.code === 'ENOTFOUND') return { ok: false, status: null, code: 'WILDCARD_DNS_MISSING', error: missingRecordMessage(slug, config) };
+    return { ok: false, status: null, error: error.message };
   }
 }
 
