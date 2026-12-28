@@ -199,8 +199,10 @@ function resolveList(ctx, path, ast, call, ref = null) {
   if (source.type === 'ArrayExpression') return { path, array: source };
   if (source.type === 'Identifier') {
     const found = declaredValue(ctx, path, ast, source.name, 'ArrayExpression');
-    return found && { path: found.path, array: found.node };
+    if (found) return { path: found.path, array: found.node };
+    return derivedList(ctx, path, ast, source, 0);
   }
+  if (source.type === 'CallExpression') return derivedList(ctx, path, ast, source, 0);
   const names = [];
   let base = source;
   while (base.type === 'MemberExpression' && !base.computed && base.property.type === 'Identifier') { names.unshift(base.property.name); base = base.object; }
@@ -227,6 +229,36 @@ function resolveList(ctx, path, ast, call, ref = null) {
   const found = record && resolver.propertyAt(record, names);
   if (found?.node?.type !== 'ArrayExpression') return null;
   return { path: outer.path, array: found.node, nested: true, index: Number.isInteger(places[depth + 1]) ? places[depth + 1] : null };
+}
+
+const KEEPS_ITEMS = new Set(['filter', 'slice', 'sort', 'toSorted', 'reverse', 'toReversed']);
+
+/**
+ * The array a list is derived from when it is filtered, sorted or sliced before it is drawn
+ * (const shown = items.filter(...); useMemo(() => items.filter(...), [...])): { path, array } of the written data, or null.
+ * The items are the same records, so removing one from the data removes it from the page.
+ */
+function derivedList(ctx, path, ast, expr, depth) {
+  if (!expr || depth > 6) return null;
+  if (expr.type === 'ArrayExpression') return { path, array: expr };
+  if (expr.type === 'Identifier') {
+    const direct = declaredValue(ctx, path, ast, expr.name, 'ArrayExpression');
+    if (direct) return { path: direct.path, array: direct.node };
+    const call = declaredValue(ctx, path, ast, expr.name, 'CallExpression');
+    return call ? derivedList(ctx, call.path, ctx.ast(call.path), call.node, depth + 1) : null;
+  }
+  if (expr.type === 'ParenthesizedExpression' || expr.type === 'TSAsExpression') return derivedList(ctx, path, ast, expr.expression, depth + 1);
+  if (expr.type !== 'CallExpression') return null;
+  const callee = expr.callee;
+  if (callee.type === 'MemberExpression' && !callee.computed && KEEPS_ITEMS.has(callee.property.name)) return derivedList(ctx, path, ast, callee.object, depth + 1);
+  const hook = callee.type === 'Identifier' ? callee.name : callee.type === 'MemberExpression' ? callee.property?.name : null;
+  const fn = expr.arguments[0];
+  if (hook === 'useMemo' && fn && /^(Arrow)?FunctionExpression$/.test(fn.type)) {
+    if (fn.body.type !== 'BlockStatement') return derivedList(ctx, path, ast, fn.body, depth + 1);
+    const ret = fn.body.body.find((statement) => statement.type === 'ReturnStatement');
+    return ret ? derivedList(ctx, path, ast, ret.argument, depth + 1) : null;
+  }
+  return null;
 }
 
 /** The value a name was declared with (here, or in the file it is imported from), when it is of the wanted kind: { path, node }. */
@@ -1610,7 +1642,7 @@ async function editElements({ user, siteId, pageId, ops = [], texts = [], links 
       const linked = links.length ? applyTextBatch(styled.files, page, { links, others }) : { files: styled.files };
       return { files: linked.files, path: linked.path || styled.path || typed.path || null, results: styled.results };
     };
-    const change = await changeFiles(site, compute, { expectedRevision, expectedSourceRevision });
+    const change = await changeFiles(site, compute, { expectedRevision, expectedSourceRevision, record: { kind: 'template_edit', userId: user?._id || user?.id || null, label: `Edited ${page.name}`, meta: { pageId: String(page._id) } } });
     if (!change.changed.length) return { changed: false, files: [], verified: true, sourceRevision: store.sourceRevisionOf(change.before) };
     const kinds = [...new Set([...(texts.length ? ['text'] : []), ...ops.map((op) => op.op), ...(links.length ? ['link'] : [])])];
     const total = ops.length + texts.length + links.length;

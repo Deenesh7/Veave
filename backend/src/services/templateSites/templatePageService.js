@@ -27,7 +27,7 @@ async function assertNoRunningJob(siteId, pageId = null, exceptJobId = null) {
 }
 
 /** Computes the new files, validates them, writes them. Returns what the caller needs to finish or undo the change. */
-async function changeFiles(site, compute, { expectedRevision, expectedSourceRevision } = {}) {
+async function changeFiles(site, compute, { expectedRevision, expectedSourceRevision, record = {} } = {}) {
   const { files: before, projectRevision } = await store.readSite(site);
   // The preview was built from an older version of the code: the identity of what was selected may point at something else now.
   // An editor session sends the fingerprint of the code it was built from (its own picture uploads do not change it); the plain
@@ -41,7 +41,7 @@ async function changeFiles(site, compute, { expectedRevision, expectedSourceRevi
   store.assertNoNewProblems(before, result.files);
   let written;
   try {
-    written = await store.writeSite(site, result.files, projectRevision);
+    written = await store.writeSite(site, result.files, projectRevision, { kind: 'template_edit', label: result.label || 'Template Studio edit', ...record });
   } catch (error) {
     if (error?.projectFileSyncFailed && error.updatedRevision != null) {
       await store.rollbackSite(site, before, error.updatedRevision).catch(() => {});
@@ -104,7 +104,7 @@ async function addPage({ user, siteId, name, description = '', route = null, exc
   const componentName = uniqueComponentName(edit.componentNameFor(pageName), pages);
   const pageDescription = String(description || '').slice(0, 300);
 
-  const change = await changeFiles(site, (files) => edit.addPage(files, { name: pageName, route: pageRoute, componentName, description: pageDescription }));
+  const change = await changeFiles(site, (files) => edit.addPage(files, { name: pageName, route: pageRoute, componentName, description: pageDescription }), { record: { kind: 'site_change', label: `Added the page ${pageName}` } });
   let page = null;
   try {
     page = await TemplatePage.create({
@@ -136,7 +136,7 @@ async function renamePage({ user, siteId, pageId, name, description, route, exce
   }
   const previous = { name: page.name, route: page.route, description: page.description };
   if (!exceptJobId && nextRoute !== page.route) await require('./templateVersionService').snapshotBefore(site, user, `Before changing the address of ${page.name}`, { operation: 'change-route' });
-  const change = await changeFiles(site, (files) => edit.renamePage(files, { route: page.route, name: nextName, newRoute: nextRoute !== page.route ? nextRoute : null, componentPath: page.componentPath }));
+  const change = await changeFiles(site, (files) => edit.renamePage(files, { route: page.route, name: nextName, newRoute: nextRoute !== page.route ? nextRoute : null, componentPath: page.componentPath }), { record: { kind: 'site_change', label: `Renamed the page ${page.name}` } });
   try {
     page.name = nextName;
     page.route = nextRoute;
@@ -163,7 +163,7 @@ async function deletePage({ user, siteId, pageId, exceptJobId = null }) {
   await assertNoRunningJob(site._id, page._id, exceptJobId);
   if (!exceptJobId) await require('./templateVersionService').snapshotBefore(site, user, `Before deleting the ${page.name} page`, { operation: 'delete-page' });
 
-  const change = await changeFiles(site, (files) => edit.removePage(files, { route: page.route, componentPath: page.componentPath }));
+  const change = await changeFiles(site, (files) => edit.removePage(files, { route: page.route, componentPath: page.componentPath }), { record: { kind: 'site_change', label: `Removed the page ${page.name}` } });
   try {
     await TemplatePage.deleteOne({ _id: page._id });
     await reindex(site._id);
@@ -195,7 +195,7 @@ async function reorderPages({ user, siteId, pageIds, exceptJobId = null }) {
   await assertNoRunningJob(site._id, null, exceptJobId);
   const byId = new Map(pages.map((page) => [String(page._id), page]));
   const routes = wanted.map((id) => byId.get(id).route);
-  const change = await changeFiles(site, (files) => edit.reorderNav(files, routes));
+  const change = await changeFiles(site, (files) => edit.reorderNav(files, routes), { record: { kind: 'site_change', label: 'Reordered the pages' } });
   const previousOrder = pages.map((page) => [page._id, page.order]);
   try {
     await TemplatePage.bulkWrite(wanted.map((id, index) => ({ updateOne: { filter: { _id: id, siteId: site._id }, update: { $set: { order: index } } } })));

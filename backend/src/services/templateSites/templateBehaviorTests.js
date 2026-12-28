@@ -68,7 +68,7 @@ function defaultAsk() {
   const openrouter = require('../ai/openrouterService');
   const model = process.env.TEMPLATE_TEST_MODEL || process.env.TEMPLATE_EDIT_MODEL || process.env.TEMPLATE_OPENROUTER_MODEL || undefined;
   return async (messages, { signal } = {}) => {
-    const result = await openrouter.generateCompletion(messages, { model, temperature: 0, max_tokens: 2500, response_format: false, reasoning: { effort: 'low', exclude: true }, timeout: 60000, signal });
+    const result = await openrouter.generateCompletion(messages, { task: 'validation', model, temperature: 0, max_tokens: 2500, response_format: false, reasoning: { effort: 'low', exclude: true }, timeout: 60000, signal });
     return { content: String(result?.content || ''), usage: result?.usage || null };
   };
 }

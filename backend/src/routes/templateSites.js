@@ -52,7 +52,8 @@ sites.use(auth.optionalAuth, requireAccount);
 sites.use('/:siteId', require('../middleware/templateSiteGuard'));
 jobs.use(auth.optionalAuth, requireAccount);
 
-sites.post('/transcribe', aiLimiter, singleVoice, controller.transcribeVoice); // before /:siteId routes
+// Voice transcription calls a paid model (speechTranscriber): billed like every other AI request (WP3).
+sites.post('/transcribe', aiLimiter, singleVoice, require('../services/billing/billedRequest').billedHandler('transcribe', controller.transcribeVoice)); // before /:siteId routes
 sites.post('/', controller.createSite);
 sites.get('/', controller.listSites);
 sites.get('/image-layouts', controller.imageLayouts);

@@ -11,6 +11,7 @@ const { ownerRequest } = require('./instructionText');
 const { getPage, idOf } = require('./templateSiteService');
 const { assertNoRunningJob, bumpSite, undoFiles, extractSections } = require('./templatePageService');
 const { NotFoundError, ConflictError } = require('../../utils/errors');
+const { mergeText } = require('../ai/threeWayMerge');
 
 // Routing and navigation are managed by the page operations, not by restoring one page's history.
 const NOT_RESTORED = new Set(['src/App.jsx', 'src/data/site.js', 'package.json']);
@@ -70,15 +71,41 @@ async function restoreRevision({ user, siteId, pageId, number }) {
 
   const { files: current, projectRevision } = await store.readSite(site);
   const byPath = new Map(current.map((file) => [file.path, file]));
+  // What this page's own history last wrote to each file (a later revision of this page, else the restored revision itself). Only the
+  // difference between that and the restored content belongs to this restore: a file someone else changed since (another page through
+  // a shared component, a visual text edit) keeps those changes, merged line by line, and when both touched the same lines nothing is
+  // written and the restore is refused.
+  const later = await TemplateRevision.find({ siteId: site._id, pageId: page._id, number: { $gt: revision.number } }).sort({ number: -1 }).select('number files.path files.content files.deleted').lean();
+  const lastWritten = (path, fallback) => {
+    for (const entry of later) {
+      const hit = (entry.files || []).find((file) => file.path === path);
+      if (hit) return hit.deleted ? null : String(hit.content ?? '');
+    }
+    return fallback;
+  };
+  const conflicts = [];
   let next = current;
   for (const file of wanted) {
     const existing = byPath.get(file.path);
-    next = existing ? next.map((item) => (item.path === file.path ? { ...item, content: file.content } : item)) : [...next, { path: file.path, content: file.content, language: file.language, encoding: 'utf8' }];
+    const now = existing && typeof existing.content === 'string' ? existing.content : null;
+    const base = lastWritten(file.path, file.content);
+    let content;
+    if (now === base) content = file.content; // nobody changed it after this page did: put it back
+    else if (now === null && base === file.content) content = file.content; // the file was deleted since: restoring the page brings it back
+    else if (now === file.content || base === file.content) continue; // already as wanted, or this page never changed it since: keep what is there
+    else if (now !== null && base !== null) {
+      content = mergeText(base, now, file.content);
+      if (content === null) { conflicts.push(file.path); continue; }
+    } else { conflicts.push(file.path); continue; }
+    next = existing ? next.map((item) => (item.path === file.path ? { ...item, content } : item)) : [...next, { path: file.path, content, language: file.language, encoding: 'utf8' }];
+  }
+  if (conflicts.length) {
+    throw Object.assign(new ConflictError(`Revision ${revision.number} cannot be restored safely: ${conflicts.join(', ')} ${conflicts.length === 1 ? 'was' : 'were'} changed afterwards on the same lines (by another page, a shared component or a text edit). Nothing was changed. Restore one section instead, or a whole website version from the version history.`, 'RESTORE_CONFLICT'), { conflicts });
   }
   const { changed, previous } = store.diffFiles(current, next);
   if (!changed.length) return { unchanged: true, page, revision };
   store.assertNoNewProblems(current, next);
-  const written = await store.writeSite(site, next, projectRevision);
+  const written = await store.writeSite(site, next, projectRevision, { kind: 'restore', userId: idOf(user), label: `Restored revision ${revision.number} of ${page.name}`, meta: { pageId: String(page._id) } });
   try {
     const recorded = await recordPageRevision({ site, page, userId: idOf(user), kind: 'restore', instruction: `Restored revision ${revision.number}`, changed, previous, restoredFrom: revision.number });
     return { unchanged: false, page: await TemplatePage.findById(page._id), revision: recorded.revision };
@@ -128,7 +155,7 @@ async function restoreSectionRevision({ user, siteId, pageId, number, which = 'a
   const next = current.map((file) => (file.path === currentFile.path ? { ...file, content: text } : file));
   const { changed, previous } = store.diffFiles(current, next);
   store.assertNoNewProblems(current, next);
-  const written = await store.writeSite(site, next, projectRevision);
+  const written = await store.writeSite(site, next, projectRevision, { kind: 'restore', userId: idOf(user), label: `Restored a section of ${page.name}`, meta: { pageId: String(page._id), sectionId } });
   const label = `${which === 'before' ? 'before' : 'after'} change ${revision.number}`;
   try {
     const recorded = await recordPageRevision({ site, page, userId: idOf(user), kind: 'restore', instruction: `In the section "${String(now.name).replace(/"/g, "'")}": Restored the section to how it was ${label}`, changed, previous, restoredFrom: revision.number });

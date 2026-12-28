@@ -3,6 +3,7 @@ import { useJobNoticeStore, JOB_LABELS } from './jobNoticeStore';
 import { collaborationService } from '../services/collaborationService';
 import { create } from 'zustand';
 import { API_URL } from '../config';
+import { csrfHeaders } from '../services/session';
 import { templateSiteService, apiMessage, calmMessage, serverReason } from '../services/templateSiteService';
 import { validatePhotoFile, isVideoFile, isNetworkFailure, normalizeSections } from '../features/template-studio/panelLogic';
 import { EMPTY_REGISTRY, indexRegistry } from '../features/visual-editor/componentRegistry';
@@ -138,7 +139,6 @@ if (typeof window !== 'undefined') {
         }
       }
       if (!toFlush.length) return;
-      const token = localStorage.getItem('veave_token');
       for (const item of toFlush) {
         const sig = `${item.key}|${item.oldText}|${item.newText}`;
         if (flushedOnUnload.has(sig)) continue;
@@ -146,7 +146,8 @@ if (typeof window !== 'undefined') {
         fetch(`${API_URL}/template-sites/${item.siteId}/pages/${item.pageId}/text`, {
           method: 'POST',
           keepalive: true,
-          headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', ...csrfHeaders('POST') },
           body: JSON.stringify({ oldText: item.oldText, newText: item.newText, ...(item.source ? { source: item.source } : {}) })
         });
       }

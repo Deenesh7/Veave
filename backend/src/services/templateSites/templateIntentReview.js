@@ -148,7 +148,7 @@ function parseJson(text) {
 function defaultAsk() {
   const openrouter = require('../ai/openrouterService');
   return async (messages, { signal } = {}) => {
-    const result = await openrouter.generateCompletion(messages, { temperature: 0, max_tokens: 2500, response_format: false, reasoning: { effort: 'low', exclude: true }, timeout: 60000, signal });
+    const result = await openrouter.generateCompletion(messages, { task: 'validation', temperature: 0, max_tokens: 2500, response_format: false, reasoning: { effort: 'low', exclude: true }, timeout: 60000, signal });
     return { content: String(result?.content || ''), usage: result?.usage || null };
   };
 }

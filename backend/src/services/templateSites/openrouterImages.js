@@ -30,9 +30,10 @@ function wantsImagesEndpoint(error) {
 
 async function post(path, body, { signal, timeout }) {
   const startedAt = Date.now();
-  const { data } = await axios.post(`${baseUrl()}${path}`, path === '/chat/completions' ? { usage: { include: true }, ...body } : body, { headers: headers(), timeout, signal, maxBodyLength: Infinity, maxContentLength: 80 * 1024 * 1024 });
+  // Admitted by the platform and account spend limits first (billing/spendGuard, WP3); its reported cost is counted.
+  const data = await require('../billing/spendGuard').guardedCall({ model: body?.model }, async () => (await axios.post(`${baseUrl()}${path}`, path === '/chat/completions' ? { usage: { include: true }, ...body } : body, { headers: headers(), timeout, signal, maxBodyLength: Infinity, maxContentLength: 80 * 1024 * 1024 })).data);
   // Every picture request is logged here (generated or enhanced, charged or not), against the user and work in the current AI context.
-  require('../ai/openrouterCallLog').recordResponse(data, { model: body?.model, kind: 'image', startedAt });
+  require('../ai/openrouterCallLog').recordResponse(data, { model: body?.model, requestedModel: body?.model, kind: 'image', startedAt });
   return data;
 }
 

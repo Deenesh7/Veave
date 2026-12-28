@@ -20,19 +20,9 @@ class FetchError extends Error {
   constructor(message, code = 'FETCH_FAILED', status = null) { super(message); this.code = code; this.status = status; }
 }
 
-/** The public-address test: the existing check plus the IPv6 forms that carry an IPv4 address. */
+/** The public-address test: the shared policy (security/networkPolicy). */
 function isBlockedAddress(address) {
-  if (!net.isIP(address)) return true;
-  if (capture.isPrivateAddress(address)) return true;
-  if (address.includes(':')) {
-    const value = address.toLowerCase().split('%')[0];
-    const dotted = /^(?:::ffff:|::|64:ff9b::)(\d+\.\d+\.\d+\.\d+)$/.exec(value);
-    if (dotted) return capture.isPrivateAddress(dotted[1]);
-    const hex = /^(?:::ffff:|64:ff9b::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(value);
-    if (hex) { const hi = parseInt(hex[1], 16); const lo = parseInt(hex[2], 16); return capture.isPrivateAddress(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`); }
-    if (value.startsWith('2002:')) return true; // 6to4 can embed any IPv4 address
-  }
-  return false;
+  return require('../../../security/networkPolicy').isBlockedAddress(address);
 }
 
 function guardedLookup(hostname, options, callback) {

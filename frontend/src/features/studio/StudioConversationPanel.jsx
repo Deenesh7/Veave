@@ -64,6 +64,7 @@ export function StudioConversationPanel({
   onStopGeneration,
   onUndo,
   onRedo,
+  history = null,
   onRollback,
   onOpenFile,
   sidePane = 'studio',
@@ -138,8 +139,10 @@ export function StudioConversationPanel({
     }))
     .filter(({ gen, isActive }) => isActive || !isOlderThanDay(gen.timestamp));
   const hasGenerations = lineageItems.length > 0;
-  const canDoUndo = canUndo !== undefined ? canUndo : (generationHistory && generationHistory.length > 1);
-  const canDoRedo = !!canRedo;
+  // The project's unified history decides what undo and redo can do (the conversation's own counters only when it is not given).
+  const canDoUndo = history ? history.canUndo : (canUndo !== undefined ? canUndo : (generationHistory && generationHistory.length > 1));
+  const canDoRedo = history ? history.canRedo : !!canRedo;
+  const historyLocked = Boolean(history && (history.busy || history.blocked));
 
   return (
     <aside className="w-84 sm:w-96 lg:w-[420px] h-full bg-white border-l border-[#E2E5E8] flex flex-col justify-between shrink-0 select-none relative z-20 shadow-xs">
@@ -175,8 +178,9 @@ export function StudioConversationPanel({
                   if (res && typeof res.catch === 'function') res.catch((err) => console.warn('Undo failed:', err));
                 } catch (e) { console.warn('Undo failed:', e); }
               }}
-              className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer"
-              title="Undo previous change"
+              disabled={historyLocked}
+              className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              title={history?.blocked ? 'Undo is unavailable while an AI change is running' : history?.undoLabel ? `Undo: ${history.undoLabel}` : 'Undo previous change'}
               aria-label="Undo"
             >
               <RotateCcw className="w-4 h-4" />
@@ -190,8 +194,9 @@ export function StudioConversationPanel({
                   if (res && typeof res.catch === 'function') res.catch((err) => console.warn('Redo failed:', err));
                 } catch (e) { console.warn('Redo failed:', e); }
               }}
-              className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer"
-              title="Redo forward change"
+              disabled={historyLocked}
+              className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              title={history?.blocked ? 'Redo is unavailable while an AI change is running' : history?.redoLabel ? `Redo: ${history.redoLabel}` : 'Redo forward change'}
               aria-label="Redo"
             >
               <RotateCw className="w-4 h-4" />

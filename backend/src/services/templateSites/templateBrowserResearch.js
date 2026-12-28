@@ -159,7 +159,7 @@ Rules: use ONLY the notes and tables given; a value the notes do not state is le
 function defaultStructure() {
   const openrouter = require('../ai/openrouterService');
   return async (messages, { signal } = {}) => {
-    const result = await openrouter.generateCompletion(messages, { temperature: 0, max_tokens: 4000, reasoning: { effort: 'minimal', exclude: true }, timeout: 90000, signal });
+    const result = await openrouter.generateCompletion(messages, { task: 'research', temperature: 0, max_tokens: 4000, reasoning: { effort: 'minimal', exclude: true }, timeout: 90000, signal });
     return String(result?.content || '');
   };
 }

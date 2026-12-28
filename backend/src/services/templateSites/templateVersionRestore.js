@@ -98,10 +98,12 @@ async function applySnapshot({ site, user, snapshot, kind, name, description = '
   let written = null;
   const createdRevisions = [];
   try {
-    for (let attempt = 0; attempt < 3 && written == null; attempt += 1) {
-      const read = attempt === 0 ? beforeFiles : await store.readSite(site);
-      try { written = await store.writeSite(site, next, read.projectRevision); }
-      catch (error) { if (!(error instanceof ConflictError) || attempt === 2) throw error; }
+    // One write, conditional on the revision just read: a change saved meanwhile is never overwritten by retrying with a newer
+    // revision (the restore is refused instead, and the owner restores again from the latest state).
+    try { written = await store.writeSite(site, next, beforeFiles.projectRevision, { kind: 'restore', label: `Restored ${snapshot.label || 'a version'}`, meta: { operation: kind, restoredFromId: restoredFromId ? String(restoredFromId) : null } }); }
+    catch (error) {
+      if (error instanceof ConflictError) throw new ConflictError('The website was changed while the version was being restored. Nothing was restored; try again.', 'PROJECT_CONFLICT');
+      throw error;
     }
     const pages = await reconcilePages(site, snapshot.pages);
     await TemplateSite.updateOne({ _id: site._id }, { $set: { brief: snapshot.brief || '', plan: snapshot.plan || null, theme: require('./templateTheme').readTheme(hydrated), typography: require('./templateTheme').readTheme(hydrated)?.typography || null, lastPageId: pages[0]?._id || null } });

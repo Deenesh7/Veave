@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import SectionEditModal from './SectionEditModal';
 import { penScript, blocksScript } from './sectionEditScripts';
-import { API_URL } from '../../config';
+import api from '../../services/api';
 import { Monitor, Tablet, Smartphone, RefreshCw, Maximize2, Minimize2, History, RotateCcw, X, Palette } from 'lucide-react';
 import { useTemplateStudioStore, readUi, writeUi } from '../../store/templateStudioStore';
 import { templateSiteService, apiMessage } from '../../services/templateSiteService';
@@ -16,12 +16,11 @@ import { cleanSource, resolveBusySections } from './panelLogic';
 import { ConfirmModal, PanelHeader, EmptyState, ErrorNote, IconButton, Spinner, Skeleton, GhostButton, PrimaryButton, ink, muted, line } from './ui';
 
 
-// The assistant a generated website can call: window.VEAVE_AI.ask(question, { topic }) -> Promise<string>. Published websites get the same helper.
-const siteAiRuntime = (projectId) => {
-  const base = String(API_URL || '/api').replace(/\/+$/, '');
-  const endpoint = /^https?:/i.test(base) ? `${base}/site-ai/ask` : `${window.location.origin}${base.startsWith('/') ? '' : '/'}${base}/site-ai/ask`;
-  return `<script>window.VEAVE_AI={endpoint:${JSON.stringify(endpoint)},project:${JSON.stringify(String(projectId || ''))},ask:function(q,o){o=o||{};var self=this;return fetch(self.endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({project:self.project,question:String(q||''),topic:o.topic||''})}).then(function(r){return r.json().catch(function(){return {};}).then(function(d){if(!r.ok||!d.success)throw new Error((d&&d.error&&d.error.message)||'The assistant is unavailable right now.');return d.answer;});});}};</script>`;
-};
+// The assistant a generated website can call: window.VEAVE_AI.ask(question, { topic }) -> Promise<string>. In the preview of a draft the
+// frame never calls the server itself (it is untrusted code with no account): it asks the studio, which calls the account-checked
+// preview endpoint and posts the answer back. Published websites call the public endpoint, which answers published content only.
+const SITE_AI_FRAME_RUNTIME = `<script>(function(){var n=0,wait={};window.addEventListener('message',function(e){var d=e.data;if(e.source!==window.parent||!d||d.type!=='veave-ai-answer'||!wait[d.id])return;var w=wait[d.id];delete wait[d.id];if(d.ok)w.resolve(String(d.answer||''));else w.reject(new Error(String(d.error||'The assistant is unavailable right now.')));});window.VEAVE_AI={ask:function(q,o){o=o||{};var id='a'+(++n)+'-'+Date.now();return new Promise(function(resolve,reject){wait[id]={resolve:resolve,reject:reject};setTimeout(function(){if(wait[id]){delete wait[id];reject(new Error('The assistant did not answer in time. Please try again.'));}},45000);window.parent.postMessage({type:'veave-ai-ask',id:id,question:String(q||'').slice(0,600),topic:String(o.topic||'').slice(0,200)},'*');});}};})();</script>`;
+const siteAiRuntime = () => SITE_AI_FRAME_RUNTIME;
 
 const DEVICES = [
   { id: 'desktop', label: 'Desktop', icon: Monitor, width: '100%', hint: 'Full width' },
@@ -240,6 +239,15 @@ export default function SitePreviewPanel({ className = '' }) {
       if (event.data?.type === 'studio-audio') {
         keepAudioChoice(useTemplateStudioStore.getState().site?.projectId, event.data.preference);
         setYtHeard(/^[A-Za-z0-9_-]{11}$/.test(event.data.youtube || '') ? event.data.youtube : '');
+      }
+      if (event.data?.type === 'veave-ai-ask') {
+        const projectId = useTemplateStudioStore.getState().site?.projectId;
+        const reply = (body) => { try { event.source.postMessage({ type: 'veave-ai-answer', id: event.data.id, ...body }, '*'); } catch { /* the frame was replaced */ } };
+        if (!projectId) { reply({ ok: false, error: 'The assistant is unavailable right now.' }); return; }
+        api.post(`/projects/${projectId}/assistant-preview`, { question: event.data.question, topic: event.data.topic || '' })
+          .then((res) => reply({ ok: true, answer: String(res.data?.answer || '') }))
+          .catch((error) => reply({ ok: false, error: error.response?.data?.error?.message || 'The assistant could not answer right now. Please try again.' }));
+        return;
       }
       if (event.data?.type === 'preview-rendered') { showRoute(routeRef.current); sendTextMode(); setTimeout(() => window.dispatchEvent(new CustomEvent('studio-request-texts')), 400); }
       if (event.data?.type === 'studio-edit-texts') window.dispatchEvent(new CustomEvent('studio-edit-texts', { detail: { name: String(event.data.name || 'This section'), items: (Array.isArray(event.data.items) ? event.data.items : []).slice(0, 120) } }));

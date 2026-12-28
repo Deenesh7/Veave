@@ -102,6 +102,9 @@ function defaultCallModel(mode = 'edit') {
   const model = (mode === 'edit' && process.env.TEMPLATE_EDIT_MODEL) || process.env.TEMPLATE_OPENROUTER_MODEL || process.env.INCREMENTAL_OPENROUTER_MODEL || process.env.CLONE_OPENROUTER_MODEL || undefined;
   return async (messages, { signal } = {}) => {
     const options = {
+      // The page writer: a whole website's pages are its main generation, a page or section edit a large edit; inside a repair round
+      // (runAsTask) the same writer is counted and routed as that repair.
+      task: require('../ai/executionBudget').stepTask() || (mode === 'website' ? 'generation' : 'edit_large'),
       model, temperature: 0.2, max_tokens: Number.parseInt(process.env.TEMPLATE_PAGE_MAX_TOKENS, 10) || 16000,
       timeout: Number.parseInt(process.env.OPENROUTER_GENERATION_TIMEOUT_MS, 10) || 300000,
       // The page writer thinks before it answers (TEMPLATE_REASONING_EFFORT: minimal, low, medium or high; medium by default).
@@ -121,11 +124,11 @@ function defaultCallText(mode = 'edit') {
   const jobManager = require('../ai/jobManager');
   const model = (mode === 'edit' && process.env.TEMPLATE_EDIT_MODEL) || process.env.TEMPLATE_OPENROUTER_MODEL || process.env.INCREMENTAL_OPENROUTER_MODEL || process.env.CLONE_OPENROUTER_MODEL || undefined;
   return async (messages, { signal, maxTokens = 32000 } = {}) => {
-    const options = { model, temperature: 0.1, max_tokens: maxTokens, timeout: Number.parseInt(process.env.OPENROUTER_GENERATION_TIMEOUT_MS, 10) || 300000, reasoning: { effort: 'low', exclude: true }, response_format: false, ...(signal ? { signal } : {}) };
+    const options = { task: require('../ai/executionBudget').stepTask() || (mode === 'website' ? 'generation' : 'edit_large'), model, temperature: 0.1, max_tokens: maxTokens, timeout: Number.parseInt(process.env.OPENROUTER_GENERATION_TIMEOUT_MS, 10) || 300000, reasoning: { effort: 'low', exclude: true }, response_format: false, ...(signal ? { signal } : {}) };
     let answer = await jobManager.withTransientRetry(() => openrouterService.generateCompletion(messages, options), { signal, retryTimeouts: false });
     // A cut-off delimiter answer is continued (twice at most), like the incremental editor does.
     for (let more = 0; more < 2 && answer?.finishReason === 'length' && !aiProtocol.hasCompleteStructuredResponse(answer); more += 1) {
-      const next = await openrouterService.generateCompletion([...messages, { role: 'assistant', content: String(answer.content || '') }, { role: 'user', content: 'Continue exactly where the interrupted response stopped. Do not repeat earlier text. Output only the remaining delimiter content, close every open FILE, PATCH, SEARCH and REPLACE tag, then stop.' }], { ...options, temperature: 0, max_tokens: 16000 });
+      const next = await openrouterService.generateCompletion([...messages, { role: 'assistant', content: String(answer.content || '') }, { role: 'user', content: 'Continue exactly where the interrupted response stopped. Do not repeat earlier text. Output only the remaining delimiter content, close every open FILE, PATCH, SEARCH and REPLACE tag, then stop.' }], { ...options, model: answer?.model || options.model, pinModel: Boolean(answer?.model), countAs: 'other', temperature: 0, max_tokens: 16000 });
       answer = { ...next, content: aiProtocol.appendResponseContinuation(String(answer.content || ''), next?.content) };
     }
     if (answer?.reasoning && answer.content === answer.reasoning) answer = { ...answer, content: '' };
@@ -285,7 +288,19 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   const callText = deps.callText || (deps.callModel ? null : defaultCallText(siteContext?.mode === 'website' ? 'website' : 'edit'));
   const localizeImages = deps.localizeImages || defaultLocalizeImages;
   const discoverImages = deps.discoverImages === undefined ? defaultDiscoverImages : deps.discoverImages;
-  const buildGate = deps.buildGate === undefined ? validation.runBuildGate : deps.buildGate;
+  const rawBuildGate = deps.buildGate === undefined ? validation.runBuildGate : deps.buildGate;
+  // Every passed build is stamped with the fingerprint of the exact files it built (finalValidationGate), and remembers what it tested, so
+  // the job can tell whether the files it saves are still the ones that passed and, if not, test the final files the same way.
+  const finalValidationGate = require('../ai/finalValidationGate');
+  const GATE_OPTIONS = Symbol('gateOptions');
+  const buildGate = rawBuildGate ? async (gateFiles, gateOptions = {}) => {
+    const out = await rawBuildGate(gateFiles, gateOptions);
+    if (out && Array.isArray(out.files)) {
+      finalValidationGate.stamp(out, finalValidationGate.TEMPLATE_OPTIONS);
+      Object.defineProperty(out, GATE_OPTIONS, { value: { routes: gateOptions.routes, extraTests: gateOptions.extraTests }, configurable: true });
+    }
+    return out;
+  } : rawBuildGate;
   const text = String(instruction || '').trim();
   if (!text) throw new PageGenerationError('Describe the change you want for this page.', { code: 'EMPTY_INSTRUCTION' });
 
@@ -710,9 +725,12 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
       const targeted = (round > 0 || carried) && repair?.targeted ? repair.targeted : null;
       if (targeted) repairKind = 'targeted';
       if (targeted) logger.info(`The ${page.name} page: targeted repair of ${targeted.problems} problem(s) (${targeted.lines} line(s) of code, ${targeted.facts} fact(s)) instead of the whole page request.`);
+      // A repair round is counted and routed as a repair in the job's AI budget (the first write is the page's generation).
+      const executionBudget = require('../ai/executionBudget');
+      const asStep = (fn) => { if (round === 0 && !carried) return fn(); executionBudget.current()?.noteRepairAttempt(); return executionBudget.runAsTask('repair', fn); };
       const response = targeted
-        ? await timed(`repair ${round + (carried ? 1 : 0)} (targeted)`, () => (callText || callModel)(targeted.messages, { signal, maxTokens: 8000 }))
-        : await timed(round === 0 && !carried ? 'write page' : `repair ${round + (carried ? 1 : 0)}`, () => askUsable(promptFor(repair, startFrom), startFrom));
+        ? await timed(`repair ${round + (carried ? 1 : 0)} (targeted)`, () => asStep(() => (callText || callModel)(targeted.messages, { signal, maxTokens: 8000 })))
+        : await timed(round === 0 && !carried ? 'write page' : `repair ${round + (carried ? 1 : 0)}`, () => asStep(() => askUsable(promptFor(repair, startFrom), startFrom)));
       usage = sumUsage(usage, response.usage);
       if (contextRecord && round === 0 && !carried && !contextRecord.promptTokens.actual) { contextRecord.promptTokens.actual = Number(response.usage?.prompt_tokens ?? response.usage?.promptTokens) || null; try { deps.onContext?.(contextRecord); } catch { /* recording is optional */ } }
       applied = applyAnswer(startFrom, response, scope, page, { allowPatch, shownLimit: OWNED_FILE_LIMIT });
@@ -946,6 +964,7 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   /* ---- production build + every route in the browser, with page-scoped repairs ---- */
   let report = { status: 'passed', validationMode: 'static-only', checks: [] };
   let finalFiles = candidate;
+  let buildValidation = null;
   let behavior = { status: 'unavailable', tests: [], reason: 'Behaviour tests were not run.' };
   if (buildGate) {
     const styleOnly = false; // look-only changes are tested too: the exact colour, size or text asked for is asserted
@@ -975,7 +994,7 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
     // The kind of task decides which routes and viewports the browser visits (every page and the phone view for a menu or shared change).
     let taskTests = [];
     try { taskTests = task ? taskValidator.browserTests({ task, graph: require('./templateDependencyGraph').buildGraph(candidate, pages), pages, routeOf: sampleRoute }).filter((item) => !(routes.includes(item.path) && item.viewports.length === 1)) : []; } catch { taskTests = []; }
-    const gateRepair = async (current, diagnostics) => {
+    const gateRepairRaw = async (current, diagnostics) => {
       // A problem of the look check is not a problem of the page: rewriting the page cannot fix it.
       if (visualTests.length && diagnostics.length && diagnostics.every(visualRelated)) return [];
       // A test that fails on its own selector (it matches several elements) is not fixed by rewriting the page.
@@ -1022,7 +1041,7 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
     };
     // One targeted repair of how the section looks: the reviewer's problems and the owner's words, the page's own files, patches only.
     // It may not cost the page its content (the same guard as the build repair); an answer that cannot be applied simply ends the repair.
-    const visualRepair = async (current, judged, plan) => {
+    const visualRepairRaw = async (current, judged, plan) => {
       try {
         const gateScope = validation.pageScope({ files: current, page, pages, template, siteWide, task, graph: dependencyGraph, includeSharedContent: Boolean(policy?.rewrite), sectionNames: validation.namedSections(text), sectionPhrases });
         const ownFiles = gateScope.ownedList.map((path) => current.find((file) => file.path === path)).filter(Boolean);
@@ -1047,6 +1066,10 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
     // owner is never shown a server error. A real error in the page code still goes to the repair loop and, if it cannot be fixed, fails.
     const environmental = (error) => error?.report?.failureKind === 'infrastructure' || error?.report?.failureKind === 'timeout';
     const pause = (ms) => new Promise((resolve) => { const timer = setTimeout(resolve, ms); signal?.addEventListener?.('abort', () => { clearTimeout(timer); resolve(); }, { once: true }); });
+    // The build's code repairs and the visual repair are counted and routed as such in the job's AI budget.
+    const executionBudget = require('../ai/executionBudget');
+    const gateRepair = (current, diagnostics) => { executionBudget.current()?.noteRepairAttempt(); return executionBudget.runAsTask('repair', () => gateRepairRaw(current, diagnostics)); };
+    const visualRepair = (current, judged, plan) => executionBudget.runAsTask('visual_repair', () => visualRepairRaw(current, judged, plan));
     let environmentError = null;
     let gateError = null;
     for (let tryNumber = 1; tryNumber <= 3 && !gated; tryNumber += 1) {
@@ -1218,6 +1241,11 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
       return original;
     });
     for (const original of candidate) if (!finalFiles.some((file) => file.path === original.path)) finalFiles = [...finalFiles, original];
+    // The build that passed, and how to run the same build (no repairs) on files changed after it (the put-back above, the job's later steps).
+    if (gated && finalValidationGate.stampOf(gated)) {
+      const used = gated[GATE_OPTIONS] || { routes, extraTests: behavior.tests.concat(taskTests) };
+      buildValidation = { validated: gated, revalidate: (filesNow) => buildGate(filesNow, { routes: used.routes, extraTests: used.extraTests, signal, maxRepairs: 0 }) };
+    }
     const finalChanged = store.diffFiles(baseline, finalFiles).changed.map((item) => item.path);
     const finalProblems = checkCandidate({ baseline, candidate: finalFiles, scope, page, pages, template, changedPaths: finalChanged, attachments, instruction: text, siteWide, rewrite: siteContext?.mode === 'website', policy, originalFiles: originals }).concat(gateProblems(finalFiles));
     const blockingFinal = finalProblems.filter((item) => !advisory(item));
@@ -1299,7 +1327,7 @@ async function regeneratePage({ template, page, pages, files, instruction, sourc
   }
   const agentAudit = agentRun ? { ...agentRun.summary, audit: agentInvestigation.auditPlan(agentRun.plan, diff.changed.map((item) => item.path)) } : null;
   if (agentAudit?.audit?.unplanned.length) logger.info(`The ${page.name} page: the change touched ${agentAudit.audit.unplanned.join(', ')}, which the plan did not list.`);
-  return { task: task ? { ...task, verification: taskReport, ...(agentAudit ? { agent: agentAudit } : {}) } : null, knowledge: knowledgeReport, contentValidation, workList,
+  return { ...(buildValidation ? { [finalValidationGate.RESULT]: buildValidation } : {}), task: task ? { ...task, verification: taskReport, ...(agentAudit ? { agent: agentAudit } : {}) } : null, knowledge: knowledgeReport, contentValidation, workList,
     scope: { scope: scopeDecision.scope, sections: scopeDecision.sections, reason: scopeDecision.reason, narrowed: scopeDecision.narrowed },
     target: target ? { name: target.name, officialUrl: target.officialUrl, oldNames: target.oldNames, rewrite: target.rewrite } : null,
     evidence: evidence ? { data: evidenceModule.toJSON(evidence), coverage } : null, researchResult: research || null, intent: intentEngine.summarize(intentResult, policy), research: require('./templateWebResearch').summarize(research), files: finalFiles, changed: diff.changed, previous: diff.previous, changedPaths: diff.changed.map((item) => item.path), report, usage, attempts, dropped, reviewNotes, autoCorrected, notices, repairLog, pictures: pictureReport, entity: entity ? { found: [...new Set(entity.assets.map((asset) => asset.entity))], missing: entity.missing.map((item) => item.name) } : null };

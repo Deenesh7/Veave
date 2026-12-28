@@ -48,6 +48,10 @@ const templateGenerationJobSchema = new mongoose.Schema({
   result: { type: mongoose.Schema.Types.Mixed, default: null },
   // The validated change waiting to be saved (set when the job enters `committing`), so an interrupted save is finished, not regenerated.
   pendingCommit: { type: mongoose.Schema.Types.Mixed, default: null },
+  // The job's AI execution budget record (services/ai/executionBudget): calls by kind, tokens, models, fallbacks and why it stopped.
+  aiBudget: { type: mongoose.Schema.Types.Mixed, default: null },
+  // The final validation gate (services/ai/finalValidationGate): whether the exact final files had to be built again, and which changed.
+  finalValidation: { type: mongoose.Schema.Types.Mixed, default: null },
   attempts: { type: Number, default: 0 },
   repairRounds: { type: Number, default: 0 },
   // Charge once per job (same claim pattern as GenerationJob).
@@ -94,7 +98,9 @@ const templateGenerationJobSchema = new mongoose.Schema({
   startedAt: { type: Date, default: null },
   completedAt: { type: Date, default: null },
   idempotencyKey: { type: String, default: null },
-  activeKey: { type: String, default: null }
+  activeKey: { type: String, default: null },
+  // WP3: a credit charge for this job failed and is retried by billing recovery (services/billing/recovery).
+  billingPending: { type: Boolean, default: false, index: true }
 }, { timestamps: true });
 
 // One running job per page: a second regenerate of the same page while one is active is refused, not queued behind it. `activeKey` is

@@ -55,11 +55,21 @@ function defaultAsk() {
 }
 
 /** What pictures to make: [{ subject, section, aspect, alt }] (empty when none are wanted or the plan cannot be made). */
+/** The picture planner, or null when there is none (no injected planner and no model key). */
+const plannerOf = (deps = {}) => deps.askPicturePlan || (process.env.OPENROUTER_API_KEY ? defaultAsk() : null);
+/**
+ * Whether pictures can be planned at all: a planner exists and the picture allowance (PAGE_IMAGE_MAX, or PAGE_REWRITE_IMAGES for a
+ * rewrite) is above 0. When it is false planPictures plans nothing, so callers skip the work that only feeds the planner (rendering
+ * the page to list its current pictures).
+ */
+function canPlan({ rewriteFor = '', deps = {} } = {}) {
+  return Boolean(deps.askPicturePlan || process.env.OPENROUTER_API_KEY) && (rewriteFor ? rewritePictures() : maxPictures()) > 0;
+}
+
 async function planPictures({ ownerWords, page, sections = [], website = '', records = [], recordsPath = '', focus = '', rewriteFor = '', existing = [], wanted: wantedByIntent, action = '', unnamed = false, replaceAll = false, deps = {}, signal }) {
-  const ask = deps.askPicturePlan || (process.env.OPENROUTER_API_KEY ? defaultAsk() : null);
-  if (!ask) return { pictures: [], usage: null };
+  if (!canPlan({ rewriteFor, deps })) return { pictures: [], usage: null };
+  const ask = plannerOf(deps);
   const max = rewriteFor ? rewritePictures() : maxPictures();
-  if (!max) return { pictures: [], usage: null };
   // A rewrite for a new subject does not name pictures, but every picture on the page shows the old subject: new ones are planned for it.
   const rewriteNote = rewriteFor ? `\n\nPAGE REWRITE: the page is being rewritten for ${rewriteFor}. Its current pictures belong to a different website, so they are all REPLACED with new ones. Plan one 16:9 picture for the hero / first section and one 4:3 picture for each other main section that should show a picture (about, facilities, programmes, services ...), at most ${max} in total, each showing what that section is about for ${rewriteFor}.` : '';
   const messages = [
@@ -218,4 +228,4 @@ function replacing(entry) {
   return '';
 }
 
-module.exports = { wantsPictures, planPictures, fallbackPlan, entriesFor, asAttachments, placeholderFile, maxPictures, rewritePictures, SYSTEM };
+module.exports = { wantsPictures, canPlan, planPictures, fallbackPlan, entriesFor, asAttachments, placeholderFile, maxPictures, rewritePictures, SYSTEM };

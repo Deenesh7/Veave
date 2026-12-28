@@ -28,7 +28,7 @@ const siteImages = require('./templateSiteImages');
 const versions = require('./templateVersionService');
 const versionRestore = require('./templateVersionRestore');
 const semantic = require('./templateSemanticValidator');
-const { NotFoundError, ValidationError, ConflictError } = require('../../utils/errors');
+const { NotFoundError, ValidationError, ConflictError, FinalValidationError } = require('../../utils/errors');
 const { mergeText } = require('../ai/threeWayMerge');
 const TemplateAsset = require('../../models/TemplateAsset');
 const { dehydrateFiles } = require('../storage/s3BlobStorage');
@@ -235,7 +235,7 @@ const leaseFilter = () => ({ $or: [{ leaseExpiresAt: null }, { leaseExpiresAt: {
 
 const HEAL_TRIES = Number(process.env.TEMPLATE_HEAL_TRIES) > 0 ? Number(process.env.TEMPLATE_HEAL_TRIES) : 3;
 // Failures a new try can fix. Never retried: cancelling, a missing key or credits, an empty instruction, a missing page, or a site that someone else changed.
-const NOT_HEALABLE = /^(EMPTY_INSTRUCTION|NEEDS_CLARIFICATION|PAGE_FILE_MISSING|SITE_CHANGED|UNDO_USES_VERSIONS|OPENROUTER_AUTH_ERROR|OPENROUTER_INSUFFICIENT_CREDITS|OPENROUTER_CONTEXT_TOO_LONG|PLAN_LIMIT.*)$/;
+const NOT_HEALABLE = /^(AI_BUDGET_EXHAUSTED|AI_MODEL_CONFIG_INVALID|FINAL_VALIDATION_FAILED|STALE_VALIDATION|EMPTY_INSTRUCTION|NEEDS_CLARIFICATION|PAGE_FILE_MISSING|SITE_CHANGED|UNDO_USES_VERSIONS|OPENROUTER_AUTH_ERROR|OPENROUTER_INSUFFICIENT_CREDITS|OPENROUTER_CONTEXT_TOO_LONG|PLAN_LIMIT.*)$/;
 function isHealable(error) {
   if (!error || error instanceof JobCancelled || error?.name === 'AbortError' || error?.name === 'OpenRouterAuthError' || error?.name === 'PlanLimitError') return false;
   return !NOT_HEALABLE.test(String(error.code || ''));
@@ -271,6 +271,8 @@ function repeatSignature(error, generator) {
 
 function failureCode(error, { timedOut = false } = {}) {
   if (timedOut) return 'JOB_TIMEOUT';
+  if (['AI_BUDGET_EXHAUSTED', 'AI_MODEL_CONFIG_INVALID', 'FINAL_VALIDATION_FAILED', 'STALE_VALIDATION'].includes(error?.code)) return error.code;
+  if (error?.budgetStopped) return 'AI_BUDGET_EXHAUSTED';
   if (error?.code && /^[A-Z_]+$/.test(error.code) && ['PAGE_VALIDATION_FAILED', 'BUILD_VALIDATION_FAILED', 'FINAL_CHECK_FAILED', 'MODEL_ANSWER_UNUSABLE', 'NO_USABLE_CHANGES', 'INTENT_NOT_MET', 'NO_EFFECTIVE_CHANGE', 'EMPTY_INSTRUCTION', 'PAGE_FILE_MISSING', 'SITE_CHANGED', 'UNDO_USES_VERSIONS', 'NEEDS_CLARIFICATION', 'PLAN_FAILED', 'PLAN_UNUSABLE', 'IDENTITY_FAILED', 'PLAN_LIMIT_REACHED'].includes(error.code)) return error.code;
   if (error?.code === 'OPENROUTER_INSUFFICIENT_CREDITS') return 'PROVIDER_CREDITS';
   if (error?.code === 'OPENROUTER_AUTH_ERROR') return 'PROVIDER_AUTH';
@@ -285,6 +287,7 @@ function failureCode(error, { timedOut = false } = {}) {
 class TemplateJobManager {
   constructor() {
     this.active = new Map();   // jobId -> AbortController (jobs running in THIS process)
+    this.profiles = new Map(); // jobId -> the execution profile of a job running in THIS process (stored with its terminal state)
     this.deps = {};            // test seam: { callModel, localizeImages, discoverImages, buildGate }
     this.sweeper = null;
   }
@@ -445,9 +448,13 @@ class TemplateJobManager {
     // Progress only goes forward: a retry ("Improving the result, try 2 of 3") or a repair moves the state back, never the bar.
     const { progress, ...rest } = extra;
     const value = progress ?? PROGRESS[to];
+    // A job that ends (completed, failed, cancelled) is stored with its execution profile in the SAME write: whoever sees the final state
+    // also sees the profile (it used to be stored only afterwards, so a reader right after the end could find none).
+    const live = ['completed', 'failed', 'cancelled'].includes(to) ? this.profiles.get(jobId) : null;
+    const profiled = live && (live.stages.length || live.calls.length) ? { profile: require('../../utils/jobProfiler').report({ ...live, endedAt: Date.now() }) } : {};
     return TemplateGenerationJob.findOneAndUpdate(
       { jobId, status: { $in: FROM[to] } },
-      { $set: { status: to, ...(['completed', 'failed', 'cancelled'].includes(to) ? { activeKey: null } : {}), ...(to === 'completed' ? { phase: 'COMPLETED' } : to === 'failed' ? { phase: 'FAILED' } : {}), ...rest }, ...(Number.isFinite(value) ? { $max: { progress: value } } : {}) },
+      { $set: { status: to, ...profiled, ...(['completed', 'failed', 'cancelled'].includes(to) ? { activeKey: null } : {}), ...(to === 'completed' ? { phase: 'COMPLETED' } : to === 'failed' ? { phase: 'FAILED' } : {}), ...rest }, ...(Number.isFinite(value) ? { $max: { progress: value } } : {}) },
       { new: true }
     );
   }
@@ -574,19 +581,42 @@ class TemplateJobManager {
     // research context (what the picture stage and the page writer research together).
     const profiler = require('../../utils/jobProfiler');
     const profile = profiler.create(jobId);
+    this.profiles.set(jobId, profile);
     try {
       // Every OpenRouter call made while this job runs is recorded against the job's user.
-      await require('../../utils/aiContext').run({ userId: claimed.userId, projectId: claimed.projectId || null, feature: require('../ai/openrouterCallLog').featureForJob(claimed.type), jobId, profile, jobResearch: {} }, async () => {
-        if (claimed.pendingCommit) await this.finishCommit(claimed);
-        else if (claimed.type === 'site-customize') await this.runCustomize(claimed, controller.signal);
-        else await require('../../utils/modelScope').run(process.env.TEMPLATE_EDIT_MODEL, () => this.runRegenerate(claimed, controller.signal)); // the page and section editors use their own model
-      });
+      // One AI execution budget for the whole job (services/ai/executionBudget): every model call underneath, retries, repairs and the
+      // self-healing tries included, is checked against it. A page or section change uses the template limits, a whole website the build
+      // limits; each with this job's own time limit unless one is configured. A job resumed after a restart continues from the stored record.
+      const executionBudget = require('../ai/executionBudget');
+      const wholeSite = claimed.type === 'site-customize';
+      const budgetProfile = wholeSite ? 'build' : 'template';
+      const timeSet = Boolean(process.env[`AI_BUDGET_${budgetProfile.toUpperCase()}_MAX_SECONDS`]);
+      const budget = new executionBudget.ExecutionBudget({ profile: budgetProfile, label: jobId, limits: timeSet ? null : { maxSeconds: Math.round(limit / 1000) } }).restore(claimed.aiBudget);
+      let writing = null;
+      const persistBudget = () => TemplateGenerationJob.updateOne({ jobId }, { $set: { aiBudget: budget.summary() } }).catch(() => {});
+      budget.onChange = () => { if (!writing) writing = persistBudget().finally(() => { writing = null; }); };
+      try {
+        await require('../../utils/aiContext').run({ userId: claimed.userId, projectId: claimed.projectId || null, feature: require('../ai/openrouterCallLog').featureForJob(claimed.type), jobId, profile, jobResearch: {} }, () => executionBudget.runWithBudget(budget, async () => {
+          if (claimed.pendingCommit) await this.finishCommit(claimed);
+          else if (claimed.type === 'site-customize') await this.runCustomize(claimed, controller.signal);
+          else await require('../../utils/modelScope').run(process.env.TEMPLATE_EDIT_MODEL, () => this.runRegenerate(claimed, controller.signal)); // the page and section editors use their own model
+        }));
+      } catch (error) {
+        // A failure underneath that hid the budget's own error (wrapped in another message) is still reported as the budget stop.
+        if (budget.exhausted() && !['AI_BUDGET_EXHAUSTED', 'JOB_CANCELLED'].includes(error?.code) && error?.name !== 'AbortError') error.budgetStopped = true;
+        throw error;
+      } finally {
+        await writing;
+        await persistBudget();
+      }
     } catch (error) {
       await this.fail(claimed, error, { timedOut, leaseLost });
     } finally {
       clearInterval(heartbeat);
       clearTimeout(timer);
       this.active.delete(jobId);
+      this.profiles.delete(jobId);
+      // The complete profile (anything recorded after the final state was stored included) replaces the one stored with that state.
       if (profile.stages.length || profile.calls.length) {
         profile.endedAt = Date.now();
         const summary = profiler.report(profile);
@@ -1121,14 +1151,43 @@ class TemplateJobManager {
     await this.progress(job.jobId, 'validating', leftBlocking ? `Checks finished: ${leftBlocking} content problem(s) noted for your review` : 'Checks passed');
     // The website's shared identity (its name, tagline and contact details, the document title and description) follows the change.
     await this.syncSharedIdentity({ job, page, files, result });
+    // FINAL VALIDATION GATE: the files about to be saved (after card pictures, the rules correction, requirement repairs and the shared
+    // identity sync, all of which run after the build) must be the files that passed the build, or pass the same build again now.
+    const validatedFingerprint = await this.finalBuildCheck({ job, page, files, result, signal });
+    if (validatedFingerprint.result) result = validatedFingerprint.result;
     // From here the result is stored on the job before anything else is written: whatever happens next, saving can be finished.
     const assets = await collectAssets(result.files, result.changedPaths);
-    const pendingCommit = { pageId: String(page._id), changed: result.changed, previous: result.previous, assets, pictures: (result.pictures?.placed || []).slice(0, 40), validation: { mode: result.report?.validationMode || null, status: result.report?.status || null, attempts: result.attempts, functional: result.report?.functional || null }, usage: result.usage, entity: result.entity, intent: result.intent || null, research: result.research || null , outcome };
+    const pendingCommit = { validatedFingerprint: validatedFingerprint.fingerprint, pageId: String(page._id), changed: result.changed, previous: result.previous, assets, pictures: (result.pictures?.placed || []).slice(0, 40), validation: { mode: result.report?.validationMode || null, status: result.report?.status || null, attempts: result.attempts, functional: result.report?.functional || null }, usage: result.usage, entity: result.entity, intent: result.intent || null, research: result.research || null , outcome };
     await require('../../utils/jobProfiler').stage('persistence', async () => {
       await this.progress(job.jobId, 'committing', 'Saving the new version');
       await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { pendingCommit, usage: result.usage } });
       await this.finishCommit(await TemplateGenerationJob.findOne({ jobId: job.jobId }));
     });
+  }
+
+  /**
+   * The final validation of a page change (finalValidationGate): the files to save are compared with the files the generator's build
+   * passed. Unchanged → that build covers them. Changed → the same build (same routes and browser tests, no repairs) runs on the exact final
+   * files; a failure saves nothing. Returns { fingerprint, result }: the fingerprint saving checks again (other jobs may write meanwhile),
+   * and the result when the final build's own deterministic fixes changed files. With the build check switched off (no build gate), there is
+   * no build to compare with: fingerprint null.
+   */
+  async finalBuildCheck({ job, files, result, signal }) {
+    const gate = require('../ai/finalValidationGate');
+    const built = result?.[gate.RESULT];
+    if (!built) { logger.info(`Template job ${job.jobId}: no build validation ran for this change (the build check is off); the final build check is skipped.`); return { fingerprint: null, result: null }; }
+    signal?.throwIfAborted();
+    const final = await gate.ensureFinal({
+      files: result.files, validated: built.validated, revalidate: built.revalidate, label: `Template job ${job.jobId}`,
+      onRevalidate: async (changed) => { await this.progress(job.jobId, 'validating', 'Checking the final version before saving'); await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { finalValidation: { revalidated: true, changedPaths: changed.slice(0, 50) } } }).catch(() => {}); }
+    });
+    if (!final.revalidated) return { fingerprint: final.fingerprint, result: null };
+    // The final build passed. What it built is what is saved (the lockfile stays the site's own: it is never part of a page change).
+    const lock = result.files.find((file) => file.path === 'package-lock.json');
+    const built2 = final.files.filter((file) => file.path !== 'package-lock.json').concat(lock ? [lock] : []);
+    if (gate.fingerprint(built2, gate.TEMPLATE_OPTIONS) === gate.fingerprint(result.files, gate.TEMPLATE_OPTIONS)) return { fingerprint: final.fingerprint, result: null };
+    const diff = store.diffFiles(files, built2);
+    return { fingerprint: final.fingerprint, result: { ...result, files: built2, changed: diff.changed, previous: diff.previous, changedPaths: diff.changed.map((file) => file.path) } };
   }
 
   /** The shared identity after the page change (templateSharedIdentity): its files join this change's version; what it cannot fix is told. */
@@ -1366,7 +1425,11 @@ class TemplateJobManager {
       }
       for (const asset of newAssets) next = [...next, { path: asset.path, content: '', blob: asset.blob, encoding: 'base64', language: asset.language }];
       store.assertNoNewProblems(current, next);
-      writtenRevision = await store.writeSite(site, next, projectRevision);
+      // FINAL VALIDATION GATE at the write: the exact site about to be written must be the one the page change's build validated. When
+      // another job saved meanwhile (a merged file, another page changed), the site written is not that one: it is built and tested again
+      // (no repairs) and written only if it passes and the build changed nothing.
+      await this.finalSiteCheck({ job, page, pending, next });
+      writtenRevision = await store.writeSite(site, next, projectRevision, { kind: 'template_edit', jobId: job.jobId, userId: job.userId, label: String(instruction ?? job.instruction ?? (page ? `Updated ${page.name}` : 'Updated the website')).slice(0, 200), meta: { pageId: page?._id ? String(page._id) : null, type: job.type } });
     }
     for (const asset of pending.assets || []) {
       // The site's own record of the picture: the same bytes are stored once per site.
@@ -1385,6 +1448,24 @@ class TemplateJobManager {
     } catch (error) {
       if (writtenRevision != null) await store.rollbackSite(site, current, writtenRevision).catch(() => {});
       throw error;
+    }
+  }
+
+  async finalSiteCheck({ job, page, pending, next }) {
+    if (!pending.validatedFingerprint) return; // no build ran for this change (the build check is off, or a change saved before the gate)
+    const gate = require('../ai/finalValidationGate');
+    if (gate.fingerprint(next, gate.TEMPLATE_OPTIONS) === pending.validatedFingerprint) return;
+    const runGate = this.deps.buildGate === undefined ? require('./templateValidationService').runBuildGate : this.deps.buildGate;
+    if (!runGate) return;
+    logger.info(`Template job ${job.jobId}: the site changed while this change was saved; building and testing the merged site before writing it.`);
+    let built;
+    try {
+      built = await runGate(next, { routes: [page?.route || '/'], extraTests: [], maxRepairs: 0 });
+    } catch (error) {
+      throw new FinalValidationError(`The page change merged with another change made at the same time did not pass the build, so nothing was saved. ${String(error?.message || error).replace(/\s+/g, ' ').slice(0, 400)}`, { report: error?.report || null });
+    }
+    if (!built || !Array.isArray(built.files) || gate.fingerprint(built.files, gate.TEMPLATE_OPTIONS) !== gate.fingerprint(next, gate.TEMPLATE_OPTIONS)) {
+      throw new FinalValidationError('The page change merged with another change made at the same time needed further fixes to pass the build, so nothing was saved. Run the change again.', { code: 'FINAL_VALIDATION_FAILED' });
     }
   }
 
@@ -1487,9 +1568,13 @@ class TemplateJobManager {
         await require('../../models/AIUsage').create({ userId: job.userId, projectId: site?.projectId, model: 'template-studio', provider: 'openrouter', inputTokens: 0, outputTokens: tokens, totalTokens: tokens, usageSource: 'reported' });
       }
       if (delta) await billing.chargeFixedCredits(job.userId, delta, { projectId: (await TemplateSite.findById(fresh.siteId).select('projectId').lean())?.projectId });
+      if (delta) await TemplateGenerationJob.updateOne({ jobId: job.jobId, billingPending: true }, { $set: { billingPending: false } }).catch(() => {});
     } catch (error) {
-      await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { creditsCharged: already, tokensRecorded: recorded } }).catch(() => {});
-      logger.error(`Template job ${job.jobId}: credit charge failed: ${error.message}`);
+      // WP3 / F-AI2: a failed charge is never just logged and forgotten. The claim is put back and the job is marked billingPending, so
+      // billing recovery charges the same difference again (and the administrators are told).
+      await TemplateGenerationJob.updateOne({ jobId: job.jobId }, { $set: { creditsCharged: already, tokensRecorded: recorded, billingPending: true } }).catch(() => {});
+      logger.error(`Template job ${job.jobId}: credit charge failed: ${error.message}; billing recovery will retry it.`);
+      await require('../admin/notificationService').create({ type: 'BILLING', severity: 'warning', title: 'A template job could not be charged yet', message: `${job.jobId}: ${String(error.message).slice(0, 300)}. Billing recovery retries it.`, data: { jobId: job.jobId }, dedupeKey: `template-charge:${job.jobId}` }).catch(() => {});
     }
   }
 
@@ -1638,6 +1723,9 @@ class TemplateJobManager {
       if (!subject || /\b(?:remove|delete|without|no)\s+(?:the\s+|all\s+|any\s+)?(?:images?|photos?|pictures?)\b/i.test(owner)) return [];
       rewriteFor = subject;
     }
+    // Nothing can be planned (no picture planner, or a picture allowance of 0): planPictures would plan none, so the page is not rendered
+    // to list its current pictures for it (a full browser render whose result would be discarded).
+    if (!pictures.canPlan({ rewriteFor, deps: this.deps })) return [];
     let sections = [];
     const pageSource = (files.find((file) => file.path === page.componentPath) || {}).content || '';
     try { sections = require('./templatePageService').extractSections(pageSource).map((item) => item.name); } catch { /* sections are optional */ }

@@ -1,3 +1,4 @@
+const { untrustedFetch } = require('../security/networkPolicy'); // every download of an untrusted URL: DNS-pinned, redirects re-validated (WP2 / F-SEC5)
 const { ValidationError } = require('../../utils/errors');
 const { sniffImage } = require('../ai/remoteImageLocalizer');
 const urlGuard = require('../ai/research/browser/safety').createHostGuard();
@@ -53,7 +54,7 @@ async function download(address, accept = 'image/avif,image/webp,image/png,image
     try { await urlGuard(current); } catch (error) { throw problem(`That address cannot be used: ${error.message}`, 'UNSAFE_ADDRESS'); }
     let response;
     try {
-      response = await fetch(current, { redirect: 'manual', headers: { 'user-agent': BROWSER_UA, accept, referer: `${new URL(current).origin}/` }, signal: AbortSignal.timeout(20000) });
+      response = await untrustedFetch(current, { redirect: 'manual', headers: { 'user-agent': BROWSER_UA, accept, referer: `${new URL(current).origin}/` }, signal: AbortSignal.timeout(20000) });
     } catch (error) {
       throw problem(`That address could not be reached (${error.cause?.code || error.message}).`, 'UNREACHABLE');
     }

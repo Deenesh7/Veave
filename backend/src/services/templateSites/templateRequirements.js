@@ -40,7 +40,8 @@ function extractRequirements({ instruction, intent = null } = {}) {
   const sources = sourceUrls(instruction);
   const shown = sectionPictures(instruction);
   const textOnly = asksTextOnly(owner);
-  const wantsPeople = PEOPLE_REQUEST.test(owner) && !/\b(?:button|menu|colou?r|font|background)\b/i.test(owner.slice(0, 40));
+  const movesSection = /^\s*select\s+section\b[^]*?\b(?:show|move|put|place|display|add|use)\s+(?:it|this|that)\b/i.test(owner);
+  const wantsPeople = !movesSection && PEOPLE_REQUEST.test(owner.replace(/\([^)]*\)/g, ' ')) && !/\b(?:button|menu|colou?r|font|background)\b/i.test(owner.slice(0, 40));
   const namesPictures = PICTURE_WORDS.test(owner);
   const portraitsShown = shown.some((alt) => /\b(?:portrait|photo of|headshot|picture of)\b/i.test(alt));
   const requirements = [];

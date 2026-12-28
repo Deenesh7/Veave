@@ -241,7 +241,7 @@ async function updateTheme(user, siteId, themeInput) {
     touchedPaths = new Set(touched.keys()); touchedContent = new Map([...touched].map(([path, file]) => [path, file.content]));
     if (!touched.has('src/index.css')) throw new ValidationError('This site has no src/index.css to apply a theme to.');
     const next = (read.project.files || []).map((file) => (touched.has(file.path) ? { path: file.path, content: touched.get(file.path).content, language: file.language, encoding: 'utf8' } : file));
-    try { written = await store.writeSite(site, next, read.projectRevision); } catch (error) { if (!(error instanceof ConflictError) || attempt === 2) throw error; }
+    try { written = await store.writeSite(site, next, read.projectRevision, { kind: 'theme', label: 'Changed the website theme' }); } catch (error) { if (!(error instanceof ConflictError) || attempt === 2) throw error; }
   }
   const updated = await bumpSite(site._id, { theme, typography: theme?.typography || null });
   await versions.createVersion({ site: updated, user, kind: 'snapshot', name: 'Theme changed', origin: 'user', operation: 'change-theme', dedupe: true });

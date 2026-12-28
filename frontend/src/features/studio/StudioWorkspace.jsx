@@ -15,8 +15,10 @@ import { useProjectStore } from '../../store/projectStore';
 import { useEditorStore } from '../../store/editorStore';
 import { useGenerationJobStore, FAILURE_TITLES } from '../../store/generationJobStore';
 import { CloneMorePagesBanner } from './CloneMorePagesBanner';
+import VisualReviewPanel from './VisualReviewPanel';
 import GenerationNotice from '../../components/dashboard/GenerationNotice';
 import { toast } from '../../store/toastStore';
+import { useProjectHistoryStore, describeConflicts } from '../../store/projectHistoryStore';
 
 export function StudioWorkspace() {
   const { id } = useParams();
@@ -40,8 +42,6 @@ export function StudioWorkspace() {
     errorCode: jobErrorCode,
     validation: jobValidation,
     fetchConversation,
-    undoLastChange,
-    redoLastChange,
     rollbackToGeneration,
     conversationId,
     resetJob
@@ -165,52 +165,36 @@ export function StudioWorkspace() {
   }, [id, fetchProject, resetEditor, fetchConversation]);
 
   // Rollback to previous version (Undo)
-  const handleUndoLastChange = async () => {
+  // Undo / redo of saved changes: one step of the project's unified history (AI edits, manual and visual saves, themes, restores alike).
+  // Refused while an AI change is running (it would overwrite the step or fail late); a second click while a step is on its way does
+  // nothing; a refusal says which files and lines overlapped, and nothing was changed.
+  const historyStep = useProjectHistoryStore((state) => state.step);
+  const historyStatus = useProjectHistoryStore((state) => state.status);
+  const historyBusy = useProjectHistoryStore((state) => state.busy);
+  const runHistoryStep = async (direction) => {
     if (!id) return;
-    // Immediately clear any celebration overlay from the previous generation
-    // and show a lightweight loading state while the undo request runs.
     setCelebrationVisible(false);
-    setLocalGenerating(true);
-    setStatusMessage('Reverting to previous version...');
-    try {
-      const res = await undoLastChange(id);
-      if (res?.project) {
-        setCurrentProject(res.project);
-        setPreviewKey((k) => k + 1);
-        setStatusMessage('Reverted to previous version.');
-      } else {
-        setStatusMessage('Nothing to undo.');
-      }
-    } catch (e) {
-      console.warn('Undo failed:', e);
-      setStatusMessage('Undo failed. Please try again.');
-    } finally {
-      setLocalGenerating(false);
+    setStatusMessage(direction === 'undo' ? 'Undoing the last change...' : 'Redoing the change...');
+    const res = await historyStep(id, direction, { blockedReason: isGenerating ? 'An AI change is running. Wait for it to finish, or stop it, before using undo or redo.' : null });
+    if (res.skipped) return;
+    if (res.ok && res.project) {
+      setCurrentProject(res.project);
+      setPreviewKey((k) => k + 1);
+      setStatusMessage(`${direction === 'undo' ? 'Undid' : 'Redid'}: ${res.reversed?.label || 'the last change'}.`);
+      if (conversationId) fetchConversation(conversationId);
+      return;
     }
+    const where = res.code === 'HISTORY_CONFLICT' ? describeConflicts(res.details) : '';
+    setStatusMessage(`${res.message}${where ? ` (${where})` : ''}`);
   };
+  const handleUndoLastChange = () => runHistoryStep('undo');
+  const handleRedoLastChange = () => runHistoryStep('redo');
 
-  // Roll forward to next version (Redo)
-  const handleRedoLastChange = async () => {
-    if (!id) return;
-    setCelebrationVisible(false);
-    setLocalGenerating(true);
-    setStatusMessage('Restoring next version...');
-    try {
-      const res = await redoLastChange(id);
-      if (res?.project) {
-        setCurrentProject(res.project);
-        setPreviewKey((k) => k + 1);
-        setStatusMessage('Restored next version.');
-      } else {
-        setStatusMessage('Nothing to redo.');
-      }
-    } catch (e) {
-      console.warn('Redo failed:', e);
-      setStatusMessage('Redo failed. Please try again.');
-    } finally {
-      setLocalGenerating(false);
-    }
-  };
+  // The history follows the open project: reset when another project opens, refreshed whenever its saved revision changes.
+  const historyRefresh = useProjectHistoryStore((state) => state.refresh);
+  const historyReset = useProjectHistoryStore((state) => state.reset);
+  useEffect(() => { historyReset(id || null); }, [id, historyReset]);
+  useEffect(() => { if (id) historyRefresh(id); }, [id, currentProject?.revision, jobStatus, historyRefresh]);
 
   // Rollback to a specific generation in history
   const handleRollbackGeneration = async (genId) => {
@@ -285,8 +269,9 @@ export function StudioWorkspace() {
 
     try {
       const selectedElement = useVisualEditorStore.getState().selectedElement;
-      // The part of the page the user selected is where an attached image goes, so the selection is always kept.
-      const contextualSelection = selectedElement;
+      // The part of the page the user selected is where an attached image goes, so the selection is always kept. It carries the project
+      // revision the preview shows, so the server can tell when the project changed since the element was selected (Phase 3).
+      const contextualSelection = selectedElement ? { ...selectedElement, revision: currentProject.revision ?? undefined } : selectedElement;
       await startJob({
         type: 'modify',
         projectId: currentProject._id,
@@ -574,6 +559,9 @@ export function StudioWorkspace() {
         {/* Theme panel: takes its own column, so the preview shrinks instead of being covered */}
         {themeOpen && currentProject?._id && !isGenerating ? <ProjectThemePanel projectId={currentProject._id} onClose={() => setThemeOpen(false)} /> : null}
 
+        {/* An edit held unsaved by the visual check waits for the owner's decision (renders nothing otherwise) */}
+        <VisualReviewPanel />
+
         {/* Right AI Designer & Prompt Agent Panel (Conversation Feed + Integrated Prompt Bar) */}
         <StudioConversationPanel
           prompt={userPrompt}
@@ -590,6 +578,7 @@ export function StudioWorkspace() {
           onStopGeneration={handleStopGeneration}
           onUndo={handleUndoLastChange}
           onRedo={handleRedoLastChange}
+          history={{ canUndo: Boolean(historyStatus?.canUndo), canRedo: Boolean(historyStatus?.canRedo), busy: historyBusy, blocked: isGenerating, undoLabel: historyStatus?.undo?.label || '', redoLabel: historyStatus?.redo?.label || '' }}
           onRollback={handleRollbackGeneration}
           onOpenFile={handleOpenFile}
           sidePane={sidePane}

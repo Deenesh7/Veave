@@ -64,25 +64,29 @@ async function readSite(site) {
   return { files, projectRevision: project.revision || 0, project };
 }
 
-const revisionFilter = (expectedRevision) => (expectedRevision === 0
-  ? { $or: [{ revision: 0 }, { revision: null }, { revision: { $exists: false } }] }
-  : { revision: expectedRevision });
-
 /**
- * Writes `files` as the site's new files, only if the project is still at `expectedRevision`. Returns the new project revision.
- * Throws ConflictError when something else changed the project in between (the caller reloads and retries).
+ * Writes `files` as the site's new files, only if the project is still at `expectedRevision`, as one transaction of the project's unified
+ * history (services/history). Returns the new project revision.
+ * Throws ConflictError when something else changed the project in between (nothing is written; the caller reloads).
+ * @param {object} [record] what the history entry says: { kind, label, jobId, userId, meta, idempotencyKey }
  */
-async function writeSite(site, files, expectedRevision) {
-  const filter = { _id: site.projectId, userId: site.userId, ...revisionFilter(expectedRevision) };
-  // Include files and userId so Project's post('findOneAndUpdate') hook keeps ProjectFile (project_files) in sync,
-  // and propagate any sync failure instead of returning success for a partial write.
-  const saved = await Project.findOneAndUpdate(
-    filter,
-    { $set: { files, lastEditedBy: site.userId } },
-    { new: true, syncProjectFilesStrict: true }
-  ).select('_id userId revision files').lean();
-  if (!saved) throw new ConflictError('The site was changed by another request while this one was running. Nothing was saved; try again.');
-  if (!Array.isArray(saved.files) || saved.files.length !== files.length) {
+async function writeSite(site, files, expectedRevision, record = {}) {
+  // syncProjectFilesStrict: Project's post('findOneAndUpdate') hook keeps ProjectFile (project_files) in sync and a sync failure is
+  // propagated instead of returning success for a partial write.
+  let result;
+  try {
+    result = await require('../history/projectHistory').commitProjectChange({
+    projectId: site.projectId, userId: record.userId || site.userId, kind: record.kind || 'template_edit', label: record.label || 'Template Studio change',
+    source: record.source || 'templateSites', baseRevision: expectedRevision || 0, files, jobId: record.jobId || null, meta: { siteId: String(site._id), ...(record.meta || {}) },
+    idempotencyKey: record.idempotencyKey || null, set: { lastEditedBy: site.userId }, writeOptions: { syncProjectFilesStrict: true }
+    });
+  } catch (error) {
+    if (error?.code === 'PROJECT_CONFLICT') throw new ConflictError('The site was changed by another request while this one was running. Nothing was saved; try again.', 'PROJECT_CONFLICT', error.details);
+    throw error;
+  }
+  const saved = result.project;
+  if (result.unchanged) return saved?.revision ?? expectedRevision;
+  if (!Array.isArray(saved?.files) || saved.files.length !== files.length) {
     throw new Error('The updated site files could not be verified after saving.');
   }
   // Edits to the site are grouped into one entry of the website's version history once it has been quiet for a while.
@@ -90,8 +94,16 @@ async function writeSite(site, files, expectedRevision) {
   return saved.revision;
 }
 
-/** Puts `files` back after a later step failed. Best effort: it is only used to undo this request's own write. */
+/**
+ * Takes back this request's own write after a later step failed. Only the exact state that write produced is replaced (the history
+ * transaction is rolled back and marked failed); when anything wrote the project since, nothing is changed.
+ */
 async function rollbackSite(site, files, writtenRevision) {
+  const ProjectTransaction = require('../../models/ProjectTransaction');
+  const history = require('../history/projectHistory');
+  const tx = await ProjectTransaction.findOne({ projectId: site.projectId, resultRevision: writtenRevision, status: 'committed' }).select('transactionId').lean();
+  if (tx) return history.rollbackTransaction(tx.transactionId);
+  if (history.settings().enabled) return false; // no committed write of this request at that revision: nothing of it to take back
   const saved = await Project.findOneAndUpdate(
     { _id: site.projectId, revision: writtenRevision },
     { $set: { files } },

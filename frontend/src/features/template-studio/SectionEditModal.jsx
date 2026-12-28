@@ -26,6 +26,7 @@ import VideoSoundAsk from './VideoSoundAsk';
 import SectionLayoutModal from './SectionLayoutModal';
 import Dropdown from './Dropdown';
 import { desktopFit, DESKTOP_WIDTH, MAX_SECTION_HEIGHT } from './sectionFit';
+import { useProjectHistoryStore, describeConflicts } from '../../store/projectHistoryStore';
 
 const MAX_TEXT = 4000;
 // What the owner may type: the rest of the 4000 characters is room for the section's name and the notes put around it.
@@ -152,7 +153,7 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   const beforeAi = useRef(null);                    // the section as it was when the AI started: { html, byHand }
   const [refreshing, setRefreshing] = useState(false); // the section is being read again after a copy, move, delete or picture change
   const [log, setLog] = useState({ items: [], at: 0, savedAt: 0 });  // style and attribute changes made in this window: undo/redo position and how many of them are already in the source
-  const [history, setHistory] = useState({ past: [], future: [] }); // saved structural edits (move, copy, delete, add): their revision numbers, for undo and redo
+  const [history, setHistory] = useState({ past: [], future: [] }); // changes saved from this window: the project revision each save produced, for undo and redo through the project history
   const [moves, setMoves] = useState({ past: [], future: [] });       // reorders already saved (each is { parentSig, from, to }), for undo and redo
   const [queuedMoves, setQueuedMoves] = useState([]);                 // drag moves shown on the canvas, waiting for Save: [{ op, ref, anchor, container, placement }]
   const [dragEnd, setDragEnd] = useState(null);                       // a drag was released: it waits for Save with every other change
@@ -690,19 +691,30 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
   };
   const reason = (error, fallback) => ({ ...formatProblemError(error), reason: serverReason(error, fallback) });
 
-  // Undo / redo of a saved structural edit: the server puts back (or re-applies) exactly the files that edit changed, and refuses when
-  // a later change touched them. The section is then read again from the rebuilt website.
+  // Undo / redo of a change saved from this window, through the project's unified history (the same history every other undo uses):
+  // an undo takes back exactly that saved change (named by the revision its save produced) and keeps anything changed since in other
+  // lines or files, or is refused when the same lines were changed again; nothing is written then. The section is then read again.
   const stepHistory = async (direction) => {
     const list = direction === 'undo' ? history.past : history.future;
-    const number = list[list.length - 1];
-    if (!number || busyAny) return;
+    const changeRevision = list[list.length - 1];
+    const projectId = useTemplateStudioStore.getState().site?.projectId;
+    if (changeRevision === undefined || changeRevision === null || busyAny || !projectId) return;
     setWorking(true);
     setProblems([]);
     try {
-      const res = await templateSiteService.stepElementEdit(activeSiteId, activePageId, { number, direction, ...(revisionRef.current !== null ? { expectedSourceRevision: revisionRef.current } : {}) });
-      if (!res?.data?.success) throw new Error('The server did not confirm that this change was saved.');
-      revisionRef.current = res.data.sourceRevision ?? null;
-      setHistory((now) => (direction === 'undo' ? { past: now.past.slice(0, -1), future: [...now.future, number] } : { past: [...now.past, number], future: now.future.slice(0, -1) }));
+      const historyStore = useProjectHistoryStore.getState();
+      const status = await historyStore.refresh(projectId);
+      const res = await historyStore.step(projectId, direction, { revision: status?.revision ?? null, ...(direction === 'undo' ? { changeRevision } : {}) });
+      if (res.skipped) return;
+      if (!res.ok) {
+        const where = res.code === 'HISTORY_CONFLICT' ? describeConflicts(res.details) : '';
+        setProblems([{ text: direction === 'undo' ? 'Undo' : 'Redo', reason: `${res.message}${where ? ` (${where})` : ''}` }]);
+        return;
+      }
+      // The code changed: the next save is checked against the files the section is read from again.
+      revisionRef.current = null;
+      const produced = res.project?.revision ?? null;
+      setHistory((now) => (direction === 'undo' ? { past: now.past.slice(0, -1), future: [...now.future, changeRevision] } : { past: [...now.past, produced], future: now.future.slice(0, -1) }));
       setLog({ items: [], at: 0, savedAt: 0 });
       useVisualEditorStore.setState({ selectedElement: null });
       startKey.current = useTemplateStudioStore.getState().previewKey;
@@ -711,8 +723,6 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
       setRefreshing(true);
       setReloading((n) => n + 1);
       setUpdated(true);
-    } catch (error) {
-      setProblems([{ text: direction === 'undo' ? 'Undo' : 'Redo', ...reason(error, 'The change could not be put back.') }]);
     } finally {
       setWorking(false);
     }
@@ -825,6 +835,8 @@ export default function SectionEditModal({ payload, onClose, onSwitch }) {
         const res = await templateSiteService.editElements(activeSiteId, activePageId, { texts, ops, links: linkItems, acceptShared: shareOk, scope, ...(revisionRef.current !== null ? { expectedSourceRevision: revisionRef.current } : {}) });
         if (!res?.data?.success || res.data.verified === false || (res.data.changed === false && (ops.length || linkItems.length))) throw new Error('The server did not confirm that this change was saved.');
         if (res.data.sourceRevision !== undefined) revisionRef.current = res.data.sourceRevision;
+        // A saved change can be undone from this window: remembered by the project revision its save produced (a new save ends redo).
+        if (res.data.changed !== false && Number.isInteger(res.data.projectRevision)) setHistory((now) => ({ past: [...now.past, res.data.projectRevision], future: [] }));
         saved = draft.changed;
         opsSaved = ops.length + linkItems.length;
         // Only what was in this request is marked saved. Whatever was changed while it was on its way stays in the draft.

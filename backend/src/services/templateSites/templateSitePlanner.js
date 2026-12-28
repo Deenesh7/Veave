@@ -46,7 +46,7 @@ function defaultCallPlanner() {
   return async (messages, { signal } = {}) => {
     // A rate limit, a 5xx or a dropped connection is retried with backoff (as every incremental-editor call is); a timeout is not.
     const response = await withTransientRetry(() => openrouterService.generateCompletion(messages, {
-      model, temperature: 0.3, max_tokens: 6000, timeout: Number.parseInt(process.env.OPENROUTER_GENERATION_TIMEOUT_MS, 10) || 300000,
+      task: 'planning', model, temperature: 0.3, max_tokens: 6000, timeout: Number.parseInt(process.env.OPENROUTER_GENERATION_TIMEOUT_MS, 10) || 300000,
       response_format: { type: 'json_object' }, reasoning: { effort: 'low', exclude: true }, signal
     }), { signal, retryTimeouts: false });
     return { content: response?.content || '', usage: response?.usage || null };

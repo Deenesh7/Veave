@@ -6,6 +6,7 @@
  * Pictures are downloaded (when permitted) as the original files and kept with their source address. Linked PDFs and Office files can be
  * collected too and are read as documents of their own.
  */
+const { newGuardedContext } = require('../../../security/browserGuard'); // untrusted pages: every connection checked at connect time (WP2 / F-SEC5)
 const crypto = require('node:crypto');
 const sharp = require('sharp');
 const capture = require('../../../clone/websiteCaptureService');
@@ -76,7 +77,7 @@ async function crawl({ entry, options, ctx, deps = {} }) {
   };
 
   const browser = deps.browser || await launchChromium();
-  const context = await browser.newContext({ userAgent: USER_AGENT, viewport: { width: 1280, height: 800 }, javaScriptEnabled: true, acceptDownloads: false, ignoreHTTPSErrors: false });
+  const context = await newGuardedContext(browser, { userAgent: USER_AGENT, viewport: { width: 1280, height: 800 }, javaScriptEnabled: true, acceptDownloads: false, ignoreHTTPSErrors: false }, { allowHosts: fetchOptions.allowHosts });
   // Every request the page makes is checked, so a page cannot make the browser reach a private address. Pictures, media and fonts are not
   // loaded by the browser: pictures are downloaded separately, with the same checks, as files.
   await context.route('**/*', async (route) => {

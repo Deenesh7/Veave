@@ -132,7 +132,7 @@ function defaultJudge() {
   const openrouterService = require('../ai/openrouterService');
   const model = process.env.TEMPLATE_JUDGE_MODEL || process.env.TEMPLATE_OPENROUTER_MODEL || process.env.INCREMENTAL_OPENROUTER_MODEL || process.env.CLONE_OPENROUTER_MODEL || undefined;
   return async (messages, { signal } = {}) => {
-    const response = await openrouterService.generateCompletion(messages, { model, temperature: 0, max_tokens: 800, timeout: 120000, response_format: { type: 'json_object' }, reasoning: { effort: 'minimal', exclude: true }, signal });
+    const response = await openrouterService.generateCompletion(messages, { task: 'validation', model, temperature: 0, max_tokens: 800, timeout: 120000, response_format: { type: 'json_object' }, reasoning: { effort: 'minimal', exclude: true }, signal });
     return { content: response?.content || '', usage: response?.usage || null };
   };
 }

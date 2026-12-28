@@ -135,9 +135,11 @@ async function run({ site, user, assetId }) {
     }
     const result = (deps.reuseStored === false ? null : await findStoredEnhancement(user, original)) || await require('../../utils/aiContext').run({ userId: idOf(user), projectId: site.projectId, feature: 'Photo enhance' }, () => enhancer.enhance({ buffer, mime: original.mime, sha256: original.sha256, width, height }, { deps }));
     const enhanced = await storeEnhanced({ site, user, original, result });
-    // Done only now, when a valid enhanced picture is stored.
-    await TemplateAsset.updateOne({ _id: assetId }, { $set: { 'enhancement.status': 'completed', 'enhancement.error': null, 'enhancement.errorCode': null, 'enhancement.completedAt': new Date(), 'enhancement.enhancedAssetId': enhanced._id, 'enhancement.model': result.model } });
+    // The enhanced picture is stored: it is billed (exactly once, see charge) BEFORE it is reported done, so whoever sees it completed also
+    // sees the credits it cost (the charge used to follow the completed state, so a reader right after it could see the old balance).
     await charge({ userId: idOf(user), assetId, projectId: site.projectId, result });
+    // Done only now, when a valid enhanced picture is stored and billed.
+    await TemplateAsset.updateOne({ _id: assetId }, { $set: { 'enhancement.status': 'completed', 'enhancement.error': null, 'enhancement.errorCode': null, 'enhancement.completedAt': new Date(), 'enhancement.enhancedAssetId': enhanced._id, 'enhancement.model': result.model } });
     logger.info(`Enhancement ${assetId} finished in ${Date.now() - queuedAt} ms in all (${result.method})`);
   } catch (error) {
     await fail(assetId, error);
@@ -151,7 +153,7 @@ async function storeEnhanced({ site, user, original, result }) {
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const { files, projectRevision } = await store.readSite(site);
     if (!files.some((file) => file.path === filePath)) {
-      try { await store.writeSite(site, [...files, { path: filePath, content: result.buffer.toString('base64'), language: 'binary', encoding: 'base64' }], projectRevision); }
+      try { await store.writeSite(site, [...files, { path: filePath, content: result.buffer.toString('base64'), language: 'binary', encoding: 'base64' }], projectRevision, { kind: 'asset_upload', label: 'Enhanced a picture' }); }
       catch (error) {
         if (!(error instanceof ConflictError) || attempt === 4) throw new enhancer.EnhanceError('STORAGE', 'The enhanced photo could not be saved. Your original is safe. Try again.');
         continue;

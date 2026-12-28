@@ -56,7 +56,9 @@ export const SITE_PREVIEW_MESSAGES = {
   'studio-nav-section': {},
   'studio-image-edit': { src: T.opt(T.str(4000)), alt: T.opt(T.str(2000)) },
   'studio-image-remove': { src: T.opt(T.str(4000)) },
-  'studio-preview-touch': {}
+  'studio-preview-touch': {},
+  // window.VEAVE_AI.ask in the preview of a draft: the studio asks the server with the signed-in account and answers the frame.
+  'veave-ai-ask': { id: T.str(64), question: T.str(600), topic: T.opt(T.str(200)) }
 };
 
 /** What the studio's generated-code preview may tell the studio. */

@@ -41,7 +41,7 @@ function defaultAsk() {
   const model = process.env.WEB_RESEARCH_MODEL || undefined;
   return async (messages, { signal } = {}) => {
     const result = await openrouter.generateCompletion(messages, {
-      ...(model ? { model } : {}), temperature: 0, max_tokens: 4000, response_format: false, reasoning: { effort: 'minimal', exclude: true },
+      task: 'research', ...(model ? { model } : {}), temperature: 0, max_tokens: 4000, response_format: false, reasoning: { effort: 'minimal', exclude: true },
       plugins: [{ id: 'web', max_results: Number.parseInt(process.env.WEB_RESEARCH_RESULTS, 10) || 6 }],
       timeout: Number.parseInt(process.env.WEB_RESEARCH_TIMEOUT_MS, 10) || 120000, signal
     });

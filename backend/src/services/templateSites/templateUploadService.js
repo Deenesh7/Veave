@@ -177,7 +177,7 @@ async function storeUpload({ user, siteId, buffer, originalName = 'photo', pageI
     // The library entry exists but its file is gone from the site: put the file back at the SAME path so the entry is valid again.
     if (known && !files.some((file) => file.path === known.projectPath)) {
       try {
-        await store.writeSite(site, [...files, { path: known.projectPath, content: buffer.toString('base64'), language: 'binary', encoding: 'base64' }], projectRevision);
+        await store.writeSite(site, [...files, { path: known.projectPath, content: buffer.toString('base64'), language: 'binary', encoding: 'base64' }], projectRevision, { kind: 'asset_upload', label: `Restored picture ${name}` });
       } catch (error) {
         if (!(error instanceof ConflictError) || attempt === 4) throw error;
         continue;
@@ -199,7 +199,7 @@ async function storeUpload({ user, siteId, buffer, originalName = 'photo', pageI
     let filePath = pathFor(hashLength);
     while (files.some((file) => file.path === filePath) && hashLength < 64) { hashLength += 16; filePath = pathFor(hashLength); }
     try {
-      await store.writeSite(site, [...files, { path: filePath, content: buffer.toString('base64'), language: 'binary', encoding: 'base64' }], projectRevision);
+      await store.writeSite(site, [...files, { path: filePath, content: buffer.toString('base64'), language: 'binary', encoding: 'base64' }], projectRevision, { kind: 'asset_upload', label: `Uploaded picture ${name}` });
     } catch (error) {
       if (!(error instanceof ConflictError) || attempt === 4) throw error; // someone saved at the same moment: read again and retry
       continue;
